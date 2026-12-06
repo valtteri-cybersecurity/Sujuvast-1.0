@@ -14,8 +14,8 @@ from carelog.database.repositories.update_expense import (
     update_expense_record,
 )
 from carelog.services.exceptions import InputValidationError, VisitNotFoundError
+from carelog.services.authorization import authorize_read, authorize_write, validate_access
 from carelog.services.user_validation import (
-    get_active_user,
     get_owner_filter,
     resolve_owner_id,
     validate_user_id,
@@ -146,6 +146,7 @@ def check_visit_link(cursor, actor: dict, visit_id: int) -> None:
 
     visit = select_visit(
         cursor,
+        actor["organization_id"],
         visit_id,
         for_update=True,
         owner_user_id=owner_user_id
@@ -156,7 +157,7 @@ def check_visit_link(cursor, actor: dict, visit_id: int) -> None:
 
 
 def add_expense(
-    actor_user_id: int,
+    access,
     expense_date: date,
     amount: Decimal | int | float,
     category: str,
@@ -169,7 +170,7 @@ def add_expense(
     # chooses another active worker. It is not taken from the visit: the
     # owner of an expense can differ from the worker of its visit.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if user_id is not None:
         validate_user_id(user_id)
@@ -208,7 +209,7 @@ def add_expense(
         cursor = connection.cursor()
 
         # Users first, then the visit row, as in the visit functions
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         owner_id = resolve_owner_id(cursor, actor, user_id)
 
         if visit_id is not None:
@@ -216,6 +217,7 @@ def add_expense(
 
         expense_id = insert_expense(
             cursor,
+            actor["organization_id"],
             owner_id,
             actor["id"],
             expense_date,
@@ -242,16 +244,16 @@ def add_expense(
             connection.close()
 
 
-def get_expense(actor_user_id: int, expense_id: int) -> dict | None:
+def get_expense(access, expense_id: int) -> dict | None:
 
     # A worker gets only their own expenses. Another worker's expense
     # gives None, as a missing expense does. Only the expense row is
     # returned, never data of the visit.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Expense ID validation
 
@@ -272,10 +274,15 @@ def get_expense(actor_user_id: int, expense_id: int) -> dict | None:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
-        expense = select_expense(cursor, expense_id, owner_user_id)
+        expense = select_expense(
+            cursor,
+            actor["organization_id"],
+            expense_id,
+            owner_user_id
+        )
 
         return expense
 
@@ -287,16 +294,16 @@ def get_expense(actor_user_id: int, expense_id: int) -> dict | None:
             connection.close()
 
 
-def get_visit_expenses(actor_user_id: int, visit_id: int) -> list[dict]:
+def get_visit_expenses(access, visit_id: int) -> list[dict]:
 
     # A worker gets only their own expenses of the visit, also when the
     # visit belongs to another worker. Only expense rows are returned, so
     # nothing else about the visit is revealed.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Visit ID validation
     # A visit that does not exist simply has no expenses, so the result
@@ -317,10 +324,15 @@ def get_visit_expenses(actor_user_id: int, visit_id: int) -> list[dict]:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
-        expenses = select_visit_expenses(cursor, visit_id, owner_user_id)
+        expenses = select_visit_expenses(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            owner_user_id
+        )
 
         return expenses
 
@@ -333,7 +345,7 @@ def get_visit_expenses(actor_user_id: int, visit_id: int) -> list[dict]:
 
 
 def get_expenses(
-    actor_user_id: int,
+    access,
     start_date: date | None = None,
     end_date: date | None = None,
     category: str | None = None,
@@ -346,10 +358,10 @@ def get_expenses(
     # expenses of every worker, or of the worker user_id. The filters
     # that are given must all match.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if user_id is not None:
         validate_user_id(user_id)
@@ -392,11 +404,12 @@ def get_expenses(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, user_id)
 
         expenses = select_expenses(
             cursor,
+            actor["organization_id"],
             start_date,
             end_date,
             category,
@@ -414,15 +427,15 @@ def get_expenses(
             connection.close()
 
 
-def update_expense(actor_user_id: int, expense_id: int, changes: dict) -> bool:
+def update_expense(access, expense_id: int, changes: dict) -> bool:
 
     # A worker may update only their own expenses. The owner (user_id)
     # is not one of ALLOWED_FIELDS, so it never changes here.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Expense ID validation
 
@@ -472,12 +485,17 @@ def update_expense(actor_user_id: int, expense_id: int, changes: dict) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         # The row is locked, so the check below uses current data.
         # Another worker's expense is not found.
-        expense = select_expense_for_update(cursor, expense_id, owner_user_id)
+        expense = select_expense_for_update(
+            cursor,
+            actor["organization_id"],
+            expense_id,
+            owner_user_id
+        )
 
         if expense is None:
             return False
@@ -502,6 +520,7 @@ def update_expense(actor_user_id: int, expense_id: int, changes: dict) -> bool:
 
         updated = update_expense_record(
             cursor,
+            actor["organization_id"],
             actor["id"],
             expense_id,
             validated_changes

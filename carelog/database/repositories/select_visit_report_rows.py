@@ -7,6 +7,7 @@ from carelog.database.repositories.select_client_visits import VISIT_DAY_SQL
 
 def select_visit_report_rows(
     cursor: Cursor,
+    organization_id: int,
     start_date: date,
     end_date: date,
     owner_user_id: int | None = None,
@@ -27,6 +28,7 @@ def select_visit_report_rows(
     sql = """
         WITH report_visits AS (
             SELECT
+                organization_id,
                 user_id,
                 service_id,
                 client_id,
@@ -40,11 +42,13 @@ def select_visit_report_rows(
             FROM visits
     """
 
-    values = []
+    # Only the visits of the organization
+    sql += " WHERE organization_id = %s"
+    values = [organization_id]
 
     # With owner_user_id only the visits of that worker are counted
     if owner_user_id is not None:
-        sql += " WHERE user_id = %s"
+        sql += " AND user_id = %s"
         values.append(owner_user_id)
 
     sql += """
@@ -146,7 +150,9 @@ def select_visit_report_rows(
         sql += """
             JOIN users AS u ON u.id = v.user_id
             JOIN services AS s ON s.id = v.service_id
+                AND s.organization_id = v.organization_id
             JOIN clients AS c ON c.id = v.client_id
+                AND c.organization_id = v.organization_id
             WHERE v.in_period OR v.partial_week
             GROUP BY
                 v.user_id, u.display_name, v.service_id, s.name,

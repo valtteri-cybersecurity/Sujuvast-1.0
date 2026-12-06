@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.errors import (
     AuthenticationRequiredResponse,
     ForbiddenResponse,
@@ -30,9 +31,9 @@ router = APIRouter()
     status_code=status.HTTP_200_OK,
 )
 def list_services(
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
-    services = get_services(actor_user_id)
+    services = get_services(access)
 
     return services
 
@@ -50,12 +51,12 @@ def list_services(
 )
 def create_service(
     service: ServiceCreate,
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     service_data = service.model_dump()
 
     service_id = add_service(
-        actor_user_id=actor_user_id,
+        access=access,
         **service_data,
     )
 
@@ -75,10 +76,10 @@ def create_service(
 )
 def get_service_by_id(
     service_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     service = get_service(
-        actor_user_id=actor_user_id,
+        access=access,
         service_id=service_id,
     )
 
@@ -116,7 +117,7 @@ def get_service_by_id(
 def update_service_by_id(
     changes: ServiceUpdate,
     service_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Only the fields the request actually gave are updated: a missing
     # field keeps its value, an explicit null clears an optional field
@@ -125,7 +126,7 @@ def update_service_by_id(
     update_data = changes.model_dump(exclude_unset=True)
 
     updated = update_service(
-        actor_user_id=actor_user_id,
+        access=access,
         service_id=service_id,
         changes=update_data,
     )

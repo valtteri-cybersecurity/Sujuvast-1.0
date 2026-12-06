@@ -45,11 +45,48 @@ APP_USERS_PRIVILEGES = {
 # The application account administers users for now, so it appends a new
 # generation to account_auth_state in the same transaction as a user
 # change. It may read and insert the two columns below. It has no UPDATE
-# and no DELETE: a generation can never be lowered or removed. It has no
-# access to the other authentication tables.
+# and no DELETE: a generation can never be lowered or removed. Of the other
+# authentication tables it can only read the session columns of
+# APP_SESSIONS_PRIVILEGES and APP_SESSION_REVOCATIONS_PRIVILEGES (SEC-V1-02).
 APP_AUTH_STATE_PRIVILEGES = {
     "SELECT": ("user_id", "auth_generation"),
     "INSERT": ("user_id", "auth_generation"),
+}
+
+# Organizations (SEC-V1-02). The application creates an organization
+# (bootstrap), reads it during authorization and changes only its active flag
+# and security version. It cannot rename it or change its industry here.
+APP_ORGANIZATIONS_PRIVILEGES = {
+    "SELECT": ("id", "name", "industry", "is_active", "security_version"),
+    "INSERT": ("name", "industry"),
+    "UPDATE": ("is_active", "security_version", "updated_at"),
+}
+
+# Memberships (SEC-V1-02). The application administers the memberships of an
+# organization and writes fence_version in every protected write
+# (carelog/services/authorization.py). It cannot move a membership to another
+# organization or user, and it cannot delete one.
+APP_MEMBERSHIPS_PRIVILEGES = {
+    "SELECT": (
+        "id",
+        "organization_id",
+        "user_id",
+        "role",
+        "is_active",
+        "security_version",
+        "fence_version",
+    ),
+    "INSERT": ("organization_id", "user_id", "role", "is_active"),
+    "UPDATE": ("role", "is_active", "security_version", "fence_version", "updated_at"),
+}
+
+# The session state that a protected write checks again in its own
+# transaction (SEC-18): never the token digest or the assurance level.
+APP_SESSIONS_PRIVILEGES = {
+    "SELECT": ("id", "user_id", "auth_generation", "expires_at"),
+}
+APP_SESSION_REVOCATIONS_PRIVILEGES = {
+    "SELECT": ("session_id",),
 }
 
 # Tables where the application account has only column privileges:
@@ -59,6 +96,10 @@ APP_AUTH_STATE_PRIVILEGES = {
 APP_COLUMN_PRIVILEGES = {
     "users": APP_USERS_PRIVILEGES,
     "account_auth_state": APP_AUTH_STATE_PRIVILEGES,
+    "organizations": APP_ORGANIZATIONS_PRIVILEGES,
+    "organization_memberships": APP_MEMBERSHIPS_PRIVILEGES,
+    "sessions": APP_SESSIONS_PRIVILEGES,
+    "session_revocations": APP_SESSION_REVOCATIONS_PRIVILEGES,
 }
 
 # All table privileges in PostgreSQL 16.
@@ -633,6 +674,13 @@ RUNTIME_CAPABILITIES = {
         "users": {
             "SELECT": ("id", "role", "is_active"),
         },
+        # The fences of the user's memberships (SEC-V1-02): a change of the
+        # security state waits for, or stops, every protected write that is
+        # still running on the old state.
+        "organization_memberships": {
+            "SELECT": ("user_id", "fence_version"),
+            "UPDATE": ("fence_version",),
+        },
         "account_auth_state": {
             "SELECT": ACCOUNT_AUTH_STATE_COLUMNS,
         },
@@ -730,6 +778,13 @@ RUNTIME_CAPABILITIES = {
         "users": {
             "SELECT": ("id", "is_active"),
         },
+        # The fences of the user's memberships (SEC-V1-02): a change of the
+        # security state waits for, or stops, every protected write that is
+        # still running on the old state.
+        "organization_memberships": {
+            "SELECT": ("user_id", "fence_version"),
+            "UPDATE": ("fence_version",),
+        },
         "account_auth_state": {
             "SELECT": ("user_id", "auth_generation"),
             "INSERT": ("user_id", "auth_generation"),
@@ -766,6 +821,13 @@ RUNTIME_CAPABILITIES = {
     "credential": {
         "users": {
             "SELECT": ("id", "is_active"),
+        },
+        # The fences of the user's memberships (SEC-V1-02): a change of the
+        # security state waits for, or stops, every protected write that is
+        # still running on the old state.
+        "organization_memberships": {
+            "SELECT": ("user_id", "fence_version"),
+            "UPDATE": ("fence_version",),
         },
         "account_auth_state": {
             "SELECT": ("user_id", "auth_generation"),

@@ -5,6 +5,7 @@ from psycopg import Cursor
 
 def insert_visit_trip_leg(
     cursor: Cursor,
+    organization_id: int,
     created_by_user_id: int,
     visit_id: int,
     position: int,
@@ -15,6 +16,7 @@ def insert_visit_trip_leg(
 
     sql = """
         INSERT INTO visit_trip_legs (
+            organization_id,
             visit_id,
             position,
             start_location,
@@ -22,13 +24,13 @@ def insert_visit_trip_leg(
             distance_km,
             created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         RETURNING id
     """
 
     cursor.execute(
         sql,
-        (visit_id, position, start_location, destination, distance_km, created_by_user_id)
+        (organization_id, visit_id, position, start_location, destination, distance_km, created_by_user_id)
     )
 
     # RETURNING id gives the id that PostgreSQL created for the row.

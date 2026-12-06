@@ -41,6 +41,8 @@ from carelog.security.tokens import hash_token
 from carelog.security.totp import compute_totp
 from carelog.security.totp import get_time_step
 from tests.postgres_helpers import assert_postgres_error
+from tests.postgres_helpers import insert_membership
+from tests.postgres_helpers import insert_organization
 from tests.security.test_rate_limiter_unit import FakeStore
 from tests.test_auth_runtime_roles import runtime_roles
 from tests.test_session_service import EMAIL
@@ -446,6 +448,62 @@ def test_revocation_raises_the_generation_and_blocks_login(env, clock):
         token, authenticator_id, env.auth, env.state, WIDE_POLICY, clock
     )
     assert again.reason == mfa_enrollment.REASON_STEP_UP_REQUIRED
+
+
+def get_fence_version(cursor, user_id):
+    cursor.execute(
+        "SELECT SUM(fence_version) FROM organization_memberships WHERE user_id = %s",
+        (user_id,),
+    )
+    return cursor.fetchone()[0]
+
+
+def test_revocation_moves_the_membership_fences(env, clock):
+    # SEC-18: a protected write of the user that is still running on the old
+    # state either commits first or sees the revocation
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    organization_id = insert_organization(env.cursor, "Fence organization")
+    insert_membership(env.cursor, organization_id, user_id, "worker")
+    token = login_with_session(env, clock, user_id, seed)
+    fence_before = get_fence_version(env.cursor, user_id)
+
+    outcome = mfa_enrollment.revoke_authenticator(
+        token, authenticator_id, env.auth, env.state, WIDE_POLICY, clock
+    )
+
+    assert outcome.reason == mfa_enrollment.REASON_REVOKED
+    assert get_fence_version(env.cursor, user_id) > fence_before
+
+
+def test_confirmation_moves_the_membership_fences(env, clock):
+    user_id, seed, old_id = prepared_user(env, clock)
+    organization_id = insert_organization(env.cursor, "Fence organization")
+    insert_membership(env.cursor, organization_id, user_id, "worker")
+    token = login_with_session(env, clock, user_id, seed)
+    started = mfa_enrollment.begin_enrollment_with_session(
+        token, env.auth, env.mfa, env.provider, SCOPE_ID, WIDE_POLICY, clock
+    )
+    new_seed = seed_bytes(started.pending)
+    fence_before = get_fence_version(env.cursor, user_id)
+
+    clock.advance(timedelta(seconds=30))
+    outcome = mfa_enrollment.confirm_enrollment(
+        token,
+        started.pending.authenticator_id,
+        code_at(new_seed, clock),
+        SOURCE,
+        make_limiter(clock),
+        env.auth,
+        env.state,
+        env.mfa,
+        env.provider,
+        SCOPE_ID,
+        WIDE_POLICY,
+        clock,
+    )
+
+    assert outcome.reason == mfa_enrollment.REASON_ACTIVATED
+    assert get_fence_version(env.cursor, user_id) > fence_before
 
 
 def test_revoking_another_users_authenticator_is_refused(env, clock):

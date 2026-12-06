@@ -12,6 +12,9 @@ def update_password_credential(
 ) -> bool:
 
     # Used by the "credential" database capability.
+    # Contract (SEC-18): the transaction that changes a credential must call
+    # bump_user_authorization_fences() for the user BEFORE this statement,
+    # and append a new generation in the same transaction.
     # Compare-and-set on the version: returns False if the credential does
     # not exist or was changed by someone else after it was read.
     execute_auth_statement(

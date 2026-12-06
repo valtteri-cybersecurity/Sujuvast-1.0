@@ -33,8 +33,8 @@ from carelog.services.exceptions import (
 from carelog.services.price_validation import validate_price
 from carelog.services.trips import validate_distance_km
 from carelog.services.text_validation import reject_null_character
+from carelog.services.authorization import authorize_read, authorize_write, validate_access
 from carelog.services.user_validation import (
-    get_active_user,
     get_owner_filter,
     is_admin,
     resolve_owner_id,
@@ -53,8 +53,10 @@ MAX_INT_VALUE = 2147483647
 # The statuses of the visits table (CHECK constraint chk_visits_status)
 VISIT_STATUSES = ("planned", "completed", "cancelled")
 
-# The foreign key from visits.service_id to services.id
-VISIT_SERVICE_CONSTRAINT = "visits_service_id_fkey"
+# The foreign keys of visits.service_id: to services.id, and the one that
+# keeps the visit in the organization of its service. A service of another
+# organization violates the second one and looks like a missing service.
+VISIT_SERVICE_CONSTRAINTS = ("visits_service_id_fkey", "fk_visits_organization_service")
 
 
 def validate_duration_minutes(duration_minutes: int | None) -> int | None:
@@ -216,7 +218,7 @@ def validate_completed_times(
 
 
 def add_planned_visit(
-    actor_user_id: int,
+    access,
     client_id: int,
     service_id: int,
     planned_week: date | None = None,
@@ -230,10 +232,10 @@ def add_planned_visit(
     user_id: int | None = None
 ) -> int:
 
-    # Actor and worker validation. The worker is the actor unless an
+    # Access and worker validation. The worker is the actor unless an
     # admin gives user_id. The users are checked in the database below.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if user_id is not None:
         validate_user_id(user_id)
@@ -338,13 +340,18 @@ def add_planned_visit(
 
         # The users are checked first, then the client row is locked, in
         # the same order in every visit function.
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         worker_id = resolve_owner_id(cursor, actor, user_id)
 
         # New visits are not allowed for missing or archived clients.
         # The client row is locked until commit or rollback, so the client
         # cannot be archived between this check and the insert below.
-        client = select_client(cursor, client_id, for_update=True)
+        client = select_client(
+            cursor,
+            actor["organization_id"],
+            client_id,
+            for_update=True
+        )
 
         if client is None:
             raise ClientNotFoundError("Client not found")
@@ -357,7 +364,7 @@ def add_planned_visit(
         # later change of the service does not change this visit. A
         # missing service is rejected by the foreign key below.
         if price is None:
-            service = select_service(cursor, service_id)
+            service = select_service(cursor, actor["organization_id"], service_id)
 
             if service is not None:
                 price = service["default_hourly_rate"]
@@ -365,6 +372,7 @@ def add_planned_visit(
         try:
             visit_id = insert_visit(
                 cursor,
+                actor["organization_id"],
                 worker_id,
                 actor["id"],
                 client_id,
@@ -381,7 +389,7 @@ def add_planned_visit(
         except ForeignKeyViolation as error:
             # Only a missing service is translated. Every other database
             # error is passed on unchanged.
-            if error.diag.constraint_name != VISIT_SERVICE_CONSTRAINT:
+            if error.diag.constraint_name not in VISIT_SERVICE_CONSTRAINTS:
                 raise
 
             raise ServiceNotFoundError("Service not found") from error
@@ -389,7 +397,13 @@ def add_planned_visit(
         # The note is saved in the same transaction, so the visit and
         # the note are either both saved or both rolled back.
         if note is not None:
-            insert_visit_note(cursor, actor["id"], visit_id, note)
+            insert_visit_note(
+                cursor,
+                actor["organization_id"],
+                actor["id"],
+                visit_id,
+                note
+            )
 
         connection.commit()
 
@@ -409,7 +423,7 @@ def add_planned_visit(
 
 
 def add_completed_visit(
-    actor_user_id: int,
+    access,
     client_id: int,
     service_id: int,
     completed_date: date | None = None,
@@ -423,9 +437,9 @@ def add_completed_visit(
     user_id: int | None = None
 ) -> int:
 
-    # Actor and worker validation, as in add_planned_visit()
+    # Access and worker validation, as in add_planned_visit()
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if user_id is not None:
         validate_user_id(user_id)
@@ -473,13 +487,18 @@ def add_completed_visit(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         worker_id = resolve_owner_id(cursor, actor, user_id)
 
         # New visits are not allowed for missing or archived clients.
         # The client row is locked until commit or rollback, so the client
         # cannot be archived between this check and the insert below.
-        client = select_client(cursor, client_id, for_update=True)
+        client = select_client(
+            cursor,
+            actor["organization_id"],
+            client_id,
+            for_update=True
+        )
 
         if client is None:
             raise ClientNotFoundError("Client not found")
@@ -490,7 +509,7 @@ def add_completed_visit(
         # Without a given hourly rate, the current default rate of the
         # service is copied to the visit, as in add_planned_visit().
         if price is None:
-            service = select_service(cursor, service_id)
+            service = select_service(cursor, actor["organization_id"], service_id)
 
             if service is not None:
                 price = service["default_hourly_rate"]
@@ -500,6 +519,7 @@ def add_completed_visit(
         try:
             visit_id = insert_visit(
                 cursor,
+                actor["organization_id"],
                 worker_id,
                 actor["id"],
                 client_id,
@@ -517,14 +537,20 @@ def add_completed_visit(
         except ForeignKeyViolation as error:
             # Only a missing service is translated. Every other database
             # error is passed on unchanged.
-            if error.diag.constraint_name != VISIT_SERVICE_CONSTRAINT:
+            if error.diag.constraint_name not in VISIT_SERVICE_CONSTRAINTS:
                 raise
 
             raise ServiceNotFoundError("Service not found") from error
 
         # The note is saved in the same transaction as the visit.
         if note is not None:
-            insert_visit_note(cursor, actor["id"], visit_id, note)
+            insert_visit_note(
+                cursor,
+                actor["organization_id"],
+                actor["id"],
+                visit_id,
+                note
+            )
 
         connection.commit()
 
@@ -543,15 +569,15 @@ def add_completed_visit(
             connection.close()
 
 
-def get_visit(actor_user_id: int, visit_id: int) -> dict | None:
+def get_visit(access, visit_id: int) -> dict | None:
 
     # A worker gets only their own visits. Another worker's visit gives
     # None, as a missing visit does, so its existence is not revealed.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Visit ID validation
 
@@ -571,10 +597,15 @@ def get_visit(actor_user_id: int, visit_id: int) -> dict | None:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
-        visit = select_visit(cursor, visit_id, owner_user_id=owner_user_id)
+        visit = select_visit(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            owner_user_id=owner_user_id
+        )
 
         return visit
 
@@ -587,7 +618,7 @@ def get_visit(actor_user_id: int, visit_id: int) -> dict | None:
 
 
 def get_client_visits(
-    actor_user_id: int,
+    access,
     client_id: int,
     user_id: int | None = None,
     status: str | None = None,
@@ -598,10 +629,10 @@ def get_client_visits(
     # A worker gets only their own visits of the client. An admin gets
     # the visits of every worker, or of the worker user_id.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if user_id is not None:
         validate_user_id(user_id)
@@ -652,11 +683,12 @@ def get_client_visits(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, user_id)
 
         visits = select_client_visits(
             cursor,
+            actor["organization_id"],
             client_id,
             owner_user_id,
             **filters
@@ -672,16 +704,16 @@ def get_client_visits(
             connection.close()
 
 
-def get_planned_visits(actor_user_id: int, user_id: int | None = None) -> list[dict]:
+def get_planned_visits(access, user_id: int | None = None) -> list[dict]:
 
     # All planned visits, also the ones left in past weeks, so that
     # they can be noticed later. A worker gets only their own visits, an
     # admin the visits of every worker, or of the worker user_id.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if user_id is not None:
         validate_user_id(user_id)
@@ -693,10 +725,14 @@ def get_planned_visits(actor_user_id: int, user_id: int | None = None) -> list[d
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, user_id)
 
-        visits = select_planned_visits(cursor, owner_user_id)
+        visits = select_planned_visits(
+            cursor,
+            actor["organization_id"],
+            owner_user_id
+        )
 
         return visits
 
@@ -709,7 +745,7 @@ def get_planned_visits(actor_user_id: int, user_id: int | None = None) -> list[d
 
 
 def get_week_visits(
-    actor_user_id: int,
+    access,
     week_start: date,
     user_id: int | None = None,
     include_cancelled: bool = False
@@ -718,10 +754,10 @@ def get_week_visits(
     # A worker gets only their own visits, an admin the visits of every
     # worker, or of the worker user_id.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if user_id is not None:
         validate_user_id(user_id)
@@ -769,7 +805,7 @@ def get_week_visits(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, user_id)
 
         # Cancelled visits are asked for only when they are needed.
@@ -780,6 +816,7 @@ def get_week_visits(
 
         visits = select_week_visits(
             cursor,
+            actor["organization_id"],
             week_start,
             next_week_start,
             week_start_utc,
@@ -978,11 +1015,11 @@ def _validate_visit_schedule_changes(changes: dict) -> None:
                 raise InputValidationError("Planned time is out of range") from error
 
 
-def update_visit(actor_user_id: int, visit_id: int, changes: dict) -> bool:
+def update_visit(access, visit_id: int, changes: dict) -> bool:
 
     # A worker may update only their own visits. The worker of a visit is
     # not one of ALLOWED_FIELDS: change_visit_worker() changes it.
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if type(visit_id) is not int:
         raise InputValidationError("Visit ID must be an integer")
@@ -1010,7 +1047,7 @@ def update_visit(actor_user_id: int, visit_id: int, changes: dict) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit is read and locked before anything is calculated from
@@ -1019,6 +1056,7 @@ def update_visit(actor_user_id: int, visit_id: int, changes: dict) -> bool:
         # worker's visit is not found.
         visit = select_visit(
             cursor,
+            actor["organization_id"],
             visit_id,
             for_update=True,
             owner_user_id=owner_user_id
@@ -1047,6 +1085,7 @@ def update_visit(actor_user_id: int, visit_id: int, changes: dict) -> bool:
         try:
             updated = update_visit_record(
                 cursor,
+                actor["organization_id"],
                 actor["id"],
                 visit_id,
                 validated_changes
@@ -1054,7 +1093,7 @@ def update_visit(actor_user_id: int, visit_id: int, changes: dict) -> bool:
         except ForeignKeyViolation as error:
             # Only a missing service is translated. Every other database
             # error is passed on unchanged.
-            if error.diag.constraint_name != VISIT_SERVICE_CONSTRAINT:
+            if error.diag.constraint_name not in VISIT_SERVICE_CONSTRAINTS:
                 raise
 
             raise ServiceNotFoundError("Service not found") from error
@@ -1077,7 +1116,7 @@ def update_visit(actor_user_id: int, visit_id: int, changes: dict) -> bool:
 
 
 def complete_visit(
-    actor_user_id: int,
+    access,
     visit_id: int,
     completed_date: date | None = None,
     duration_minutes: int | None = None,
@@ -1090,10 +1129,10 @@ def complete_visit(
     # calendar day only. Missing actual times and duration stay unknown.
     # A worker may complete only their own visits.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Visit ID validation
 
@@ -1124,13 +1163,14 @@ def complete_visit(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         # Lock the visit so its status and worker stay fixed until commit.
         # Another worker's visit is not found.
         visit = select_visit(
             cursor,
+            actor["organization_id"],
             visit_id,
             for_update=True,
             owner_user_id=owner_user_id
@@ -1161,6 +1201,7 @@ def complete_visit(
 
         completed = complete_visit_record(
             cursor,
+            actor["organization_id"],
             actor["id"],
             visit_id,
             completed_date,
@@ -1172,7 +1213,13 @@ def complete_visit(
         # The note is added only after a successful completion, in the
         # same transaction as the status change.
         if completed and note is not None:
-            insert_visit_note(cursor, actor["id"], visit_id, note)
+            insert_visit_note(
+                cursor,
+                actor["organization_id"],
+                actor["id"],
+                visit_id,
+                note
+            )
 
         connection.commit()
 
@@ -1191,16 +1238,16 @@ def complete_visit(
             connection.close()
 
 
-def cancel_visit(actor_user_id: int, visit_id: int) -> bool:
+def cancel_visit(access, visit_id: int) -> bool:
 
     # A cancelled visit is not deleted. Only its status changes, so it
     # stays in the client's history. A worker may cancel only their own
     # visits.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Visit ID validation
 
@@ -1221,7 +1268,7 @@ def cancel_visit(actor_user_id: int, visit_id: int) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         # The record function raises ValueError only when the status of
@@ -1229,6 +1276,7 @@ def cancel_visit(actor_user_id: int, visit_id: int) -> bool:
         try:
             cancelled = cancel_visit_record(
                 cursor,
+                actor["organization_id"],
                 actor["id"],
                 visit_id,
                 owner_user_id
@@ -1253,7 +1301,7 @@ def cancel_visit(actor_user_id: int, visit_id: int) -> bool:
             connection.close()
 
 
-def change_visit_worker(actor_user_id: int, visit_id: int, user_id: int) -> bool:
+def change_visit_worker(access, visit_id: int, user_id: int) -> bool:
 
     # Gives a planned visit to another worker. Only an admin may do this,
     # and only while the visit is planned: the worker of a completed or
@@ -1264,9 +1312,9 @@ def change_visit_worker(actor_user_id: int, visit_id: int, user_id: int) -> bool
     # The creator of the visit and the user_id of its expenses do not
     # change. Returns False if the visit does not exist.
 
-    # Actor, visit and worker ID validation
+    # Access, visit and worker ID validation
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if type(visit_id) is not int:
         raise InputValidationError("Visit ID must be an integer")
@@ -1290,7 +1338,7 @@ def change_visit_worker(actor_user_id: int, visit_id: int, user_id: int) -> bool
 
         # The users are checked first, then the visit row is locked, as
         # in the other visit functions.
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can change the worker of a visit")
@@ -1305,7 +1353,12 @@ def change_visit_worker(actor_user_id: int, visit_id: int, user_id: int) -> bool
         # The status is checked from the locked row. A completion that
         # started earlier has to finish first, and a completion that
         # starts later waits until this transaction ends.
-        visit = select_visit(cursor, visit_id, for_update=True)
+        visit = select_visit(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            for_update=True
+        )
 
         if visit is None:
             return False
@@ -1315,6 +1368,7 @@ def change_visit_worker(actor_user_id: int, visit_id: int, user_id: int) -> bool
 
         changed = update_visit_worker_record(
             cursor,
+            actor["organization_id"],
             actor["id"],
             visit_id,
             worker_id

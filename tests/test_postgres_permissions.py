@@ -7,6 +7,7 @@ import pytest
 from psycopg import sql
 
 from carelog.database import postgres_migrate, postgres_permissions
+from carelog.services.authorization import authorize_read, authorize_write
 from carelog.services.clients import add_client, archive_client, update_client
 from carelog.services.expenses import add_expense, update_expense
 from carelog.services.services import add_service, update_service
@@ -29,6 +30,7 @@ from tests.postgres_helpers import (
     insert_test_users,
     insert_visit,
     set_actor,
+    get_test_organization_id,
 )
 
 
@@ -232,9 +234,9 @@ def test_app_account_cannot_delete_notes_or_expenses(app_database, app_users):
 
         # SELECT, INSERT and UPDATE still work
         app_cursor.execute(
-            "INSERT INTO visit_notes (visit_id, content, created_by_user_id) "
-            "VALUES (%s, 'Muistiinpano', %s) RETURNING id",
-            (visit_id, worker_id)
+            "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) "
+            "VALUES (%s, %s, 'Muistiinpano', %s) RETURNING id",
+            (get_test_organization_id(app_cursor), visit_id, worker_id)
         )
         note_id = app_cursor.fetchone()[0]
 
@@ -248,10 +250,10 @@ def test_app_account_cannot_delete_notes_or_expenses(app_database, app_users):
         assert app_cursor.fetchone()[0] == "Muutettu"
 
         app_cursor.execute(
-            "INSERT INTO expenses (visit_id, expense_date, amount, category, "
+            "INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, "
             "user_id, created_by_user_id) "
-            "VALUES (%s, '2026-11-20', 12.50, 'customer', %s, %s) RETURNING id",
-            (visit_id, worker_id, worker_id)
+            "VALUES (%s, %s, '2026-11-20', 12.50, 'customer', %s, %s) RETURNING id",
+            (get_test_organization_id(app_cursor), visit_id, worker_id, worker_id)
         )
         expense_id = app_cursor.fetchone()[0]
         app_cursor.execute("UPDATE expenses SET amount = 13.00 WHERE id = %s", (expense_id,))
@@ -287,9 +289,9 @@ def test_app_account_cannot_change_note_history(app_database, app_users):
     with connection, connection.cursor() as app_cursor:
         visit_id = insert_visit(app_cursor, worker_id)
         app_cursor.execute(
-            "INSERT INTO visit_notes (visit_id, content, created_by_user_id) "
-            "VALUES (%s, 'Muistiinpano', %s) RETURNING id",
-            (visit_id, worker_id)
+            "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) "
+            "VALUES (%s, %s, 'Muistiinpano', %s) RETURNING id",
+            (get_test_organization_id(app_cursor), visit_id, worker_id)
         )
         note_id = app_cursor.fetchone()[0]
 
@@ -425,6 +427,41 @@ def test_check_app_permissions_rejects_excessive_privileges(app_database, grant_
         ("REVOKE INSERT (email) ON users FROM {}", "missing privilege: INSERT on users.email"),
         ("REVOKE UPDATE (is_active) ON users FROM {}", "missing privilege: UPDATE on users.is_active"),
         ("REVOKE SELECT (display_name) ON users FROM {}", "cannot read users.display_name"),
+        # Organizations and memberships (SEC-V1-02)
+        ("GRANT DELETE ON organization_memberships TO {}", "excessive privilege: DELETE"),
+        (
+            "GRANT UPDATE (user_id) ON organization_memberships TO {}",
+            "excessive privilege: UPDATE on organization_memberships.user_id",
+        ),
+        (
+            "GRANT UPDATE (organization_id) ON organization_memberships TO {}",
+            "excessive privilege: UPDATE on organization_memberships.organization_id",
+        ),
+        (
+            "GRANT UPDATE (name) ON organizations TO {}",
+            "excessive privilege: UPDATE on organizations.name",
+        ),
+        ("GRANT DELETE ON organizations TO {}", "excessive privilege: DELETE"),
+        (
+            "REVOKE UPDATE (fence_version) ON organization_memberships FROM {}",
+            "missing privilege: UPDATE on organization_memberships.fence_version",
+        ),
+        (
+            "REVOKE SELECT (is_active) ON organizations FROM {}",
+            "cannot read organizations.is_active",
+        ),
+        (
+            "GRANT SELECT (token_digest) ON sessions TO {}",
+            "can read sessions.token_digest",
+        ),
+        (
+            "GRANT SELECT (revoked_at) ON session_revocations TO {}",
+            "can read session_revocations.revoked_at",
+        ),
+        (
+            "GRANT UPDATE (auth_generation) ON sessions TO {}",
+            "excessive privilege: UPDATE on sessions",
+        ),
     ],
 )
 def test_check_app_permissions_rejects_wrong_user_privileges(app_database, change_sql, message):
@@ -662,8 +699,10 @@ def test_check_app_permissions_rejects_missing_account(app_database):
 
 
 # The authentication tables (SEC-13). The application account has no
-# access to any of them: credentials, sessions and tokens belong to the
-# runtime accounts of test_auth_runtime_roles.py.
+# access to most of them: credentials, sessions and tokens belong to the
+# runtime accounts of test_auth_runtime_roles.py. Only four columns of
+# sessions and one of session_revocations are readable (SEC-V1-02, see
+# test_app_account_reads_only_granted_session_columns).
 AUTH_TABLES = (
     "account_auth_state",
     "password_credentials",
@@ -676,10 +715,11 @@ AUTH_TABLES = (
 
 # account_auth_state is not listed: since v018 the application account has
 # SELECT and INSERT on two of its columns (see test_auth_integrity.py).
+# sessions is not listed: since v022 the application account can read four
+# of its columns (see the test below).
 NO_APP_ACCESS_AUTH_TABLES = (
     "password_credentials",
     "external_identities",
-    "sessions",
     "one_time_tokens",
     "admin_guard",
 )
@@ -700,6 +740,40 @@ def test_app_account_has_no_access_to_auth_tables(app_database, table):
         assert_postgres_error(
             app_cursor, psycopg.errors.InsufficientPrivilege, "DELETE FROM " + table
         )
+
+
+def test_app_account_reads_only_granted_session_columns(app_database):
+    # The organization check of every protected write reads the state of
+    # the session (SEC-18). Nothing else of a session is readable, and the
+    # application can never create, change or remove a session or a
+    # revocation.
+    cursor, app_user, connect_as_app = app_database
+    postgres_permissions.grant_app_permissions(cursor, app_user, get_table_owner(cursor))
+
+    connection = connect_as_app()
+    connection.autocommit = True
+
+    with connection, connection.cursor() as app_cursor:
+        app_cursor.execute("SELECT id, user_id, auth_generation, expires_at FROM sessions")
+        assert app_cursor.fetchall() == []
+        app_cursor.execute("SELECT session_id FROM session_revocations")
+        assert app_cursor.fetchall() == []
+
+        for statement in (
+            "SELECT token_digest FROM sessions",
+            "SELECT assurance_level FROM sessions",
+            "SELECT created_at FROM sessions",
+            "SELECT * FROM sessions",
+            "SELECT revoked_at FROM session_revocations",
+            "SELECT * FROM session_revocations",
+            "INSERT INTO sessions (user_id, auth_generation) VALUES (1, 1)",
+            "UPDATE sessions SET auth_generation = 2",
+            "DELETE FROM sessions",
+            "INSERT INTO session_revocations (session_id) VALUES (1)",
+            "UPDATE session_revocations SET session_id = 2",
+            "DELETE FROM session_revocations",
+        ):
+            assert_postgres_error(app_cursor, psycopg.errors.InsufficientPrivilege, statement)
 
 
 @pytest.mark.parametrize("table", AUTH_TABLES)
@@ -822,6 +896,17 @@ def test_app_account_can_check_user(app_database, app_users):
         with pytest.raises(PermissionError):
             get_active_user(app_cursor, app_users["inactive"])
 
+        # The organization check reads the membership, the organization and
+        # the session columns with the same account, and writes the fence
+        actor = authorize_write(app_cursor, app_users.access("worker"))
+
+        assert actor["id"] == worker_id
+        assert actor["role"] == "worker"
+        assert actor["organization_id"] == app_users.organization_id
+
+        with pytest.raises(PermissionError):
+            authorize_read(app_cursor, app_users.access("inactive"))
+
 
 def test_app_account_can_run_services(app_database, app_users, monkeypatch):
     cursor, app_user, connect_as_app = app_database
@@ -837,42 +922,42 @@ def test_app_account_can_run_services(app_database, app_users, monkeypatch):
     # privileges.
     # The user check of the services reads users with the application
     # account, and the creator and the latest editor are saved.
-    client_id = add_client(admin_id, "Hilma", "Testi")
-    assert update_client(admin_id, client_id, {"city": "Tampere"})
+    client_id = add_client(app_users.access("admin"), "Hilma", "Testi")
+    assert update_client(app_users.access("admin"), client_id, {"city": "Tampere"})
 
-    service_id = add_service(admin_id, "Kauppa-asiointi", default_hourly_rate=Decimal("30.00"))
-    assert update_service(worker_id, service_id, {"description": "Kaupassa käynti"})
+    service_id = add_service(app_users.access("admin"), "Kauppa-asiointi", default_hourly_rate=Decimal("30.00"))
+    assert update_service(app_users.access("worker"), service_id, {"description": "Kaupassa käynti"})
 
-    trip_id = add_trip(worker_id, client_id, "Koti", "Kauppa", Decimal("3.20"))
-    assert update_trip(admin_id, trip_id, {"distance_km": Decimal("3.50")})
-    assert delete_trip(worker_id, trip_id)
+    trip_id = add_trip(app_users.access("worker"), client_id, "Koti", "Kauppa", Decimal("3.20"))
+    assert update_trip(app_users.access("admin"), trip_id, {"distance_km": Decimal("3.50")})
+    assert delete_trip(app_users.access("worker"), trip_id)
 
     # The admin plans a visit for the worker, who completes it
     visit_id = add_planned_visit(
-        admin_id, client_id, service_id, planned_date=date(2026, 11, 20), user_id=worker_id
+        app_users.access("admin"), client_id, service_id, planned_date=date(2026, 11, 20), user_id=worker_id
     )
     # The worker writes a note to their visit, the admin corrects it
-    note_id = add_visit_note(worker_id, visit_id, "Muistiinpano")
-    assert update_visit_note(admin_id, note_id, "Muutettu muistiinpano")
+    note_id = add_visit_note(app_users.access("worker"), visit_id, "Muistiinpano")
+    assert update_visit_note(app_users.access("admin"), note_id, "Muutettu muistiinpano")
 
     # The trigger saved the history although the application account
     # may only read the history table.
-    history = get_visit_note_history(worker_id, note_id)
+    history = get_visit_note_history(app_users.access("worker"), note_id)
     assert len(history) == 1
     assert history[0]["new_content"] == "Muutettu muistiinpano"
     assert history[0]["edited_by_user_id"] == admin_id
 
     legs = [{"start_location": "Koti", "destination": "Kauppa", "distance_km": Decimal("3.20")}]
-    assert save_visit_trip(worker_id, visit_id, legs)
+    assert save_visit_trip(app_users.access("worker"), visit_id, legs)
     assert complete_visit(
-        worker_id, visit_id, completed_date=date(2026, 11, 20), duration_minutes=60
+        app_users.access("worker"), visit_id, completed_date=date(2026, 11, 20), duration_minutes=60
     )
 
     # The worker adds an expense to their visit, the admin corrects it
     expense_id = add_expense(
-        worker_id, date(2026, 11, 20), Decimal("12.50"), "customer", visit_id=visit_id
+        app_users.access("worker"), date(2026, 11, 20), Decimal("12.50"), "customer", visit_id=visit_id
     )
-    assert update_expense(admin_id, expense_id, {"amount": Decimal("13.00")})
+    assert update_expense(app_users.access("admin"), expense_id, {"amount": Decimal("13.00")})
 
     cursor.execute(
         "SELECT user_id, created_by_user_id, updated_by_user_id FROM expenses WHERE id = %s",
@@ -881,10 +966,10 @@ def test_app_account_can_run_services(app_database, app_users, monkeypatch):
     assert cursor.fetchone() == (worker_id, worker_id, admin_id)
 
     other_visit_id = add_planned_visit(
-        worker_id, client_id, service_id, planned_date=date(2026, 11, 26)
+        app_users.access("worker"), client_id, service_id, planned_date=date(2026, 11, 26)
     )
-    assert change_visit_worker(admin_id, other_visit_id, admin_id)
-    assert cancel_visit(admin_id, other_visit_id)
+    assert change_visit_worker(app_users.access("admin"), other_visit_id, admin_id)
+    assert cancel_visit(app_users.access("admin"), other_visit_id)
 
     # Worker, creator and latest editor of both visits
     cursor.execute(
@@ -895,7 +980,7 @@ def test_app_account_can_run_services(app_database, app_users, monkeypatch):
         (admin_id, worker_id, admin_id),
     ]
 
-    assert archive_client(admin_id, client_id)
+    assert archive_client(app_users.access("admin"), client_id)
 
     cursor.execute(
         "SELECT created_by_user_id, updated_by_user_id FROM clients WHERE id = %s",

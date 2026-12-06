@@ -5,6 +5,7 @@ from psycopg import Cursor
 
 def complete_visit_record(
     cursor: Cursor,
+    organization_id: int,
     updated_by_user_id: int,
     visit_id: int,
     completed_date: date,
@@ -20,10 +21,10 @@ def complete_visit_record(
         """
         SELECT status
         FROM visits
-        WHERE id = %s
+        WHERE id = %s AND organization_id = %s
         FOR UPDATE
         """,
-        (visit_id,)
+        (visit_id, organization_id)
     )
 
     result = cursor.fetchone()
@@ -46,12 +47,13 @@ def complete_visit_record(
             ended_at = %s,
             updated_by_user_id = %s
         WHERE id = %s
+        AND organization_id = %s
         AND status = 'planned'
     """
 
     cursor.execute(
         sql,
-        (completed_date, duration_minutes, started_at, ended_at, updated_by_user_id, visit_id)
+        (completed_date, duration_minutes, started_at, ended_at, updated_by_user_id, visit_id, organization_id)
     )
 
     if cursor.rowcount != 1:

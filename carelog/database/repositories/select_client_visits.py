@@ -23,6 +23,7 @@ VISIT_DAY_SQL = """
 
 def select_client_visits(
     cursor: Cursor,
+    organization_id: int,
     client_id: int,
     owner_user_id: int | None = None,
     status: str | None = None,
@@ -58,9 +59,10 @@ def select_client_visits(
             updated_by_user_id
         FROM visits
         WHERE client_id = %s
+        AND organization_id = %s
     """
 
-    values = [client_id]
+    values = [client_id, organization_id]
 
     # With owner_user_id only the visits of that worker are returned
     if owner_user_id is not None:

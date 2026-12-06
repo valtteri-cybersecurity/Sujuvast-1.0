@@ -5,6 +5,7 @@ from psycopg import Cursor
 
 def select_expense_report_rows(
     cursor: Cursor,
+    organization_id: int,
     start_date: date,
     end_date: date,
     owner_user_id: int | None = None,
@@ -17,9 +18,10 @@ def select_expense_report_rows(
                         THEN e.category ELSE 'other' END AS category,
                    COUNT(*) AS expense_count, SUM(e.amount) AS total_amount
             FROM expenses AS e
-            WHERE e.expense_date >= %s AND e.expense_date <= %s
+            WHERE e.organization_id = %s
+              AND e.expense_date >= %s AND e.expense_date <= %s
         """
-        values = [start_date, end_date]
+        values = [organization_id, start_date, end_date]
         if owner_user_id is not None:
             sql += " AND e.user_id = %s"
             values.append(owner_user_id)
@@ -42,11 +44,12 @@ def select_expense_report_rows(
             SUM(e.amount) AS total_amount
         FROM expenses AS e
         JOIN users AS u ON u.id = e.user_id
-        WHERE e.expense_date >= %s
+        WHERE e.organization_id = %s
+          AND e.expense_date >= %s
           AND e.expense_date <= %s
     """
 
-    values = [start_date, end_date]
+    values = [organization_id, start_date, end_date]
 
     # The owner of the expense, not the worker of the visit
     if owner_user_id is not None:

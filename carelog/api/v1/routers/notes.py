@@ -15,7 +15,8 @@ from carelog.api.errors import (
     ForbiddenResponse,
     InvalidInputResponse,
 )
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.notes import (
     NoteCreate,
     NoteCreateResponse,
@@ -53,11 +54,11 @@ router = APIRouter()
 )
 def list_visit_notes(
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Oldest first. Another worker's visit gives the same 404 as a missing one.
     notes = find_visit_notes(
-        actor_user_id=actor_user_id,
+        access=access,
         visit_id=visit_id,
     )
 
@@ -96,12 +97,12 @@ def list_visit_notes(
 def create_visit_note(
     note: NoteCreate,
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A note can be added to a visit in any status.
     try:
         note_id = add_visit_note(
-            actor_user_id=actor_user_id,
+            access=access,
             visit_id=visit_id,
             content=note.content,
         )
@@ -139,11 +140,11 @@ def create_visit_note(
 )
 def read_note(
     note_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A note of another worker's visit gives the same 404 as a missing one.
     note = find_visit_note(
-        actor_user_id=actor_user_id,
+        access=access,
         note_id=note_id,
     )
 
@@ -181,13 +182,13 @@ def read_note(
 def change_note(
     note: NoteUpdate,
     note_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # The database saves the earlier text to the history of the note.
     changes = note.model_dump(exclude_unset=True)
 
     updated = update_visit_note(
-        actor_user_id=actor_user_id,
+        access=access,
         note_id=note_id,
         content=changes.get("content"),
     )
@@ -224,12 +225,12 @@ def list_client_notes(
     client_id: int = Path(gt=0, le=2147483647),
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # The dates are the days on which the notes were written, Finnish time.
     # A worker gets only the notes of their own visits.
     notes = get_client_notes(
-        actor_user_id=actor_user_id,
+        access=access,
         client_id=client_id,
         start_date=start_date,
         end_date=end_date,

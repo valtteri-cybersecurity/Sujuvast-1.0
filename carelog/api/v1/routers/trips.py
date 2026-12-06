@@ -12,7 +12,8 @@ from carelog.api.errors import (
     ForbiddenResponse,
     InvalidInputResponse,
 )
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.clients import ClientNotFoundResponse
 from carelog.api.v1.schemas.trips import (
     TripCreate,
@@ -46,11 +47,11 @@ router = APIRouter()
 )
 def list_client_trips(
     client_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # An unknown client has no trips, so the result is an empty list.
     trips = get_trips(
-        actor_user_id=actor_user_id,
+        access=access,
         client_id=client_id,
     )
 
@@ -83,12 +84,12 @@ def list_client_trips(
 def create_client_trip(
     trip: TripCreate,
     client_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     trip_data = trip.model_dump()
 
     trip_id = add_trip(
-        actor_user_id=actor_user_id,
+        access=access,
         client_id=client_id,
         **trip_data,
     )
@@ -121,10 +122,10 @@ def create_client_trip(
 )
 def get_trip_by_id(
     trip_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     trip = get_trip(
-        actor_user_id=actor_user_id,
+        access=access,
         trip_id=trip_id,
     )
 
@@ -162,13 +163,13 @@ def get_trip_by_id(
 def update_trip_by_id(
     changes: TripUpdate,
     trip_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A field left out keeps its value; only the given fields are updated.
     update_data = changes.model_dump(exclude_unset=True)
 
     updated = update_trip(
-        actor_user_id=actor_user_id,
+        access=access,
         trip_id=trip_id,
         changes=update_data,
     )
@@ -206,12 +207,12 @@ def update_trip_by_id(
 )
 def delete_trip_by_id(
     trip_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A worker may delete only trips they created. Another user's trip
     # gives the same 404 as a missing one.
     deleted = delete_trip(
-        actor_user_id=actor_user_id,
+        access=access,
         trip_id=trip_id,
     )
 

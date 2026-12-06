@@ -5,6 +5,7 @@ from psycopg import Cursor
 
 def insert_service(
     cursor: Cursor,
+    organization_id: int,
     created_by_user_id: int,
     name: str,
     description: str | None = None,
@@ -13,18 +14,19 @@ def insert_service(
 
     sql = """
         INSERT INTO services (
+            organization_id,
             name,
             description,
             default_hourly_rate,
             created_by_user_id
         )
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
     """
 
     cursor.execute(
         sql,
-        (name, description, default_hourly_rate, created_by_user_id)
+        (organization_id, name, description, default_hourly_rate, created_by_user_id)
     )
 
     # RETURNING id gives the id that PostgreSQL created for the row.

@@ -15,7 +15,8 @@ from carelog.api.errors import (
     ForbiddenResponse,
     InvalidInputResponse,
 )
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.reports import (
     ClientReport,
     ExpenseReport,
@@ -52,11 +53,11 @@ REPORT_RESPONSES = {
 def read_work_hours_report(
     start_date: date = Query(),
     end_date: date = Query(),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Both days are included, in Finnish local time.
     return get_work_hours_report(
-        actor_user_id=actor_user_id,
+        access=access,
         start_date=start_date,
         end_date=end_date,
     )
@@ -71,10 +72,10 @@ def read_work_hours_report(
 def read_mileage_report(
     start_date: date = Query(),
     end_date: date = Query(),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     return get_mileage_report(
-        actor_user_id=actor_user_id,
+        access=access,
         start_date=start_date,
         end_date=end_date,
     )
@@ -89,10 +90,10 @@ def read_mileage_report(
 def read_expense_report(
     start_date: date = Query(),
     end_date: date = Query(),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     return get_expense_report(
-        actor_user_id=actor_user_id,
+        access=access,
         start_date=start_date,
         end_date=end_date,
     )
@@ -107,10 +108,10 @@ def read_expense_report(
 def read_revenue_report(
     start_date: date = Query(),
     end_date: date = Query(),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     return get_revenue_report(
-        actor_user_id=actor_user_id,
+        access=access,
         start_date=start_date,
         end_date=end_date,
     )
@@ -125,10 +126,10 @@ def read_revenue_report(
 def read_client_report(
     start_date: date = Query(),
     end_date: date = Query(),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     return get_client_report(
-        actor_user_id=actor_user_id,
+        access=access,
         start_date=start_date,
         end_date=end_date,
     )
@@ -143,10 +144,10 @@ def read_client_report(
 def read_monthly_summary(
     year: int = Query(ge=1, le=9999),
     month: int = Query(ge=1, le=12),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     return get_monthly_summary(
-        actor_user_id=actor_user_id,
+        access=access,
         year=year,
         month=month,
     )

@@ -39,7 +39,12 @@ from carelog.database.repositories.select_session import select_session
 from carelog.services import users as users_service
 from carelog.services.exceptions import DuplicateEmailError
 from carelog.services.users import add_user, deactivate_user, update_user
-from tests.postgres_helpers import assert_postgres_error, insert_user
+from tests.postgres_helpers import (
+    assert_postgres_error,
+    insert_membership,
+    insert_organization,
+    insert_user,
+)
 from tests.test_auth_runtime_roles import runtime_roles
 from tests.test_postgres_permissions import app_database, app_users, get_table_owner
 
@@ -177,6 +182,24 @@ def seed_states(cursor, user_ids):
 def get_user_role(cursor, user_id):
     cursor.execute("SELECT role, is_active FROM users WHERE id = %s", (user_id,))
     return cursor.fetchone()
+
+
+def get_memberships(cursor, user_id):
+    # (organization_id, role, is_active, security_version) of every membership
+    cursor.execute(
+        "SELECT organization_id, role, is_active, security_version "
+        "FROM organization_memberships WHERE user_id = %s ORDER BY organization_id",
+        (user_id,),
+    )
+    return cursor.fetchall()
+
+
+def get_fence_version(cursor, user_id):
+    cursor.execute(
+        "SELECT SUM(fence_version) FROM organization_memberships WHERE user_id = %s",
+        (user_id,),
+    )
+    return cursor.fetchone()[0]
 
 
 def get_generation(cursor, user_id):
@@ -778,7 +801,7 @@ def test_add_user_creates_exactly_one_generation_one_row(app_database, app_users
     use_app_account(monkeypatch, connect_as_app)
 
     new_user_id = add_user(
-        app_users["admin"], "created.integrity.test@example.com", "Created User", "worker"
+        app_users.access("admin"), "created.integrity.test@example.com", "Created User", "worker"
     )
 
     rows = fetch_column(
@@ -788,6 +811,11 @@ def test_add_user_creates_exactly_one_generation_one_row(app_database, app_users
     )
     assert rows == [1]
 
+    # The account is a member of the organization of the admin and of no other
+    assert get_memberships(cursor, new_user_id) == [
+        (app_users.organization_id, "worker", True, 1)
+    ]
+
 
 def test_failed_add_user_leaves_no_orphan_ledger_row(app_database, app_users, monkeypatch):
     cursor, app_user, connect_as_app = app_database
@@ -795,27 +823,40 @@ def test_failed_add_user_leaves_no_orphan_ledger_row(app_database, app_users, mo
     use_app_account(monkeypatch, connect_as_app)
     users_before = count_rows(cursor, "SELECT COUNT(*) FROM users")
     states_before = count_rows(cursor, "SELECT COUNT(*) FROM account_auth_state")
+    memberships_before = count_rows(cursor, "SELECT COUNT(*) FROM organization_memberships")
 
     with pytest.raises(DuplicateEmailError):
-        add_user(app_users["admin"], "admin.test@example.com", "Duplicate User", "worker")
+        add_user(app_users.access("admin"), "admin.test@example.com", "Duplicate User", "worker")
 
     assert count_rows(cursor, "SELECT COUNT(*) FROM users") == users_before
     assert count_rows(cursor, "SELECT COUNT(*) FROM account_auth_state") == states_before
+    assert count_rows(cursor, "SELECT COUNT(*) FROM organization_memberships") == memberships_before
 
 
-def test_role_change_bumps_generation_by_exactly_one(app_database, app_users, monkeypatch):
+def test_role_change_changes_the_membership_and_bumps_generation_by_one(
+    app_database, app_users, monkeypatch
+):
+    # SEC-V1-02: the role belongs to the membership. A role change bumps the
+    # security version and the fence of that membership, so a protected write
+    # that is still running is stopped, and it still appends exactly one new
+    # generation, so every older session of the account stops validating.
     cursor, app_user, connect_as_app = app_database
     postgres_permissions.grant_app_permissions(cursor, app_user, get_table_owner(cursor))
     seed_states(cursor, app_users.values())
     use_app_account(monkeypatch, connect_as_app)
     worker_id = app_users["worker"]
+    fence_before = get_fence_version(cursor, worker_id)
 
-    assert update_user(app_users["admin"], worker_id, {"role": "admin"}) is True
+    assert update_user(app_users.access("admin"), worker_id, {"role": "admin"}) is True
 
     assert get_generation(cursor, worker_id) == 2
     assert count_rows(
         cursor, "SELECT COUNT(*) FROM account_auth_state WHERE user_id = %s", (worker_id,)
     ) == 2
+    assert get_memberships(cursor, worker_id) == [
+        (app_users.organization_id, "admin", True, 2)
+    ]
+    assert get_fence_version(cursor, worker_id) > fence_before
 
 
 def test_unchanged_role_or_profile_change_does_not_bump(app_database, app_users, monkeypatch):
@@ -825,15 +866,21 @@ def test_unchanged_role_or_profile_change_does_not_bump(app_database, app_users,
     use_app_account(monkeypatch, connect_as_app)
     worker_id = app_users["worker"]
 
-    assert update_user(app_users["admin"], worker_id, {"role": "worker"}) is True
+    assert update_user(app_users.access("admin"), worker_id, {"role": "worker"}) is True
     assert get_generation(cursor, worker_id) == 1
+    assert get_memberships(cursor, worker_id) == [
+        (app_users.organization_id, "worker", True, 1)
+    ]
 
     assert update_user(
-        app_users["admin"],
+        app_users.access("admin"),
         worker_id,
         {"display_name": "Renamed Worker", "email": "renamed.worker.test@example.com"},
     ) is True
     assert get_generation(cursor, worker_id) == 1
+    assert get_memberships(cursor, worker_id) == [
+        (app_users.organization_id, "worker", True, 1)
+    ]
 
 
 def test_deactivation_bumps_once_and_repeat_changes_nothing(app_database, app_users, monkeypatch):
@@ -843,11 +890,41 @@ def test_deactivation_bumps_once_and_repeat_changes_nothing(app_database, app_us
     use_app_account(monkeypatch, connect_as_app)
     worker_id = app_users["worker"]
 
-    assert deactivate_user(app_users["admin"], worker_id) is True
+    assert deactivate_user(app_users.access("admin"), worker_id) is True
     assert get_generation(cursor, worker_id) == 2
+    assert get_user_role(cursor, worker_id) == ("worker", False)
+    assert get_memberships(cursor, worker_id) == [
+        (app_users.organization_id, "worker", False, 2)
+    ]
 
-    assert deactivate_user(app_users["admin"], worker_id) is True
+    assert deactivate_user(app_users.access("admin"), worker_id) is True
     assert get_generation(cursor, worker_id) == 2
+    assert get_memberships(cursor, worker_id) == [
+        (app_users.organization_id, "worker", False, 2)
+    ]
+
+
+def test_deactivation_keeps_the_account_while_another_membership_is_active(
+    app_database, app_users, monkeypatch
+):
+    # The membership ends in this organization only. The account and its
+    # sessions stay valid for the organization where the user still works.
+    cursor, app_user, connect_as_app = app_database
+    postgres_permissions.grant_app_permissions(cursor, app_user, get_table_owner(cursor))
+    seed_states(cursor, app_users.values())
+    use_app_account(monkeypatch, connect_as_app)
+    worker_id = app_users["worker"]
+    other_organization_id = insert_organization(cursor, "Second organization")
+    insert_membership(cursor, other_organization_id, worker_id, "worker")
+
+    assert deactivate_user(app_users.access("admin"), worker_id) is True
+
+    assert get_generation(cursor, worker_id) == 1
+    assert get_user_role(cursor, worker_id) == ("worker", True)
+    assert get_memberships(cursor, worker_id) == [
+        (app_users.organization_id, "worker", False, 2),
+        (other_organization_id, "worker", True, 1),
+    ]
 
 
 def test_failure_after_role_bump_rolls_back_role_and_generation(
@@ -858,6 +935,7 @@ def test_failure_after_role_bump_rolls_back_role_and_generation(
     seed_states(cursor, app_users.values())
     use_app_account(monkeypatch, connect_as_app)
     worker_id = app_users["worker"]
+    fence_before = get_fence_version(cursor, worker_id)
     real_bump = users_service.bump_auth_generation
 
     def bump_then_fail(bump_cursor, user_id):
@@ -867,10 +945,13 @@ def test_failure_after_role_bump_rolls_back_role_and_generation(
     monkeypatch.setattr(users_service, "bump_auth_generation", bump_then_fail)
 
     with pytest.raises(RuntimeError) as error:
-        update_user(app_users["admin"], worker_id, {"role": "admin"})
+        update_user(app_users.access("admin"), worker_id, {"role": "admin"})
 
     assert str(error.value) == "Simulated failure after the generation bump"
-    assert get_user_role(cursor, worker_id) == ("worker", True)
+    assert get_memberships(cursor, worker_id) == [
+        (app_users.organization_id, "worker", True, 1)
+    ]
+    assert get_fence_version(cursor, worker_id) == fence_before
     assert get_generation(cursor, worker_id) == 1
 
 
@@ -891,10 +972,13 @@ def test_failure_after_deactivation_bump_keeps_user_active(
     monkeypatch.setattr(users_service, "bump_auth_generation", bump_then_fail)
 
     with pytest.raises(RuntimeError) as error:
-        deactivate_user(app_users["admin"], worker_id)
+        deactivate_user(app_users.access("admin"), worker_id)
 
     assert str(error.value) == "Simulated failure after the generation bump"
     assert get_user_role(cursor, worker_id) == ("worker", True)
+    assert get_memberships(cursor, worker_id) == [
+        (app_users.organization_id, "worker", True, 1)
+    ]
     assert get_generation(cursor, worker_id) == 1
 
 
@@ -907,7 +991,9 @@ def test_session_issued_before_bump_stops_matching(app_database, app_users, monk
     old_digest = token_bytes(32)
     insert_session(cursor, worker_id, old_digest, 1, "aal1", FUTURE)
 
-    assert update_user(app_users["admin"], worker_id, {"role": "admin"}) is True
+    # The only membership ends, so the account is deactivated and gets a new
+    # generation
+    assert deactivate_user(app_users.access("admin"), worker_id) is True
 
     old_session = select_session(cursor, old_digest)
     assert old_session["auth_generation"] != get_generation(cursor, worker_id)
@@ -1023,7 +1109,11 @@ def test_runtime_check_rejects_forbidden_grants(
     [
         ("GRANT UPDATE ON account_auth_state TO {}", "excessive privilege: UPDATE on account_auth_state"),
         ("GRANT DELETE ON account_auth_state TO {}", "excessive privilege: DELETE on account_auth_state"),
-        ("GRANT SELECT ON session_revocations TO {}", "excessive privilege: SELECT on session_revocations"),
+        # Since v022 only session_revocations.session_id is readable, so a
+        # table-wide SELECT shows up as "can read every column"
+        ("GRANT SELECT ON session_revocations TO {}", "can read every session_revocations column"),
+        ("GRANT SELECT ON sessions TO {}", "can read every sessions column"),
+        ("GRANT INSERT ON session_revocations TO {}", "excessive privilege: INSERT on session_revocations"),
         ("GRANT SELECT ON password_credentials TO {}", "excessive privilege: SELECT on password_credentials"),
     ],
 )

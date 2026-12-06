@@ -6,6 +6,7 @@ from psycopg import Cursor
 
 def insert_visit(
     cursor: Cursor,
+    organization_id: int,
     user_id: int,
     created_by_user_id: int,
     client_id: int,
@@ -27,6 +28,7 @@ def insert_visit(
 
     sql = """
         INSERT INTO visits (
+            organization_id,
             client_id,
             service_id,
             status,
@@ -45,13 +47,14 @@ def insert_visit(
             user_id,
             created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
     """
 
     cursor.execute(
         sql,
         (
+            organization_id,
             client_id,
             service_id,
             status,

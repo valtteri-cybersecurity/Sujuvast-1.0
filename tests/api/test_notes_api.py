@@ -15,7 +15,13 @@ from carelog.database.repositories.select_client_notes import (
 from carelog.database.repositories.update_visit_note import (
     update_visit_note_record as real_update_visit_note_record,
 )
-from tests.postgres_helpers import insert_client, insert_service, insert_user
+from tests.postgres_helpers import (
+    insert_client,
+    insert_service,
+    insert_user,
+    get_test_organization_id,
+    insert_membership,
+)
 
 
 EXPECTED_NOTE_FIELDS = {"id", "visit_id", "content", "created_at", "updated_at"}
@@ -74,13 +80,14 @@ def insert_visit_row(cursor, owner_id, status_value="planned", archived=False, c
     cursor.execute(
         """
         INSERT INTO visits (
-            client_id, service_id, status, planned_week, completed_date,
+            organization_id, client_id, service_id, status, planned_week, completed_date,
             user_id, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
         (
+            get_test_organization_id(cursor),
             client_id,
             service_id,
             status_value,
@@ -100,12 +107,12 @@ def insert_note_row(cursor, visit_id, content, created_at, creator_id):
     cursor.execute(
         """
         INSERT INTO visit_notes (
-            visit_id, content, created_at, updated_at, created_by_user_id
+            organization_id, visit_id, content, created_at, updated_at, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (visit_id, content, created_at, created_at, creator_id),
+        (get_test_organization_id(cursor), visit_id, content, created_at, created_at, creator_id),
     )
 
     return cursor.fetchone()[0]
@@ -377,6 +384,7 @@ def test_get_visit_notes_inactive_user(
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
     insert_note_row(migrated_cursor, visit_id, "Inactive check", NOTE_CREATED_AT, user_ids["worker"])
     inactive_id = insert_user(migrated_cursor, f"inactive.notes.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     with as_user(inactive_id):
         response = api_client.get(notes_url(visit_id))
@@ -657,6 +665,7 @@ def test_get_note_inactive_user(
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
     note_id = insert_note_row(migrated_cursor, visit_id, "Inactive check", NOTE_CREATED_AT, user_ids["worker"])
     inactive_id = insert_user(migrated_cursor, f"inactive.get.note.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     response = read_note_by_id(api_client, as_user, inactive_id, note_id)
 
@@ -1032,6 +1041,7 @@ def test_get_client_notes_inactive_user(
 ):
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     inactive_id = insert_user(migrated_cursor, f"inactive.client.notes.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     response = read_client_notes(api_client, as_user, inactive_id, client_id)
 
@@ -1533,6 +1543,7 @@ def test_patch_note_inactive_user(
     )
     before = read_note_tables(migrated_cursor)
     inactive_id = insert_user(migrated_cursor, f"inactive.patch.note.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     response = patch_note(api_client, as_user, inactive_id, note_id, valid_note_body("Changed"))
 
@@ -1573,9 +1584,11 @@ def test_patch_note_rollback_when_update_fails_after_change(
     )
     before = read_note_tables(migrated_cursor)
 
-    def update_then_fail(cursor, updated_by_user_id, target_note_id, content, owner_user_id=None):
+    def update_then_fail(
+        cursor, organization_id, updated_by_user_id, target_note_id, content, owner_user_id=None
+    ):
         real_update_visit_note_record(
-            cursor, updated_by_user_id, target_note_id, content, owner_user_id
+            cursor, organization_id, updated_by_user_id, target_note_id, content, owner_user_id
         )
         raise RuntimeError("Simulated failure after update")
 
@@ -1966,6 +1979,7 @@ def test_post_note_inactive_user(
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
     before = read_note_tables(migrated_cursor)
     inactive_id = insert_user(migrated_cursor, f"inactive.post.notes.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     response = post_note(api_client, as_user, inactive_id, visit_id, valid_note_body())
 
@@ -2000,8 +2014,8 @@ def test_post_note_rollback_when_insert_fails(
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
     before = read_note_tables(migrated_cursor)
 
-    def insert_then_fail(cursor, created_by_user_id, note_visit_id, content):
-        real_insert_visit_note(cursor, created_by_user_id, note_visit_id, content)
+    def insert_then_fail(cursor, organization_id, created_by_user_id, note_visit_id, content):
+        real_insert_visit_note(cursor, organization_id, created_by_user_id, note_visit_id, content)
         raise RuntimeError("Simulated insert failure")
 
     monkeypatch.setattr("carelog.services.visit_notes.insert_visit_note", insert_then_fail)

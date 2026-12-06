@@ -11,6 +11,7 @@ from carelog.reporting.periods import make_period
 from carelog.services import reporting_source, reports
 from carelog.services.exceptions import InactiveUserError, UserNotFoundError
 from tests.api.test_reports_api import insert_expense_row, insert_named_service, insert_report_visit
+from tests.postgres_helpers import make_access
 
 
 @pytest.fixture
@@ -72,11 +73,14 @@ def test_postgres_totals_and_authorization(report_database, user_ids):
     insert_expense_row(cursor, other, date(2026, 3, 6), Decimal("3.00"), "travel")
     cursor.execute("UPDATE services SET default_hourly_rate = 999 WHERE id = %s", (service,))
     period = ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False)
-    engine = ReportEngine(reporting_source.PostgresReportDataSource())
-    for actor, count, distance, value, amount in (
-        (worker, 2, Decimal("12.50"), Decimal("22.50"), Decimal("2.00")),
-        (admin, 3, Decimal("16.50"), Decimal("45.83"), Decimal("5.00")),
+    for actor_name, count, distance, value, amount in (
+        ("worker", 2, Decimal("12.50"), Decimal("22.50"), Decimal("2.00")),
+        ("admin", 3, Decimal("16.50"), Decimal("45.83"), Decimal("5.00")),
     ):
+        # The source is bound to the access of its actor
+        access = user_ids.access(actor_name)
+        actor = access.user_id
+        engine = ReportEngine(reporting_source.PostgresReportDataSource(access))
         result = engine.generate(ReportRequest(actor, period))
         assert result.completed_visit_count == count
         assert result.distance_km == distance
@@ -85,20 +89,25 @@ def test_postgres_totals_and_authorization(report_database, user_ids):
         assert result.completed_visits_without_duration == 1
         assert result.completed_visits_without_distance == 1
         assert result.completed_visits_without_value == 1
-        work = reports.get_work_hours_report(actor, period.start_date, period.end_date)
-        mileage = reports.get_mileage_report(actor, period.start_date, period.end_date)
-        revenue = reports.get_revenue_report(actor, period.start_date, period.end_date)
-        expenses = reports.get_expense_report(actor, period.start_date, period.end_date)
+        work = reports.get_work_hours_report(access, period.start_date, period.end_date)
+        mileage = reports.get_mileage_report(access, period.start_date, period.end_date)
+        revenue = reports.get_revenue_report(access, period.start_date, period.end_date)
+        expenses = reports.get_expense_report(access, period.start_date, period.end_date)
         for report in (work, mileage, revenue):
             for field in reports.VISIT_COUNT_FIELDS + reports.VISIT_DECIMAL_FIELDS:
                 assert getattr(result, field) == report[field]
         assert result.expense_count == expenses["expense_count"]
         assert result.total_amount == expenses["total_amount"]
+    unknown_access = make_access(999999999, user_ids.organization_id)
+    unknown_engine = ReportEngine(reporting_source.PostgresReportDataSource(unknown_access))
     with pytest.raises(UserNotFoundError):
-        engine.generate(ReportRequest(999999999, period))
+        unknown_engine.generate(ReportRequest(999999999, period))
     cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (worker,))
+    worker_engine = ReportEngine(
+        reporting_source.PostgresReportDataSource(user_ids.access("worker"))
+    )
     with pytest.raises(InactiveUserError):
-        engine.generate(ReportRequest(worker, period))
+        worker_engine.generate(ReportRequest(worker, period))
 
 
 def test_postgres_snapshot_survives_concurrent_write(report_database, user_ids, monkeypatch):
@@ -117,7 +126,8 @@ def test_postgres_snapshot_survives_concurrent_write(report_database, user_ids, 
 
     monkeypatch.setattr(reporting_source, "select_visit_report_rows", insert_after_visits)
     period = ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False)
-    result = ReportEngine(reporting_source.PostgresReportDataSource()).generate(ReportRequest(worker, period))
+    source = reporting_source.PostgresReportDataSource(user_ids.access("worker"))
+    result = ReportEngine(source).generate(ReportRequest(worker, period))
     assert result.completed_visit_count == 1
     assert result.expense_count == 1
     assert result.total_amount == Decimal("2.00")

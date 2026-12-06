@@ -33,10 +33,19 @@ def test_preferences_do_not_expand_postgres_owner_scope(report_database, user_id
     changes = {"selected_metrics": ("completed_visit_count",), "show_comparisons": False,
                "show_trends": False, "show_statistics": False, "active_rules": (), "goals": ()}
     settings = PreferenceResolver().resolve(user=PreferencePatch.from_dict(changes))
-    engine = ReportEngine(reporting_source.PostgresReportDataSource())
-    worker_result = engine.generate_preferred(ReportRequest(worker, period), settings, now)
-    other_result = engine.generate_preferred(ReportRequest(other, period), settings, now)
-    admin_result = engine.generate_preferred(ReportRequest(admin, period), settings, now)
+    # One source per actor: a source is bound to the access of its actor
+    worker_engine = ReportEngine(
+        reporting_source.PostgresReportDataSource(user_ids.access("worker"))
+    )
+    other_engine = ReportEngine(
+        reporting_source.PostgresReportDataSource(user_ids.access("other_worker"))
+    )
+    admin_engine = ReportEngine(
+        reporting_source.PostgresReportDataSource(user_ids.access("admin"))
+    )
+    worker_result = worker_engine.generate_preferred(ReportRequest(worker, period), settings, now)
+    other_result = other_engine.generate_preferred(ReportRequest(other, period), settings, now)
+    admin_result = admin_engine.generate_preferred(ReportRequest(admin, period), settings, now)
     assert dict(worker_result.metrics)["completed_visit_count"].value == 1
     assert dict(other_result.metrics)["completed_visit_count"].value == 1
     assert dict(admin_result.metrics)["completed_visit_count"].value == 2

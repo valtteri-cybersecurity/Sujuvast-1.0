@@ -5,7 +5,14 @@ import pytest
 
 from fastapi import status
 
-from tests.postgres_helpers import insert_client, insert_service, insert_user
+from tests.postgres_helpers import (
+    insert_organization,
+    insert_client,
+    insert_service,
+    insert_user,
+    get_test_organization_id,
+    insert_membership,
+)
 
 
 PLANNING_WEEK_URL = "/api/v1/planning/week"
@@ -90,14 +97,15 @@ def insert_visit_row(
     cursor.execute(
         """
         INSERT INTO visits (
-            client_id, service_id, status, priority, planned_week, planned_date,
+            organization_id, client_id, service_id, status, priority, planned_week, planned_date,
             planned_at, planned_duration_minutes, completed_date, started_at,
             duration_minutes, description, price, user_id, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
         (
+            get_test_organization_id(cursor),
             client_id,
             service_id,
             status_value,
@@ -669,8 +677,10 @@ def test_week_inactive_user(
     api_client, as_user, planning_api_database, migrated_cursor, role
 ):
     inactive_id = insert_user(migrated_cursor, f"inactive.planning.week.{role}@example.com", role, False)
+    organization_id = insert_organization(migrated_cursor, "Inactive user organization")
+    insert_membership(migrated_cursor, organization_id, inactive_id, role)
 
-    with as_user(inactive_id):
+    with as_user(inactive_id, organization_id):
         response = get_week(api_client, 2026, 50)
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -1266,8 +1276,10 @@ def test_summary_inactive_user(
     api_client, as_user, planning_api_database, migrated_cursor, role
 ):
     inactive_id = insert_user(migrated_cursor, f"inactive.planning.summary.{role}@example.com", role, False)
+    organization_id = insert_organization(migrated_cursor, "Inactive user organization")
+    insert_membership(migrated_cursor, organization_id, inactive_id, role)
 
-    with as_user(inactive_id):
+    with as_user(inactive_id, organization_id):
         response = get_summary(api_client, 2026, 50)
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -1898,8 +1910,10 @@ def test_overdue_inactive_user(
     api_client, as_user, planning_api_database, migrated_cursor, role
 ):
     inactive_id = insert_user(migrated_cursor, f"inactive.planning.overdue.{role}@example.com", role, False)
+    organization_id = insert_organization(migrated_cursor, "Inactive user organization")
+    insert_membership(migrated_cursor, organization_id, inactive_id, role)
 
-    with as_user(inactive_id):
+    with as_user(inactive_id, organization_id):
         response = get_overdue(api_client)
 
     assert response.status_code == status.HTTP_403_FORBIDDEN

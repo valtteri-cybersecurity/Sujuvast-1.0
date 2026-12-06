@@ -7,12 +7,21 @@ import pytest
 from fastapi import status
 
 from carelog.database.repositories.cancel_visit import cancel_visit_record
-from carelog.database.repositories.select_user import select_user as real_select_user
+from carelog.database.repositories.select_organization_member import (
+    select_organization_member as real_select_organization_member,
+)
 from carelog.database.repositories.update_visit_worker import update_visit_worker_record
 from carelog.services.clients import archive_client
 from carelog.services.visit_notes import get_visit_notes
 from carelog.services.visits import add_completed_visit, add_planned_visit
-from tests.postgres_helpers import insert_client, insert_service, insert_user
+from tests.postgres_helpers import (
+    insert_organization,
+    insert_client,
+    insert_service,
+    insert_user,
+    get_test_organization_id,
+    insert_membership,
+)
 
 
 EXPECTED_PLANNED_VISIT_FIELDS = {
@@ -71,15 +80,15 @@ def insert_planned_visit_row(
 
     cursor.execute(
         """
-        INSERT INTO visits (
+        INSERT INTO visits (organization_id,
             client_id, service_id, status, priority, planned_week, planned_date,
             planned_at, planned_duration_minutes, description, price,
             user_id, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (
+        (get_test_organization_id(cursor),
             client_id,
             service_id,
             status_value,
@@ -382,7 +391,7 @@ def test_list_planned_visits_returns_planned_at_as_utc(
     service_id = insert_service(migrated_cursor, user_ids["worker"])
 
     visit_id = add_planned_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         planned_at=datetime(2026, 12, 10, 10, 30, tzinfo=plus_two),
@@ -516,8 +525,10 @@ def test_list_planned_visits_inactive_user(
     api_client, as_user, visits_api_database, migrated_cursor, role
 ):
     inactive_id = insert_user(migrated_cursor, f"inactive.planned.{role}@example.com", role, False)
+    organization_id = insert_organization(migrated_cursor, "Inactive user organization")
+    insert_membership(migrated_cursor, organization_id, inactive_id, role)
 
-    with as_user(inactive_id):
+    with as_user(inactive_id, organization_id):
         response = api_client.get(PLANNED_VISITS_URL)
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
@@ -619,9 +630,9 @@ def fetch_visit_row(cursor, visit_id):
 
 def insert_service_with_rate(cursor, owner_id, default_hourly_rate):
     cursor.execute(
-        "INSERT INTO services (name, default_hourly_rate, created_by_user_id) "
-        "VALUES ('Rate service', %s, %s) RETURNING id",
-        (default_hourly_rate, owner_id),
+        "INSERT INTO services (organization_id, name, default_hourly_rate, created_by_user_id) "
+        "VALUES (%s, 'Rate service', %s, %s) RETURNING id",
+        (get_test_organization_id(cursor), default_hourly_rate, owner_id),
     )
     return cursor.fetchone()[0]
 
@@ -1129,7 +1140,7 @@ def test_create_planned_visit_rejects_archived_client(
 
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
-    assert archive_client(user_ids["admin"], client_id) is True
+    assert archive_client(user_ids.access("admin"), client_id) is True
     visits_before = count_visits(migrated_cursor)
 
     with as_user(user_ids["worker"]):
@@ -1181,6 +1192,7 @@ def test_create_planned_visit_inactive_user(
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     inactive_id = insert_user(migrated_cursor, f"inactive.create.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
     visits_before = count_visits(migrated_cursor)
 
     with as_user(inactive_id):
@@ -1782,7 +1794,7 @@ def test_create_completed_visit_rejects_archived_client(
 
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
-    assert archive_client(user_ids["admin"], client_id) is True
+    assert archive_client(user_ids.access("admin"), client_id) is True
     visits_before = count_visits(migrated_cursor)
 
     with as_user(user_ids["worker"]):
@@ -1837,6 +1849,7 @@ def test_create_completed_visit_inactive_user(
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     inactive_id = insert_user(migrated_cursor, f"inactive.completed.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
     visits_before = count_visits(migrated_cursor)
 
     with as_user(inactive_id):
@@ -1988,7 +2001,7 @@ def test_get_visit_completed_success_for_worker(
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     plus_three = timezone(timedelta(hours=3))
     visit_id = add_completed_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         started_at=datetime(2024, 5, 10, 8, 0, tzinfo=plus_three),
@@ -2056,7 +2069,7 @@ def test_get_visit_admin_sees_any_worker_visit(
         migrated_cursor, user_ids["other_worker"], "Other planned", planned_week=date(2026, 12, 7)
     )
     other_completed_id = add_completed_visit(
-        user_ids["other_worker"],
+        user_ids.access("other_worker"),
         insert_client(migrated_cursor, user_ids["other_worker"]),
         insert_service(migrated_cursor, user_ids["other_worker"]),
         completed_date=date(2024, 5, 10),
@@ -2081,7 +2094,7 @@ def test_get_visit_response_has_only_approved_fields(
         migrated_cursor, user_ids["worker"], "Planned", planned_week=date(2026, 12, 7)
     )
     completed_id = add_completed_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         insert_client(migrated_cursor, user_ids["worker"]),
         insert_service(migrated_cursor, user_ids["worker"]),
         completed_date=date(2024, 5, 10),
@@ -2108,13 +2121,13 @@ def test_get_visit_returns_utc_timestamps(
     service_id = insert_service(migrated_cursor, user_ids["worker"])
 
     planned_id = add_planned_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         planned_at=datetime(2026, 12, 10, 10, 30, tzinfo=plus_two),
     )
     completed_id = add_completed_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         started_at=datetime(2024, 5, 10, 8, 0, tzinfo=plus_three),
@@ -2145,7 +2158,7 @@ def test_get_visit_returns_decimals_as_strings(
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     visit_id = add_completed_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         completed_date=date(2024, 5, 10),
@@ -2278,6 +2291,7 @@ def test_get_visit_inactive_user(
     api_client, as_user, visits_api_database, migrated_cursor, user_ids, role
 ):
     inactive_id = insert_user(migrated_cursor, f"inactive.get.visit.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     with as_user(inactive_id):
         response = api_client.get(visit_url(1))
@@ -2808,7 +2822,7 @@ def test_update_completed_visit_is_rejected(
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     visit_id = add_completed_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         completed_date=date(2024, 5, 10),
@@ -2973,6 +2987,7 @@ def test_update_visit_inactive_user(
     visit_id, _, _ = scheduled_planned_visit(migrated_cursor, user_ids["worker"])
     before = fetch_visit_row(migrated_cursor, visit_id)
     inactive_id = insert_user(migrated_cursor, f"inactive.update.visit.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     with as_user(inactive_id):
         response = api_client.patch(visit_url(visit_id), json={"priority": 1})
@@ -3290,7 +3305,7 @@ def test_complete_visit_rejects_completed_visit(
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     visit_id = add_completed_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         completed_date=date(2024, 5, 10),
@@ -3623,6 +3638,7 @@ def test_complete_visit_inactive_user(
     visit_id, _, _ = past_planned_visit(migrated_cursor, user_ids["worker"])
     before = fetch_visit_row(migrated_cursor, visit_id)
     inactive_id = insert_user(migrated_cursor, f"inactive.complete.visit.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     with as_user(inactive_id):
         response = api_client.post(complete_url(visit_id), json={})
@@ -3764,7 +3780,7 @@ def test_cancel_visit_keeps_notes(
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     visit_id = add_planned_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         planned_week=date(2024, 5, 6),
@@ -3807,7 +3823,7 @@ def test_cancel_visit_rejects_completed_visit(
     client_id = insert_client(migrated_cursor, user_ids["worker"])
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     visit_id = add_completed_visit(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         service_id,
         completed_date=date(2024, 5, 10),
@@ -3953,6 +3969,7 @@ def test_cancel_visit_inactive_user(
     visit_id, _, _ = past_planned_visit(migrated_cursor, user_ids["worker"])
     before = fetch_visit_row(migrated_cursor, visit_id)
     inactive_id = insert_user(migrated_cursor, f"inactive.cancel.visit.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     with as_user(inactive_id):
         response = api_client.post(cancel_url(visit_id), json={})
@@ -4058,24 +4075,27 @@ def visit_notes_database(migrated_cursor, connect_to_test_postgres, monkeypatch)
 
 def patch_target_role(monkeypatch, target_id, role):
     # The database constraint allows only admin and worker. A role that is
-    # not allowed is simulated for the target user only; other users are read
-    # from the database as usual.
-    def select_user_with_role(cursor, user_id):
-        user = real_select_user(cursor, user_id)
+    # not allowed is simulated for the target member only; other members are
+    # read from the database as usual.
+    def select_member_with_role(cursor, organization_id, user_id):
+        member = real_select_organization_member(cursor, organization_id, user_id)
 
-        if user is not None and user_id == target_id:
-            user = dict(user)
-            user["role"] = role
+        if member is not None and user_id == target_id:
+            member = dict(member)
+            member["role"] = role
 
-        return user
+        return member
 
-    monkeypatch.setattr("carelog.services.user_validation.select_user", select_user_with_role)
+    monkeypatch.setattr(
+        "carelog.services.user_validation.select_organization_member",
+        select_member_with_role,
+    )
 
 
 def insert_visit_note(cursor, visit_id, content, author_id):
     cursor.execute(
-        "INSERT INTO visit_notes (visit_id, content, created_by_user_id) VALUES (%s, %s, %s)",
-        (visit_id, content, author_id),
+        "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) VALUES (%s, %s, %s, %s)",
+        (get_test_organization_id(cursor), visit_id, content, author_id),
     )
 
 
@@ -4196,6 +4216,7 @@ def test_change_worker_rejects_invalid_target(
     target_id = max(user_ids.values()) + 1000
     if case == "inactive":
         target_id = insert_user(migrated_cursor, "inactive.change.worker@example.com", "worker", False)
+        insert_membership(migrated_cursor, user_ids.organization_id, target_id, "worker")
     if case == "invalid_role":
         target_id = user_ids["other_worker"]
         patch_target_role(monkeypatch, target_id, "viewer")
@@ -4216,7 +4237,7 @@ def test_change_worker_rejects_non_planned_visit(
         client_id = insert_client(migrated_cursor, user_ids["worker"])
         service_id = insert_service(migrated_cursor, user_ids["worker"])
         visit_id = add_completed_visit(
-            user_ids["worker"], client_id, service_id, completed_date=date(2024, 5, 10),
+            user_ids.access("worker"), client_id, service_id, completed_date=date(2024, 5, 10),
         )
     if case == "cancelled":
         visit_id, _, _ = insert_planned_visit_row(
@@ -4348,6 +4369,7 @@ def test_change_worker_inactive_actor(
     visit_id, _, _ = scheduled_planned_visit(migrated_cursor, user_ids["worker"])
     before = fetch_visit_row(migrated_cursor, visit_id)
     inactive_id = insert_user(migrated_cursor, f"inactive.change.worker.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     with as_user(inactive_id):
         response = change_worker(api_client, visit_id, {"user_id": user_ids["other_worker"]})
@@ -4389,8 +4411,8 @@ def test_change_worker_moves_note_visibility_to_new_worker(
 
     assert response.status_code == status.HTTP_204_NO_CONTENT
 
-    new_notes = get_visit_notes(user_ids["other_worker"], visit_id)
-    old_notes = get_visit_notes(user_ids["worker"], visit_id)
+    new_notes = get_visit_notes(user_ids.access("other_worker"), visit_id)
+    old_notes = get_visit_notes(user_ids.access("worker"), visit_id)
 
     assert [note["content"] for note in new_notes] == ["Note of the first worker"]
     assert old_notes == []
@@ -4402,19 +4424,19 @@ def test_change_worker_keeps_expenses_and_trip_legs(
     visit_id, _, _ = scheduled_planned_visit(migrated_cursor, user_ids["worker"])
     migrated_cursor.execute(
         """
-        INSERT INTO expenses (visit_id, expense_date, amount, category, description, user_id, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, description, user_id, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (visit_id, date(2026, 12, 9), Decimal("10.00"), "company", "Parking", user_ids["worker"], user_ids["worker"]),
+        (user_ids.organization_id, visit_id, date(2026, 12, 9), Decimal("10.00"), "company", "Parking", user_ids["worker"], user_ids["worker"]),
     )
     expense_id = migrated_cursor.fetchone()[0]
     migrated_cursor.execute(
         """
-        INSERT INTO visit_trip_legs (visit_id, position, start_location, destination, distance_km, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        INSERT INTO visit_trip_legs (organization_id, visit_id, position, start_location, destination, distance_km, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         """,
-        (visit_id, 1, "Home", "Client", Decimal("12.50"), user_ids["worker"]),
+        (user_ids.organization_id, visit_id, 1, "Home", "Client", Decimal("12.50"), user_ids["worker"]),
     )
 
     expense_query = "SELECT id, visit_id, user_id, created_by_user_id, amount FROM expenses WHERE id = %s"

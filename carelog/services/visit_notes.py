@@ -9,11 +9,8 @@ from carelog.database.repositories.select_visit_notes import select_visit_notes
 from carelog.database.repositories.select_visit_note_history import select_visit_note_history
 from carelog.database.repositories.update_visit_note import update_visit_note_record
 from carelog.services.exceptions import InputValidationError, VisitNotFoundError
-from carelog.services.user_validation import (
-    get_active_user,
-    get_owner_filter,
-    validate_user_id,
-)
+from carelog.services.authorization import authorize_read, authorize_write, validate_access
+from carelog.services.user_validation import get_owner_filter
 from carelog.services.text_validation import reject_null_character
 
 
@@ -47,15 +44,15 @@ def validate_note_content(content: str) -> str:
     return content
 
 
-def add_visit_note(actor_user_id: int, visit_id: int, content: str) -> int:
+def add_visit_note(access, visit_id: int, content: str) -> int:
 
     # A worker may add notes only to their own visits, an admin to the
     # visits of every worker.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Visit ID validation
     # A note can be added to a visit in any status.
@@ -79,7 +76,7 @@ def add_visit_note(actor_user_id: int, visit_id: int, content: str) -> int:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit row is locked, so its worker cannot change before the
@@ -87,6 +84,7 @@ def add_visit_note(actor_user_id: int, visit_id: int, content: str) -> int:
         # the same error, so the other visit's existence is not revealed.
         visit = select_visit(
             cursor,
+            actor["organization_id"],
             visit_id,
             for_update=True,
             owner_user_id=owner_user_id
@@ -97,6 +95,7 @@ def add_visit_note(actor_user_id: int, visit_id: int, content: str) -> int:
 
         note_id = insert_visit_note(
             cursor,
+            actor["organization_id"],
             actor["id"],
             visit_id,
             content
@@ -119,15 +118,15 @@ def add_visit_note(actor_user_id: int, visit_id: int, content: str) -> int:
             connection.close()
 
 
-def get_visit_notes(actor_user_id: int, visit_id: int) -> list[dict]:
+def get_visit_notes(access, visit_id: int) -> list[dict]:
 
     # A worker gets the notes of their own visits only. Another worker's
     # visit gives an empty list, as a missing visit does.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Visit ID validation
     # A visit that does not exist simply has no notes, so the result is
@@ -148,10 +147,15 @@ def get_visit_notes(actor_user_id: int, visit_id: int) -> list[dict]:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
-        notes = select_visit_notes(cursor, visit_id, owner_user_id)
+        notes = select_visit_notes(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            owner_user_id
+        )
 
         return notes
 
@@ -163,13 +167,13 @@ def get_visit_notes(actor_user_id: int, visit_id: int) -> list[dict]:
             connection.close()
 
 
-def find_visit_notes(actor_user_id: int, visit_id: int) -> list[dict] | None:
+def find_visit_notes(access, visit_id: int) -> list[dict] | None:
 
     # The notes of a visit, oldest first. Unlike get_visit_notes(), a visit
     # without notes is told apart from a missing one: None means that the
     # visit does not exist or belongs to another worker.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if type(visit_id) is not int:
         raise InputValidationError("Visit ID must be an integer")
@@ -186,15 +190,25 @@ def find_visit_notes(actor_user_id: int, visit_id: int) -> list[dict] | None:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
-        visit = select_visit(cursor, visit_id, owner_user_id=owner_user_id)
+        visit = select_visit(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            owner_user_id=owner_user_id
+        )
 
         if visit is None:
             return None
 
-        return select_visit_notes(cursor, visit_id, owner_user_id)
+        return select_visit_notes(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            owner_user_id
+        )
 
     finally:
         if cursor is not None:
@@ -204,12 +218,12 @@ def find_visit_notes(actor_user_id: int, visit_id: int) -> list[dict] | None:
             connection.close()
 
 
-def find_visit_note(actor_user_id: int, note_id: int) -> dict | None:
+def find_visit_note(access, note_id: int) -> dict | None:
 
     # One note. None means that the note does not exist or belongs to a
     # visit of another worker.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if type(note_id) is not int:
         raise InputValidationError("Note ID must be an integer")
@@ -226,10 +240,15 @@ def find_visit_note(actor_user_id: int, note_id: int) -> dict | None:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
-        return select_visit_note(cursor, note_id, owner_user_id)
+        return select_visit_note(
+            cursor,
+            actor["organization_id"],
+            note_id,
+            owner_user_id
+        )
 
     finally:
         if cursor is not None:
@@ -240,7 +259,7 @@ def find_visit_note(actor_user_id: int, note_id: int) -> dict | None:
 
 
 def get_client_notes(
-    actor_user_id: int,
+    access,
     client_id: int,
     start_date: date | None = None,
     end_date: date | None = None
@@ -251,7 +270,7 @@ def get_client_notes(
     # archived clients are returned too, so history is kept. An unknown
     # client has an empty history, as with the visits of a client.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if type(client_id) is not int:
         raise InputValidationError("Client ID must be an integer")
@@ -281,11 +300,12 @@ def get_client_notes(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         return select_client_notes(
             cursor,
+            actor["organization_id"],
             client_id,
             owner_user_id,
             start_date,
@@ -300,16 +320,16 @@ def get_client_notes(
             connection.close()
 
 
-def get_visit_note_history(actor_user_id: int, note_id: int) -> list[dict]:
+def get_visit_note_history(access, note_id: int) -> list[dict]:
 
     # A worker gets only the history of notes of their own visits. A note
     # of another worker's visit gives an empty history, as a missing note
     # does.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Note ID validation
     # The history is saved by a trigger in the database whenever the
@@ -332,10 +352,15 @@ def get_visit_note_history(actor_user_id: int, note_id: int) -> list[dict]:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
-        history = select_visit_note_history(cursor, note_id, owner_user_id)
+        history = select_visit_note_history(
+            cursor,
+            actor["organization_id"],
+            note_id,
+            owner_user_id
+        )
 
         return history
 
@@ -347,16 +372,16 @@ def get_visit_note_history(actor_user_id: int, note_id: int) -> list[dict]:
             connection.close()
 
 
-def update_visit_note(actor_user_id: int, note_id: int, content: str) -> bool:
+def update_visit_note(access, note_id: int, content: str) -> bool:
 
     # A worker may edit notes of their own visits only. A note of another
     # worker's visit gives False, as a missing note does. The creator of
     # the note does not change.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Note ID validation
     # A note can be corrected for a visit in any status.
@@ -380,13 +405,14 @@ def update_visit_note(actor_user_id: int, note_id: int, content: str) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         # The history row is written by the trigger in this transaction,
         # so the note and its history are saved or rolled back together.
         updated = update_visit_note_record(
             cursor,
+            actor["organization_id"],
             actor["id"],
             note_id,
             content,

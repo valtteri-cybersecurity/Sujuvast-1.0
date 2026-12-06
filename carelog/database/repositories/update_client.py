@@ -15,6 +15,7 @@ ALLOWED_FIELDS = {
 
 def update_client_record(
     cursor: Cursor,
+    organization_id: int,
     updated_by_user_id: int,
     client_id: int,
     changes: dict
@@ -26,10 +27,10 @@ def update_client_record(
         """
         SELECT id
         FROM clients
-        WHERE id = %s AND archived_at IS NULL
+        WHERE id = %s AND organization_id = %s AND archived_at IS NULL
         FOR UPDATE
         """,
-        (client_id,)
+        (client_id, organization_id)
     )
 
     if cursor.fetchone() is None:
@@ -57,9 +58,10 @@ def update_client_record(
 
     sql = "UPDATE clients SET "
     sql += ", ".join(updates)
-    sql += " WHERE id = %s AND archived_at IS NULL"
+    sql += " WHERE id = %s AND organization_id = %s AND archived_at IS NULL"
 
     values.append(client_id)
+    values.append(organization_id)
 
     cursor.execute(sql, tuple(values))
 

@@ -10,6 +10,7 @@ ALLOWED_FIELDS = (
 
 def update_trip_record(
     cursor: Cursor,
+    organization_id: int,
     updated_by_user_id: int,
     trip_id: int,
     changes: dict
@@ -21,10 +22,10 @@ def update_trip_record(
         """
         SELECT id
         FROM trips
-        WHERE id = %s
+        WHERE id = %s AND organization_id = %s
         FOR UPDATE
         """,
-        (trip_id,)
+        (trip_id, organization_id)
     )
 
     if cursor.fetchone() is None:
@@ -52,9 +53,10 @@ def update_trip_record(
 
     sql = "UPDATE trips SET "
     sql += ", ".join(updates)
-    sql += " WHERE id = %s"
+    sql += " WHERE id = %s AND organization_id = %s"
 
     values.append(trip_id)
+    values.append(organization_id)
 
     cursor.execute(sql, tuple(values))
 

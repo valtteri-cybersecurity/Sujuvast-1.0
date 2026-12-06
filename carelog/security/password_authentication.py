@@ -124,7 +124,7 @@ from carelog.security.passwords import PasswordHashingConfig
 from carelog.security.passwords import PasswordServiceError
 from carelog.security.passwords import check_password_input
 from carelog.services.exceptions import InputValidationError
-from carelog.services.users import validate_email
+from carelog.services.account_validation import validate_email
 
 # Internal reason codes added by this service. The codes of SEC-15 are used
 # too. All are for internal, secret-free use and are never sent to a client.

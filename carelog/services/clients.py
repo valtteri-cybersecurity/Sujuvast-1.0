@@ -10,7 +10,8 @@ from carelog.database.repositories.select_client import select_client
 from carelog.database.repositories.select_clients import select_clients
 from carelog.database.repositories.archive_client import archive_client_record
 from carelog.services.trips import validate_distance_km
-from carelog.services.user_validation import get_active_user, is_admin, validate_user_id
+from carelog.services.authorization import authorize_read, authorize_write, validate_access
+from carelog.services.user_validation import is_admin
 from carelog.services.text_validation import reject_null_character
 from carelog.services.exceptions import AdminRequiredError, InputValidationError
 
@@ -37,7 +38,7 @@ def validate_postal_code(postal_code: str | None) -> str | None:
 
 
 def add_client(
-        actor_user_id: int,
+        access,
         first_name: str,
         last_name: str,
         phone: str | None = None,
@@ -48,10 +49,10 @@ def add_client(
         distance_from_home_km: Decimal | float | int | None = None
     ) -> int:
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Name validation
 
@@ -179,12 +180,12 @@ def add_client(
         # read from the database, never taken from the caller. The
         # database itself cannot check the role, because the application
         # uses one shared database account.
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can add clients")
 
-        client_id = insert_client(cursor, actor["id"], first_name, last_name, phone, email, street_address, postal_code, city, distance_from_home_km)
+        client_id = insert_client(cursor, actor["organization_id"], actor["id"], first_name, last_name, phone, email, street_address, postal_code, city, distance_from_home_km)
         connection.commit()
         return client_id
 
@@ -201,15 +202,15 @@ def add_client(
 
 
 
-def get_client(actor_user_id: int, client_id: int) -> dict | None:
+def get_client(access, client_id: int) -> dict | None:
 
     # Clients are shared: every active admin and worker may read them.
     # The actor is validated before the database is opened, and checked
     # in the database before any client data is read.
 
-    # Actor validation
+    # Access validation
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Client ID validation
 
@@ -228,11 +229,11 @@ def get_client(actor_user_id: int, client_id: int) -> dict | None:
 
         # Authorization, with the same cursor as the read below
 
-        get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
 
         # Database operation
 
-        client = select_client(cursor, client_id)
+        client = select_client(cursor, actor["organization_id"], client_id)
 
         return client
 
@@ -244,13 +245,13 @@ def get_client(actor_user_id: int, client_id: int) -> dict | None:
             connection.close()
 
 
-def get_clients(actor_user_id: int) -> list[dict]:
+def get_clients(access) -> list[dict]:
 
     # Clients are shared: every active admin and worker may read them.
 
-    # Actor validation
+    # Access validation
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     connection = None
     cursor = None
@@ -261,11 +262,11 @@ def get_clients(actor_user_id: int) -> list[dict]:
 
         # Authorization, with the same cursor as the read below
 
-        get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
 
         # Database operation
 
-        clients = select_clients(cursor)
+        clients = select_clients(cursor, actor["organization_id"])
 
         return clients
 
@@ -278,12 +279,12 @@ def get_clients(actor_user_id: int) -> list[dict]:
 
 
 
-def update_client(actor_user_id: int, client_id: int, changes: dict) -> bool:
+def update_client(access, client_id: int, changes: dict) -> bool:
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Client ID validation
 
@@ -383,14 +384,15 @@ def update_client(actor_user_id: int, client_id: int, changes: dict) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can update clients")
 
         updated = update_client_record(
             cursor,
-            actor_user_id,
+            actor["organization_id"],
+            actor["id"],
             client_id,
             validated_changes
         )
@@ -413,12 +415,12 @@ def update_client(actor_user_id: int, client_id: int, changes: dict) -> bool:
 
 
 
-def archive_client(actor_user_id: int, client_id: int) -> bool:
+def archive_client(access, client_id: int) -> bool:
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Client ID validation
 
@@ -437,14 +439,15 @@ def archive_client(actor_user_id: int, client_id: int) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can archive clients")
 
         archived = archive_client_record(
             cursor,
-            actor_user_id,
+            actor["organization_id"],
+            actor["id"],
             client_id
         )
 

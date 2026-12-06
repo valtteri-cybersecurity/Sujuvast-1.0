@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def cancel_visit_record(
     cursor: Cursor,
+    organization_id: int,
     updated_by_user_id: int,
     visit_id: int,
     owner_user_id: int | None = None
@@ -16,9 +17,10 @@ def cancel_visit_record(
         SELECT status
         FROM visits
         WHERE id = %s
+        AND organization_id = %s
     """
 
-    values = [visit_id]
+    values = [visit_id, organization_id]
 
     if owner_user_id is not None:
         sql += " AND user_id = %s"
@@ -44,10 +46,11 @@ def cancel_visit_record(
         SET status = 'cancelled',
             updated_by_user_id = %s
         WHERE id = %s
+        AND organization_id = %s
         AND status = 'planned'
     """
 
-    cursor.execute(sql, (updated_by_user_id, visit_id))
+    cursor.execute(sql, (updated_by_user_id, visit_id, organization_id))
 
     if cursor.rowcount != 1:
         raise ValueError("Visit was changed by another operation")

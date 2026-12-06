@@ -12,7 +12,8 @@ from carelog.api.errors import (
     ForbiddenResponse,
     InvalidInputResponse,
 )
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.users import (
     UserCreate,
     UserCreateResponse,
@@ -46,12 +47,12 @@ router = APIRouter()
 def list_users(
     role: str | None = Query(default=None),
     is_active: bool | None = Query(default=None),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Admin only. Without filters every account is listed, also the
     # deactivated ones.
     return get_users(
-        actor_user_id=actor_user_id,
+        access=access,
         role=role,
         is_active=is_active,
     )
@@ -78,14 +79,14 @@ def list_users(
 )
 def create_user(
     user: UserCreate,
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Admin only. The new account cannot sign in: it has no password or
     # other credentials.
     user_data = user.model_dump()
 
     user_id = add_user(
-        actor_user_id=actor_user_id,
+        access=access,
         **user_data,
     )
 
@@ -117,12 +118,12 @@ def create_user(
 )
 def get_user_by_id(
     user_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A worker gets only their own account. Another account gives the same
     # 404 as a missing one.
     user = get_user(
-        actor_user_id=actor_user_id,
+        access=access,
         user_id=user_id,
     )
 
@@ -163,14 +164,14 @@ def get_user_by_id(
 def update_user_by_id(
     changes: UserUpdate,
     user_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
-    # Admin only. A role change takes effect from the next request; future
-    # server side sessions of the account will also have to be revoked.
+    # Admin of the organization only. A role change takes effect at once and
+    # signs the account out of its sessions (a new generation).
     update_data = changes.model_dump(exclude_unset=True)
 
     updated = update_user(
-        actor_user_id=actor_user_id,
+        access=access,
         user_id=user_id,
         changes=update_data,
     )
@@ -208,13 +209,13 @@ def update_user_by_id(
 )
 def deactivate_user_by_id(
     user_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
-    # Admin only. The user is not deleted. Repeating the request for an
-    # inactive account also gives 204. Future server side sessions of the
-    # account will also have to be revoked.
+    # Admin of the organization only. The user is not deleted: the
+    # membership ends, and the account too when it has no other active
+    # membership. Repeating the request also gives 204.
     deactivated = deactivate_user(
-        actor_user_id=actor_user_id,
+        access=access,
         user_id=user_id,
     )
 

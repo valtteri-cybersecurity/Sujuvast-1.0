@@ -1,3 +1,4 @@
+import os
 import re
 
 from psycopg import pq
@@ -25,6 +26,11 @@ from carelog.database.postgres_migrations import (
     v019_rate_limiting,
     v020_multi_factor_authentication,
     v021_authentication_integrity,
+    v022_organizations,
+)
+from carelog.database.postgres_migrations.v022_organizations import (
+    LegacyOrganizationBinding,
+    ORGANIZATION_TABLES,
 )
 from carelog.database.postgres_migrations.v017_authentication import AUTH_TABLES
 from carelog.database.postgres_migrations.v018_auth_integrity import (
@@ -63,7 +69,15 @@ MIGRATIONS = [
     (19, RATE_LIMIT_TABLES, v019_rate_limiting.upgrade),
     (20, MFA_TABLES, v020_multi_factor_authentication.upgrade),
     (21, None, v021_authentication_integrity.upgrade),
+    (22, ORGANIZATION_TABLES, v022_organizations.upgrade),
 ]
+
+# The migration that needs the operator's approval for existing data.
+ORGANIZATION_MIGRATION = 22
+
+# Environment variables of the approval (LegacyOrganizationBinding).
+LEGACY_ORGANIZATION_NAME_VARIABLE = "CARELOG_LEGACY_ORGANIZATION_NAME"
+LEGACY_ORGANIZATION_INDUSTRY_VARIABLE = "CARELOG_LEGACY_ORGANIZATION_INDUSTRY"
 
 
 # Default value of the time columns, as PostgreSQL shows it.
@@ -156,6 +170,28 @@ EXPECTED_COLUMNS = {
         ("new_content", "text", "NO", None),
         ("edited_at", "timestamp without time zone", "NO", UTC_NOW),
         ("edited_by_user_id", "integer", "YES", None),
+    ],
+    # The tables of migration v022. Keep these consistent with
+    # v022_organizations.py.
+    "organizations": [
+        ("id", "integer", "NO", None),
+        ("name", "character varying(200)", "NO", None),
+        ("industry", "character varying(50)", "NO", None),
+        ("is_active", "boolean", "NO", "true"),
+        ("security_version", "bigint", "NO", "1"),
+        ("created_at", "timestamp without time zone", "NO", UTC_NOW),
+        ("updated_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "organization_memberships": [
+        ("id", "integer", "NO", None),
+        ("organization_id", "integer", "NO", None),
+        ("user_id", "integer", "NO", None),
+        ("role", "character varying(20)", "NO", None),
+        ("is_active", "boolean", "NO", "true"),
+        ("security_version", "bigint", "NO", "1"),
+        ("fence_version", "bigint", "NO", "1"),
+        ("created_at", "timestamp without time zone", "NO", UTC_NOW),
+        ("updated_at", "timestamp without time zone", "NO", UTC_NOW),
     ],
     # The tables of migration v017. Keep these consistent with
     # v017_authentication.py.
@@ -407,6 +443,12 @@ EXPECTED_V021_COLUMNS = {
     ],
 }
 
+# Column that v022 adds to the end of every business table.
+EXPECTED_V022_COLUMNS = {}
+
+for _table in v022_organizations.BUSINESS_TABLES:
+    EXPECTED_V022_COLUMNS[_table] = [("organization_id", "integer", "NO", None)]
+
 # The only generated (GENERATED ALWAYS ... STORED) columns: table, column.
 EXPECTED_GENERATED_COLUMNS = (
     ("account_auth_state", "previous_generation"),
@@ -439,25 +481,47 @@ EXPECTED_INDEXES = {
     "users": [
         (1, "uq_users_email", True, ["lower(email::text)"]),
     ],
+    "clients": [
+        (22, "uq_clients_organization_id", True, ["organization_id", "id"]),
+    ],
+    "services": [
+        (22, "uq_services_organization_id", True, ["organization_id", "id"]),
+    ],
     "trips": [
         (12, "idx_trips_client_id", False, ["client_id"]),
+        (22, "uq_trips_organization_id", True, ["organization_id", "id"]),
+        (22, "idx_trips_organization_client", False, ["organization_id", "client_id"]),
     ],
     "visits": [
         (12, "idx_visits_client_id", False, ["client_id"]),
         (14, "idx_visits_user_id", False, ["user_id"]),
+        (22, "uq_visits_organization_id", True, ["organization_id", "id"]),
     ],
     "visit_notes": [
         (12, "idx_visit_notes_visit_id", False, ["visit_id"]),
+        (22, "uq_visit_notes_organization_id", True, ["organization_id", "id"]),
     ],
     "expenses": [
         (12, "idx_expenses_visit_id", False, ["visit_id"]),
         (14, "idx_expenses_user_id", False, ["user_id"]),
+        (22, "idx_expenses_organization_visit", False, ["organization_id", "visit_id"]),
     ],
     "visit_trip_legs": [
         (11, "uq_trip_legs_visit_position", True, ["visit_id", "\"position\""]),
+        (22, "idx_visit_trip_legs_organization_visit", False, ["organization_id", "visit_id"]),
     ],
     "visit_note_history": [
         (13, "idx_visit_note_history_note_id", False, ["note_id"]),
+        (22, "idx_visit_note_history_organization_note", False, ["organization_id", "note_id"]),
+    ],
+    "organization_memberships": [
+        (
+            22,
+            "uq_organization_memberships_organization_user",
+            True,
+            ["organization_id", "user_id"],
+        ),
+        (22, "idx_organization_memberships_user_id", False, ["user_id"]),
     ],
     "account_auth_state": [
         (17, "uq_account_auth_state_user_id", True, ["user_id"]),
@@ -557,6 +621,35 @@ EXPECTED_INDEXES = {
 # A foreign key from a column to users.id, created by migration v014.
 USER_REFERENCE = ("users", "id", "RESTRICT", "RESTRICT")
 
+# A reference to the organization of a row (v022).
+ORGANIZATION_REFERENCE = ("organizations", "id", "RESTRICT", "RESTRICT")
+
+
+def same_organization_reference(column, table, delete_rule):
+    # v022: (organization_id, column) -> table (organization_id, id), so a
+    # row can only refer to a row of its own organization.
+    return (
+        22,
+        ("organization_id", column),
+        table,
+        ("organization_id", "id"),
+        delete_rule,
+        "RESTRICT",
+    )
+
+
+def same_organization_member(column):
+    # v022: the owner of a row must be a member of its organization.
+    return (
+        22,
+        ("organization_id", column),
+        "organization_memberships",
+        ("organization_id", "user_id"),
+        "RESTRICT",
+        "RESTRICT",
+    )
+
+
 # A composite foreign key to a row of the generation ledger (v021).
 GENERATION_REFERENCE = (
     ("user_id", "auth_generation"),
@@ -572,15 +665,19 @@ EXPECTED_FOREIGN_KEYS = {
     "clients": [
         (14, "created_by_user_id") + USER_REFERENCE,
         (14, "updated_by_user_id") + USER_REFERENCE,
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
     ],
     "services": [
         (14, "created_by_user_id") + USER_REFERENCE,
         (14, "updated_by_user_id") + USER_REFERENCE,
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
     ],
     "trips": [
         (4, "client_id", "clients", "id", "CASCADE", "RESTRICT"),
         (14, "created_by_user_id") + USER_REFERENCE,
         (14, "updated_by_user_id") + USER_REFERENCE,
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
+        same_organization_reference("client_id", "clients", "CASCADE"),
     ],
     "visits": [
         (5, "client_id", "clients", "id", "RESTRICT", "RESTRICT"),
@@ -588,25 +685,42 @@ EXPECTED_FOREIGN_KEYS = {
         (14, "user_id") + USER_REFERENCE,
         (14, "created_by_user_id") + USER_REFERENCE,
         (14, "updated_by_user_id") + USER_REFERENCE,
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
+        same_organization_reference("client_id", "clients", "RESTRICT"),
+        same_organization_reference("service_id", "services", "RESTRICT"),
+        same_organization_member("user_id"),
     ],
     "visit_notes": [
         (6, "visit_id", "visits", "id", "RESTRICT", "RESTRICT"),
         (14, "created_by_user_id") + USER_REFERENCE,
         (14, "updated_by_user_id") + USER_REFERENCE,
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
+        same_organization_reference("visit_id", "visits", "RESTRICT"),
     ],
     "expenses": [
         (7, "visit_id", "visits", "id", "RESTRICT", "RESTRICT"),
         (14, "user_id") + USER_REFERENCE,
         (14, "created_by_user_id") + USER_REFERENCE,
         (14, "updated_by_user_id") + USER_REFERENCE,
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
+        same_organization_reference("visit_id", "visits", "RESTRICT"),
+        same_organization_member("user_id"),
     ],
     "visit_trip_legs": [
         (11, "visit_id", "visits", "id", "RESTRICT", "RESTRICT"),
         (14, "created_by_user_id") + USER_REFERENCE,
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
+        same_organization_reference("visit_id", "visits", "RESTRICT"),
     ],
     "visit_note_history": [
         (13, "edited_by_user_id") + USER_REFERENCE,
         (13, "note_id", "visit_notes", "id", "RESTRICT", "RESTRICT"),
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
+        same_organization_reference("note_id", "visit_notes", "RESTRICT"),
+    ],
+    "organization_memberships": [
+        (22, "organization_id") + ORGANIZATION_REFERENCE,
+        (22, "user_id") + USER_REFERENCE,
     ],
     "account_auth_state": [
         (17, "user_id") + USER_REFERENCE,
@@ -916,6 +1030,26 @@ EXPECTED_CHECKS = {
             "chk_account_auth_state_safe_generation",
         ): "auth_generation < '4611686018427387904'::bigint",
     },
+    22: {
+        ("organizations", "chk_organizations_name"): "length(btrim((name)::text)) > 0",
+        ("organizations", "chk_organizations_industry"): (
+            "(industry)::text = ANY ((ARRAY['home_assistance'::character varying, "
+            "'cleaning'::character varying, 'other'::character varying])::text[])"
+        ),
+        ("organizations", "chk_organizations_security_version"): "security_version >= 1",
+        ("organization_memberships", "chk_organization_memberships_role"): (
+            "(role)::text = ANY ((ARRAY['admin'::character varying, "
+            "'worker'::character varying])::text[])"
+        ),
+        (
+            "organization_memberships",
+            "chk_organization_memberships_security_version",
+        ): "security_version >= 1",
+        (
+            "organization_memberships",
+            "chk_organization_memberships_fence_version",
+        ): "fence_version >= 1",
+    },
 }
 
 
@@ -1116,6 +1250,9 @@ def _validate_table_columns(cursor, table, applied_versions):
 
     if 21 in applied_versions and table in EXPECTED_V021_COLUMNS:
         expected_columns = expected_columns + EXPECTED_V021_COLUMNS[table]
+
+    if 22 in applied_versions and table in EXPECTED_V022_COLUMNS:
+        expected_columns = expected_columns + EXPECTED_V022_COLUMNS[table]
 
     if columns != expected_columns:
         raise RuntimeError(
@@ -1526,7 +1663,25 @@ def validate_schema(cursor, applied_versions):
     validate_business_constraints(cursor, applied_versions)
 
 
-def apply_migrations(connection):
+def legacy_organization_from_environment(environ=None):
+    # The operator's approval for existing data (v022). Both variables must
+    # be set, or neither: half an approval is refused.
+    if environ is None:
+        environ = os.environ
+
+    name = environ.get(LEGACY_ORGANIZATION_NAME_VARIABLE)
+    industry = environ.get(LEGACY_ORGANIZATION_INDUSTRY_VARIABLE)
+
+    if name is None and industry is None:
+        return None
+
+    if name is None or industry is None:
+        raise RuntimeError("Both legacy organization variables must be set")
+
+    return LegacyOrganizationBinding(name, industry)
+
+
+def apply_migrations(connection, legacy_organization=None):
     # Runs the pending migrations on an open connection. Both
     # run_postgres_migrations() and the test fixtures use this function,
     # so the migrations always run the same way.
@@ -1601,7 +1756,10 @@ def apply_migrations(connection):
 
             # The changes, their check and the version record are saved
             # in one transaction: all of them or none.
-            upgrade(cursor)
+            if version == ORGANIZATION_MIGRATION:
+                upgrade(cursor, legacy_organization)
+            else:
+                upgrade(cursor)
             record_migration(cursor, version)
             applied_versions.add(version)
             validate_schema(cursor, applied_versions)
@@ -1616,9 +1774,12 @@ def apply_migrations(connection):
             cursor.close()
 
 
-def run_postgres_migrations(database=None, *, password):
+def run_postgres_migrations(database=None, *, password, legacy_organization=None):
     if not password:
         raise ValueError("A password for carelog_migrator is required")
+
+    if legacy_organization is None:
+        legacy_organization = legacy_organization_from_environment()
 
     connection = None
 
@@ -1630,7 +1791,7 @@ def run_postgres_migrations(database=None, *, password):
             password=password,
         )
 
-        apply_migrations(connection)
+        apply_migrations(connection, legacy_organization)
 
     except Exception as error:
         print(f"Migration error: {error}")

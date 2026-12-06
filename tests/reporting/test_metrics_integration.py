@@ -22,18 +22,20 @@ def report_database(migrated_cursor, connect_to_test_postgres, monkeypatch):
     return migrated_cursor
 
 
-def report(actor):
+def make_engine(user_ids, name):
+    # A source is bound to the access of its actor (organization and user)
+    return ReportEngine(reporting_source.PostgresReportDataSource(user_ids.access(name)))
+
+
+def report(user_ids, name):
     period = ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False)
-    return ReportEngine(reporting_source.PostgresReportDataSource()).generate(
-        ReportRequest(actor, period)
-    )
+    return make_engine(user_ids, name).generate(ReportRequest(user_ids[name], period))
 
 
 def test_metrics_postgres_record_sets_ownership_and_rounding(report_database, user_ids):
     cursor = report_database
     worker = user_ids["worker"]
     other = user_ids["other_worker"]
-    admin = user_ids["admin"]
     service = insert_named_service(cursor, "Metrics service", worker)
     first = insert_report_visit(
         cursor, worker, service, "completed", completed_date=date(2026, 3, 1),
@@ -67,7 +69,7 @@ def test_metrics_postgres_record_sets_ownership_and_rounding(report_database, us
     insert_expense_row(cursor, worker, date(2026, 3, 4), Decimal("3.20"), "customer")
     insert_expense_row(cursor, other, date(2026, 3, 4), Decimal("4.30"), "company")
 
-    worker_report = report(worker)
+    worker_report = report(user_ids, "worker")
     metrics = worker_report.metrics
     expected = {
         "completed_visit_count": 4,
@@ -107,7 +109,7 @@ def test_metrics_postgres_record_sets_ownership_and_rounding(report_database, us
     assert worker_report.service_value == Decimal("120.00")
     assert worker_report.total_amount == Decimal("5.30")
 
-    admin_metrics = report(admin).metrics
+    admin_metrics = report(user_ids, "admin").metrics
     assert admin_metrics["unique_client_count"].value == 2
     assert admin_metrics["completed_visit_count"].value == 5
     assert admin_metrics["service_value"].value == Decimal("120.01")
@@ -127,13 +129,13 @@ def test_metrics_postgres_record_sets_ownership_and_rounding(report_database, us
 def test_metrics_empty_period_and_zero_distance_are_distinct(report_database, user_ids):
     cursor = report_database
     worker = user_ids["worker"]
-    empty = report(worker).metrics
+    empty = report(user_ids, "worker").metrics
     assert empty["average_visit_minutes"].quality_status == "no_data"
     assert empty["average_visit_minutes"].value is None
     service = insert_named_service(cursor, "Zero distance", worker)
     insert_report_visit(cursor, worker, service, "completed", completed_date=date(2026, 3, 3),
                         duration_minutes=30, price=Decimal("0"), distance_km=Decimal("0"))
-    metrics = report(worker).metrics
+    metrics = report(user_ids, "worker").metrics
     assert metrics["distance_km"].value == Decimal("0")
     assert metrics["distance_km"].quality_status == "complete"
     assert metrics["distance_km"].valid_record_count == 1
@@ -147,7 +149,7 @@ def test_metrics_all_missing_and_partial_week(report_database, user_ids):
     service = insert_named_service(cursor, "Missing values", worker)
     insert_report_visit(cursor, worker, service, "completed", completed_date=date(2026, 3, 3))
     insert_report_visit(cursor, worker, service, "planned", planned_week=date(2026, 2, 23))
-    result = report(worker)
+    result = report(user_ids, "worker")
     assert result.partial_week_planned_visit_count == 1
     assert result.metrics["planned_visit_count"].value == 0
     for name in ("average_visit_minutes", "average_visit_value", "distance_per_visit",
@@ -172,7 +174,7 @@ def test_multiple_periods_keep_owner_scope_and_weighted_components(report_databa
     periods = (ReportPeriod(date(2026, 2, 1), date(2026, 2, 28), False),
                ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False))
     requests = (ReportRequest(worker, periods[0]), ReportRequest(worker, periods[1]))
-    results = ReportEngine(reporting_source.PostgresReportDataSource()).generate_many(requests)
+    results = make_engine(user_ids, "worker").generate_many(requests)
     assert results[0].metrics["value_per_visit_hour"].numerator == Decimal("10.00")
     assert results[0].metrics["value_per_visit_hour"].denominator == 30
     assert results[1].metrics["value_per_visit_hour"].numerator == Decimal("40.00")
@@ -181,9 +183,7 @@ def test_multiple_periods_keep_owner_scope_and_weighted_components(report_databa
     assert results[1].completed_visit_count == 1
     admin = user_ids["admin"]
     admin_requests = (ReportRequest(admin, periods[0]), ReportRequest(admin, periods[1]))
-    admin_results = ReportEngine(reporting_source.PostgresReportDataSource()).generate_many(
-        admin_requests
-    )
+    admin_results = make_engine(user_ids, "admin").generate_many(admin_requests)
     assert admin_results[0].completed_visit_count == 2
     assert admin_results[1].completed_visit_count == 1
 
@@ -192,9 +192,12 @@ def test_multiple_periods_reject_mixed_and_inactive_actors(report_database, user
     period = ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False)
     worker = user_ids["worker"]
     other = user_ids["other_worker"]
-    source = reporting_source.PostgresReportDataSource()
+    source = reporting_source.PostgresReportDataSource(user_ids.access("worker"))
     with pytest.raises(ValueError, match="same actor"):
         source.load_many((ReportRequest(worker, period), ReportRequest(other, period)))
+    # A request of another actor than the access is refused too (SEC-V1-02)
+    with pytest.raises(ValueError, match="same actor"):
+        source.load_many((ReportRequest(other, period), ReportRequest(other, period)))
     report_database.execute("UPDATE users SET is_active = FALSE WHERE id = %s", (worker,))
     with pytest.raises(InactiveUserError):
         source.load_many((ReportRequest(worker, period), ReportRequest(worker, period)))
@@ -209,7 +212,7 @@ def test_engine_comparison_does_not_invent_unknown_historical_coverage(report_da
                         completed_date=date(2026, 3, 1))
     now = datetime(2026, 4, 2, tzinfo=timezone.utc)
     period = ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False, "month")
-    engine = ReportEngine(reporting_source.PostgresReportDataSource())
+    engine = make_engine(user_ids, "worker")
     result = engine.compare(ReportRequest(worker, period), "completed_visit_count",
                             "previous", now, "actual")
     assert result.comparison_status == "incomplete_data"
@@ -231,12 +234,12 @@ def test_multiple_periods_use_one_database_snapshot(report_database, user_ids, m
     periods = (ReportPeriod(date(2026, 2, 1), date(2026, 2, 28), False),
                ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False))
     requests = (ReportRequest(actor, periods[0]), ReportRequest(actor, periods[1]))
-    source = reporting_source.PostgresReportDataSource()
+    source = reporting_source.PostgresReportDataSource(user_ids.access(actor_role))
     load_period = source._load_period
     loads = []
 
-    def load_with_concurrent_commit(report_cursor, request, owner_user_id):
-        result = load_period(report_cursor, request, owner_user_id)
+    def load_with_concurrent_commit(report_cursor, organization_id, request, owner_user_id):
+        result = load_period(report_cursor, organization_id, request, owner_user_id)
         loads.append(request.period)
         if len(loads) == 1:
             insert_report_visit(cursor, worker, service, "completed",
@@ -248,4 +251,5 @@ def test_multiple_periods_use_one_database_snapshot(report_database, user_ids, m
     assert len(loads) == 2
     assert results[0].completed_visit_count == 1
     assert results[1].completed_visit_count == 1
-    assert reporting_source.PostgresReportDataSource().load(requests[1]).completed_visit_count == 2
+    fresh_source = reporting_source.PostgresReportDataSource(user_ids.access(actor_role))
+    assert fresh_source.load(requests[1]).completed_visit_count == 2

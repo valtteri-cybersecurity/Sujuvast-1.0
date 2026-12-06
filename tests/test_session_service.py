@@ -61,9 +61,12 @@ from carelog.security.session_policy import to_database_time
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
 from carelog.security.totp import get_time_step
+from carelog.services.authorization import authorize_read
 from carelog.services.users import deactivate_user
 from carelog.services.users import update_user
 from tests.postgres_helpers import assert_postgres_error
+from tests.postgres_helpers import insert_membership
+from tests.postgres_helpers import insert_organization
 from tests.postgres_helpers import insert_user
 from tests.test_auth_runtime_roles import runtime_roles
 from tests.test_postgres_permissions import app_database
@@ -1086,25 +1089,82 @@ def test_deactivated_user_makes_old_sessions_invalid(env, clock, app_users, monk
     token = issue_token(env, result_for(env.cursor, worker), clock)
     use_app_account(monkeypatch, env.connect_as_app)
 
-    assert deactivate_user(app_users["admin"], worker) is True
+    assert deactivate_user(app_users.access("admin"), worker) is True
 
     outcome = validate(env, token, clock)
     assert outcome.reason == service.REASON_INACTIVE_ACCOUNT
     assert outcome.external_code == service.EXTERNAL_INVALID
 
 
-def test_role_change_through_user_service_stops_old_sessions(env, clock, app_users, monkeypatch):
+def test_role_change_through_user_service_stops_old_sessions(
+    env, clock, app_users, monkeypatch
+):
+    # SEC-V1-02: the role belongs to the membership of an organization. A
+    # role change moves the fences and appends a new generation, so the old
+    # session stops validating, and every protected request reads the new
+    # role from the membership.
     for user_id in app_users.values():
         insert_account_auth_state(env.cursor, user_id)
     worker = app_users["worker"]
     insert_password_credential(env.cursor, worker, VERIFIER, "argon2id")
     token = issue_token(env, result_for(env.cursor, worker), clock)
     use_app_account(monkeypatch, env.connect_as_app)
+    fence_before = get_fence_version(env.cursor, worker)
 
-    assert update_user(app_users["admin"], worker, {"role": "admin"}) is True
+    assert update_user(app_users.access("admin"), worker, {"role": "admin"}) is True
 
     outcome = validate(env, token, clock)
     assert outcome.reason == service.REASON_STALE_GENERATION
+    assert get_fence_version(env.cursor, worker) > fence_before
+
+    actor = authorize_read(env.cursor, app_users.access("worker"))
+    assert actor["role"] == "admin"
+
+
+def get_fence_version(cursor, user_id):
+    cursor.execute(
+        "SELECT SUM(fence_version) FROM organization_memberships WHERE user_id = %s",
+        (user_id,),
+    )
+    return cursor.fetchone()[0]
+
+
+def test_revoking_a_session_moves_the_fences_of_the_memberships(env, clock):
+    # SEC-18: a protected write that is still running on the old session
+    # state either commits first or sees the revocation
+    user_id = seed_user_with_credential(env.cursor, EMAIL)
+    other_id = seed_user_with_credential(env.cursor, "fence.other.test@example.com")
+    organization_id = insert_organization(env.cursor, "Fence organization")
+    insert_membership(env.cursor, organization_id, user_id, "worker")
+    insert_membership(env.cursor, organization_id, other_id, "worker")
+    token = issue_token(env, result_for(env.cursor, user_id), clock)
+    fence_before = get_fence_version(env.cursor, user_id)
+    other_fence_before = get_fence_version(env.cursor, other_id)
+
+    assert service.revoke_session(token, env.connect_as_auth, POLICY) is True
+
+    assert get_fence_version(env.cursor, user_id) == fence_before + 1
+    assert get_fence_version(env.cursor, other_id) == other_fence_before
+
+    # An unknown token moves no fence
+    assert service.revoke_session(generate_token(), env.connect_as_auth, POLICY) is False
+    assert get_fence_version(env.cursor, user_id) == fence_before + 1
+
+
+def test_revoking_all_sessions_moves_the_fences_of_the_memberships(env, clock):
+    user_id = seed_user_with_credential(env.cursor, EMAIL)
+    other_id = seed_user_with_credential(env.cursor, "fence.other.test@example.com")
+    organization_id = insert_organization(env.cursor, "Fence organization")
+    insert_membership(env.cursor, organization_id, user_id, "worker")
+    insert_membership(env.cursor, organization_id, other_id, "worker")
+    issue_token(env, result_for(env.cursor, user_id), clock)
+    fence_before = get_fence_version(env.cursor, user_id)
+    other_fence_before = get_fence_version(env.cursor, other_id)
+
+    assert service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY) == 1
+
+    assert get_fence_version(env.cursor, user_id) > fence_before
+    assert get_fence_version(env.cursor, other_id) == other_fence_before
 
 
 def test_password_change_with_generation_bump_stops_old_sessions(env, clock):

@@ -2,7 +2,7 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
-from psycopg import pq
+from psycopg import errors, pq
 
 from carelog.database import postgres_migrate
 from carelog.database.repositories.select_visit_note_history import select_visit_note_history
@@ -22,8 +22,13 @@ from carelog.database.postgres_migrations import (
     v014_user_tracking,
     v017_authentication,
     v018_auth_integrity,
+    v022_organizations,
+)
+from carelog.database.postgres_migrations.v022_organizations import (
+    LegacyOrganizationBinding,
 )
 from tests.postgres_helpers import (
+    assert_postgres_error,
     get_columns,
     insert_client,
     insert_service,
@@ -34,7 +39,11 @@ from tests.postgres_helpers import (
 )
 
 
-EXPECTED_VERSIONS = set(range(1, 22))
+EXPECTED_VERSIONS = set(range(1, 23))
+
+# The operator's approval that binds existing business data to one
+# organization (v022). The upgrade tests with business rows need it.
+LEGACY_ORGANIZATION = LegacyOrganizationBinding("Test organization", "home_assistance")
 
 # The versions before the authentication tables of v017
 VERSIONS_UNTIL_V016 = set(range(1, 17))
@@ -60,6 +69,11 @@ def migration_database(postgres_cursor, connect_to_test_postgres, monkeypatch):
         return connect_to_test_postgres(database=database)
 
     monkeypatch.setattr(postgres_migrate, "get_postgres_connection", get_test_connection)
+
+    # The approval of v022 comes only from the test itself, never from the
+    # environment of the test process.
+    monkeypatch.delenv(postgres_migrate.LEGACY_ORGANIZATION_NAME_VARIABLE, raising=False)
+    monkeypatch.delenv(postgres_migrate.LEGACY_ORGANIZATION_INDUSTRY_VARIABLE, raising=False)
 
     return database
 
@@ -296,6 +310,13 @@ def test_run_migrations_creates_business_constraints(postgres_cursor, migration_
         ("account_auth_state", "chk_account_auth_state_generation"),
         # v021: the safe generation limit
         ("account_auth_state", "chk_account_auth_state_safe_generation"),
+        # v022: organizations and memberships
+        ("organizations", "chk_organizations_name"),
+        ("organizations", "chk_organizations_industry"),
+        ("organizations", "chk_organizations_security_version"),
+        ("organization_memberships", "chk_organization_memberships_role"),
+        ("organization_memberships", "chk_organization_memberships_security_version"),
+        ("organization_memberships", "chk_organization_memberships_fence_version"),
         ("password_credentials", "chk_password_credentials_verifier"),
         ("password_credentials", "chk_password_credentials_format"),
         ("password_credentials", "chk_password_credentials_version"),
@@ -379,7 +400,11 @@ def test_upgrade_from_v008_database(postgres_cursor, migration_database, monkeyp
 
     visit_id = insert_visit(postgres_cursor)
 
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert postgres_migrate.get_applied_versions(postgres_cursor) == VERSIONS_UNTIL_V013
 
@@ -406,6 +431,7 @@ def test_run_migrations_creates_foreign_key_indexes(postgres_cursor, migration_d
 
     # ORDER BY both columns keeps the order of a table's indexes stable
     assert postgres_cursor.fetchall() == [
+        ("expenses", "idx_expenses_organization_visit"),
         ("expenses", "idx_expenses_user_id"),
         ("expenses", "idx_expenses_visit_id"),
         ("external_identities", "idx_external_identities_user_id"),
@@ -414,12 +440,16 @@ def test_run_migrations_creates_foreign_key_indexes(postgres_cursor, migration_d
         ("mfa_recovery_codes", "idx_mfa_recovery_codes_set_id"),
         ("one_time_tokens", "idx_one_time_tokens_expires_at"),
         ("one_time_tokens", "idx_one_time_tokens_user_id"),
+        ("organization_memberships", "idx_organization_memberships_user_id"),
         ("rate_limit_counters", "idx_rate_limit_counters_expires_at"),
         ("sessions", "idx_sessions_expires_at"),
         ("sessions", "idx_sessions_user_id"),
         ("trips", "idx_trips_client_id"),
+        ("trips", "idx_trips_organization_client"),
         ("visit_note_history", "idx_visit_note_history_note_id"),
+        ("visit_note_history", "idx_visit_note_history_organization_note"),
         ("visit_notes", "idx_visit_notes_visit_id"),
+        ("visit_trip_legs", "idx_visit_trip_legs_organization_visit"),
         ("visits", "idx_visits_client_id"),
         ("visits", "idx_visits_user_id"),
     ]
@@ -431,6 +461,7 @@ def test_run_migrations_creates_foreign_key_indexes(postgres_cursor, migration_d
     )
 
     assert postgres_cursor.fetchall() == [
+        ("idx_visit_trip_legs_organization_visit",),
         ("uq_trip_legs_visit_position",),
         ("visit_trip_legs_pkey",),
     ]
@@ -464,8 +495,16 @@ def test_upgrade_from_v011_database(postgres_cursor, migration_database, monkeyp
     visit_id = insert_visit(postgres_cursor)
 
     # The first run adds v012 and v013, the second run changes nothing.
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert postgres_migrate.get_applied_versions(postgres_cursor) == VERSIONS_UNTIL_V013
 
@@ -515,8 +554,16 @@ def test_upgrade_from_v012_database(postgres_cursor, migration_database, monkeyp
     note_id = postgres_cursor.fetchone()[0]
 
     # The first run adds only v013, the second run changes nothing.
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert postgres_migrate.get_applied_versions(postgres_cursor) == VERSIONS_UNTIL_V013
 
@@ -676,7 +723,7 @@ def test_run_migrations_uses_apply_migrations_and_closes_connection(monkeypatch)
     def get_test_connection(database=None, user=None, password=None):
         return connection
 
-    def apply_then_fail(given_connection):
+    def apply_then_fail(given_connection, legacy_organization=None):
         calls.append(given_connection)
         raise RuntimeError("Simulated migration failure")
 
@@ -706,8 +753,16 @@ def test_upgrade_from_v013_database(postgres_cursor, migration_database):
     user_id = insert_pre_v017_user(postgres_cursor)
 
     # The first run adds v014 to v016, the second run changes nothing.
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert postgres_migrate.get_applied_versions(postgres_cursor) == EXPECTED_VERSIONS
     postgres_migrate.validate_schema(postgres_cursor, EXPECTED_VERSIONS)
@@ -755,11 +810,20 @@ def test_v015_preserves_legacy_history_and_reads_it_in_edit_order(
     original_rows = cursor.fetchall()
     assert len(original_rows) == 2
 
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert postgres_migrate.get_applied_versions(cursor) == EXPECTED_VERSIONS
     cursor.execute(read_history, (note_id,))
-    assert cursor.fetchall() == original_rows
+
+    # v022 adds organization_id to the end; the old columns are unchanged
+    rows_after = []
+    for row in cursor.fetchall():
+        rows_after.append(row[:-1])
+    assert rows_after == original_rows
 
     first, second = select_visit_note_history(cursor, note_id, worker_id)
     assert first["id"] < second["id"]
@@ -785,8 +849,16 @@ def test_upgrade_from_v015_database_keeps_users_and_hashes(postgres_cursor, migr
         (user_id,),
     )
 
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert postgres_migrate.get_applied_versions(postgres_cursor) == EXPECTED_VERSIONS
     postgres_migrate.validate_schema(postgres_cursor, EXPECTED_VERSIONS)
@@ -1188,8 +1260,16 @@ def test_upgrade_from_v016_database_moves_password_hashes(postgres_cursor, migra
     visit_id = insert_visit(postgres_cursor, admin_id)
     profiles_before = get_user_profiles(postgres_cursor)
 
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert postgres_migrate.get_applied_versions(postgres_cursor) == EXPECTED_VERSIONS
     postgres_migrate.validate_schema(postgres_cursor, EXPECTED_VERSIONS)
@@ -1457,7 +1537,11 @@ def test_upgrade_from_v017_database_moves_flags_to_markers(postgres_cursor, migr
         "SELECT user_id, verifier, verifier_format FROM password_credentials ORDER BY user_id",
     )
 
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert postgres_migrate.get_applied_versions(postgres_cursor) == EXPECTED_VERSIONS
     postgres_migrate.validate_schema(postgres_cursor, EXPECTED_VERSIONS)
@@ -1514,7 +1598,11 @@ def test_upgrade_from_v017_database_moves_flags_to_markers(postgres_cursor, migr
     assert get_token_rows(postgres_cursor) == tokens_before
 
     # A second run changes nothing
-    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    postgres_migrate.run_postgres_migrations(
+        migration_database,
+        password="test-only",
+        legacy_organization=LEGACY_ORGANIZATION,
+    )
 
     assert get_user_profiles(postgres_cursor) == profiles_before
     assert fetch_rows(
@@ -1630,3 +1718,281 @@ def test_v018_copy_mismatch_reports_no_verifier_text(postgres_cursor, migration_
     assert get_constraint_count(postgres_cursor, "uq_account_auth_state_user_id") == 1
     for table in V018_MARKER_TABLES:
         assert not table_exists(postgres_cursor, table)
+
+
+# Migration v022: organizations, memberships and the organization of every
+# business row (SEC-V1-02).
+
+
+def build_v021_database_with_rows(postgres_cursor, migration_database, monkeypatch):
+    # A database of the previous release with an admin, an inactive worker
+    # and one row in the main business tables.
+    original_migrations = postgres_migrate.MIGRATIONS
+    use_migrations_until(monkeypatch, 21)
+    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+    monkeypatch.setattr(postgres_migrate, "MIGRATIONS", original_migrations)
+
+    admin_id = insert_user(postgres_cursor, "v022.admin@example.com", "admin")
+    worker_id = insert_user(postgres_cursor, "v022.worker@example.com", "worker", False)
+    visit_id = insert_visit(postgres_cursor, admin_id)
+
+    return {"admin": admin_id, "worker": worker_id, "visit": visit_id}
+
+
+def test_v022_stops_without_approval_when_business_rows_exist(
+    postgres_cursor, migration_database, monkeypatch
+):
+    build_v021_database_with_rows(postgres_cursor, migration_database, monkeypatch)
+
+    with pytest.raises(RuntimeError, match="organization"):
+        postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+
+    # Nothing of v022 was saved: the organization is never guessed
+    assert postgres_migrate.get_applied_versions(postgres_cursor) == set(range(1, 22))
+    assert not table_exists(postgres_cursor, "organizations")
+    column_names = []
+    for column in get_columns(postgres_cursor, "clients"):
+        column_names.append(column[0])
+    assert "id" in column_names
+    assert "organization_id" not in column_names
+
+
+def test_v022_refuses_half_an_approval(postgres_cursor, migration_database, monkeypatch):
+    build_v021_database_with_rows(postgres_cursor, migration_database, monkeypatch)
+    monkeypatch.setenv(postgres_migrate.LEGACY_ORGANIZATION_NAME_VARIABLE, "Only a name")
+
+    with pytest.raises(RuntimeError, match="Both legacy organization variables"):
+        postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+
+    assert postgres_migrate.get_applied_versions(postgres_cursor) == set(range(1, 22))
+
+
+def test_v022_binds_existing_rows_to_the_approved_organization(
+    postgres_cursor, migration_database, monkeypatch
+):
+    ids = build_v021_database_with_rows(postgres_cursor, migration_database, monkeypatch)
+
+    # The approval comes from the environment, as in install.sh
+    monkeypatch.setenv(postgres_migrate.LEGACY_ORGANIZATION_NAME_VARIABLE, "Legacy Oy")
+    monkeypatch.setenv(postgres_migrate.LEGACY_ORGANIZATION_INDUSTRY_VARIABLE, "cleaning")
+    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+
+    assert postgres_migrate.get_applied_versions(postgres_cursor) == EXPECTED_VERSIONS
+    postgres_migrate.validate_schema(postgres_cursor, EXPECTED_VERSIONS)
+
+    postgres_cursor.execute("SELECT id, name, industry, is_active FROM organizations")
+    organizations = postgres_cursor.fetchall()
+    assert len(organizations) == 1
+    organization_id = organizations[0][0]
+    assert organizations[0][1:] == ("Legacy Oy", "cleaning", True)
+
+    for table in ("clients", "services", "visits"):
+        postgres_cursor.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE organization_id IS DISTINCT FROM %s",
+            (organization_id,),
+        )
+        assert postgres_cursor.fetchone()[0] == 0
+
+    # Every existing account is a member with its old role and active flag
+    postgres_cursor.execute(
+        "SELECT user_id, role, is_active FROM organization_memberships "
+        "WHERE organization_id = %s ORDER BY user_id",
+        (organization_id,),
+    )
+    assert postgres_cursor.fetchall() == [
+        (ids["admin"], "admin", True),
+        (ids["worker"], "worker", False),
+    ]
+
+    # The new column has no default: a new row must name its organization
+    columns = get_columns(postgres_cursor, "clients")
+    assert ("organization_id", "integer", "NO", None) in columns
+
+
+def test_v022_without_rows_needs_no_approval(postgres_cursor, migration_database):
+    postgres_migrate.run_postgres_migrations(migration_database, password="test-only")
+
+    postgres_cursor.execute("SELECT COUNT(*) FROM organizations")
+    assert postgres_cursor.fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "industry"),
+    [
+        ("", "cleaning"),
+        ("   ", "cleaning"),
+        ("Bad\x00name", "cleaning"),
+        ("x" * 201, "cleaning"),
+        ("Valid", "banking"),
+        ("Valid", None),
+        (None, "cleaning"),
+    ],
+)
+def test_legacy_organization_binding_rejects_invalid_values(name, industry):
+    with pytest.raises(ValueError):
+        LegacyOrganizationBinding(name, industry)
+
+
+def test_v022_rejects_a_binding_of_the_wrong_type(postgres_cursor):
+    with pytest.raises(ValueError):
+        v022_organizations.upgrade(postgres_cursor, ("Legacy Oy", "cleaning"))
+
+
+def insert_organization_row(cursor, name):
+    cursor.execute(
+        "INSERT INTO organizations (name, industry) VALUES (%s, 'other') RETURNING id",
+        (name,),
+    )
+    return cursor.fetchone()[0]
+
+
+def insert_member_row(cursor, organization_id, user_id, role="worker"):
+    cursor.execute(
+        "INSERT INTO organization_memberships (organization_id, user_id, role) "
+        "VALUES (%s, %s, %s)",
+        (organization_id, user_id, role),
+    )
+
+
+def insert_scoped_client(cursor, organization_id, user_id):
+    cursor.execute(
+        "INSERT INTO clients (first_name, last_name, created_by_user_id, organization_id) "
+        "VALUES ('Test', 'Client', %s, %s) RETURNING id",
+        (user_id, organization_id),
+    )
+    return cursor.fetchone()[0]
+
+
+def insert_scoped_service(cursor, organization_id, user_id):
+    cursor.execute(
+        "INSERT INTO services (name, created_by_user_id, organization_id) "
+        "VALUES ('Test service', %s, %s) RETURNING id",
+        (user_id, organization_id),
+    )
+    return cursor.fetchone()[0]
+
+
+def test_v022_foreign_keys_refuse_references_to_another_organization(migrated_cursor):
+    cursor = migrated_cursor
+    user_id = insert_user(cursor, "fk.member@example.com", "worker")
+    outsider_id = insert_user(cursor, "fk.outsider@example.com", "worker")
+    organization_a = insert_organization_row(cursor, "Organization A")
+    organization_b = insert_organization_row(cursor, "Organization B")
+    insert_member_row(cursor, organization_a, user_id)
+    insert_member_row(cursor, organization_b, user_id)
+    insert_member_row(cursor, organization_b, outsider_id)
+
+    client_a = insert_scoped_client(cursor, organization_a, user_id)
+    service_a = insert_scoped_service(cursor, organization_a, user_id)
+    service_b = insert_scoped_service(cursor, organization_b, user_id)
+
+    # A visit of B may not use a client of A
+    assert_postgres_error(
+        cursor,
+        errors.ForeignKeyViolation,
+        "INSERT INTO visits (client_id, service_id, user_id, created_by_user_id, "
+        "organization_id) VALUES (%s, %s, %s, %s, %s)",
+        (client_a, service_b, user_id, user_id, organization_b),
+    )
+
+    # The worker of a visit must be a member of the visit's organization
+    assert_postgres_error(
+        cursor,
+        errors.ForeignKeyViolation,
+        "INSERT INTO visits (client_id, service_id, user_id, created_by_user_id, "
+        "organization_id) VALUES (%s, %s, %s, %s, %s)",
+        (client_a, service_a, outsider_id, user_id, organization_a),
+    )
+
+    cursor.execute(
+        "INSERT INTO visits (client_id, service_id, user_id, created_by_user_id, "
+        "organization_id) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (client_a, service_a, user_id, user_id, organization_a),
+    )
+    visit_a = cursor.fetchone()[0]
+
+    # A row of B cannot point to the visit of A
+    assert_postgres_error(
+        cursor,
+        errors.ForeignKeyViolation,
+        "INSERT INTO visit_notes (visit_id, content, created_by_user_id, organization_id) "
+        "VALUES (%s, 'Note', %s, %s)",
+        (visit_a, user_id, organization_b),
+    )
+    assert_postgres_error(
+        cursor,
+        errors.ForeignKeyViolation,
+        "INSERT INTO expenses (visit_id, user_id, expense_date, amount, category, "
+        "created_by_user_id, organization_id) "
+        "VALUES (%s, %s, DATE '2026-01-01', 1, 'parking', %s, %s)",
+        (visit_a, user_id, user_id, organization_b),
+    )
+
+    # A visit cannot be moved to another organization while its client stays
+    assert_postgres_error(
+        cursor,
+        errors.ForeignKeyViolation,
+        "UPDATE visits SET organization_id = %s WHERE id = %s",
+        (organization_b, visit_a),
+    )
+
+
+def test_v022_note_history_keeps_the_organization_of_the_note(migrated_cursor):
+    cursor = migrated_cursor
+    user_id = insert_user(cursor, "history.member@example.com", "worker")
+    organization_id = insert_organization_row(cursor, "History organization")
+    insert_member_row(cursor, organization_id, user_id)
+    client_id = insert_scoped_client(cursor, organization_id, user_id)
+    service_id = insert_scoped_service(cursor, organization_id, user_id)
+    cursor.execute(
+        "INSERT INTO visits (client_id, service_id, user_id, created_by_user_id, "
+        "organization_id) VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (client_id, service_id, user_id, user_id, organization_id),
+    )
+    visit_id = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO visit_notes (visit_id, content, created_by_user_id, organization_id) "
+        "VALUES (%s, 'First', %s, %s) RETURNING id",
+        (visit_id, user_id, organization_id),
+    )
+    note_id = cursor.fetchone()[0]
+
+    with cursor.connection.transaction():
+        set_actor(cursor, user_id)
+        cursor.execute("UPDATE visit_notes SET content = 'Second' WHERE id = %s", (note_id,))
+
+    cursor.execute(
+        "SELECT organization_id FROM visit_note_history WHERE note_id = %s",
+        (note_id,),
+    )
+    assert cursor.fetchall() == [(organization_id,)]
+
+
+@pytest.mark.parametrize(
+    ("table", "constraint"),
+    [
+        ("visits", "fk_visits_organization_client"),
+        ("visits", "fk_visits_organization_member"),
+        ("expenses", "fk_expenses_organization_visit"),
+        ("visit_note_history", "fk_visit_note_history_organization_note"),
+    ],
+)
+def test_validate_schema_detects_a_removed_organization_reference(
+    migrated_cursor, table, constraint
+):
+    # The protection is part of the schema check: without the composite
+    # foreign key a row could refer to another organization.
+    migrated_cursor.execute(f"ALTER TABLE {table} DROP CONSTRAINT {constraint}")
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_schema(migrated_cursor, EXPECTED_VERSIONS)
+
+
+def test_validate_schema_detects_a_missing_organization_column_default_change(
+    migrated_cursor,
+):
+    # A default would put rows into an organization without a decision
+    migrated_cursor.execute("ALTER TABLE clients ALTER COLUMN organization_id SET DEFAULT 1")
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_schema(migrated_cursor, EXPECTED_VERSIONS)

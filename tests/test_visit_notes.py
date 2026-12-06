@@ -10,11 +10,12 @@ from carelog.services.visit_notes import (
     validate_note_content,
 )
 from tests.postgres_helpers import (
-    fake_active_user,
     insert_visit,
     set_actor,
     start_in_thread,
     wait_until_waiting_for_lock,
+    make_access,
+    patch_authorization,
 )
 
 
@@ -30,7 +31,7 @@ def block_real_database(monkeypatch):
     monkeypatch.setattr("carelog.services.visit_notes.get_postgres_connection", connection_not_allowed)
 
 
-def fake_select_visit(cursor, visit_id, for_update=False, owner_user_id=None):
+def fake_select_visit(cursor, organization_id, visit_id, for_update=False, owner_user_id=None):
     return {"id": visit_id}
 
 
@@ -56,7 +57,7 @@ def test_validate_note_content_strips_edges_and_keeps_lines():
 def test_add_visit_note_rejects_invalid_visit_id():
     for visit_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
-            add_visit_note(1, visit_id, "Kaupassa käyty")
+            add_visit_note(make_access(1, 1), visit_id, "Kaupassa käyty")
 
 
 def test_add_visit_note_rejects_invalid_content():
@@ -72,11 +73,11 @@ def test_add_visit_note_rejects_invalid_content():
 
     for content in invalid_contents:
         with pytest.raises(ValueError):
-            add_visit_note(1, 1, content)
+            add_visit_note(make_access(1, 1), 1, content)
 
     # The note itself must not appear in the error message
     with pytest.raises(ValueError) as error:
-        add_visit_note(1, 1, "Salainen tieto " * 5000)
+        add_visit_note(make_access(1, 1), 1, "Salainen tieto " * 5000)
 
     assert "Salainen" not in str(error.value)
 
@@ -101,32 +102,32 @@ def test_add_visit_note_saves_note(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Hilma", "Testi", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Hilma", "Testi", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Kauppa-asiointi", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Kauppa-asiointi", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO visits (client_id, service_id, planned_week, user_id, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO visits (organization_id, client_id, service_id, planned_week, user_id, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, service_id, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
+        (user_ids.organization_id, client_id, service_id, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
     )
 
     visit_id = cursor.fetchone()[0]
 
     note_id = add_visit_note(
-        user_ids["worker"],
+        user_ids.access("worker"),
         visit_id,
         "  Käytiin kaupassa.\nHaettiin lääkkeet apteekista.\n"
     )
@@ -164,15 +165,15 @@ def test_add_visit_note_works_for_every_visit_status(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Hilma", "Testi", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Hilma", "Testi", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Ulkoilu", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Ulkoilu", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
@@ -182,20 +183,20 @@ def test_add_visit_note_works_for_every_visit_status(
     for status in ("planned", "completed", "cancelled"):
         cursor.execute(
             """
-            INSERT INTO visits (client_id, service_id, status, planned_week, user_id, created_by_user_id)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            INSERT INTO visits (organization_id, client_id, service_id, status, planned_week, user_id, created_by_user_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
-            (client_id, service_id, status, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
+            (user_ids.organization_id, client_id, service_id, status, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
         )
 
         visit_id = cursor.fetchone()[0]
         visit_ids.append(visit_id)
 
-        add_visit_note(user_ids["worker"], visit_id, "Ensimmäinen muistiinpano")
+        add_visit_note(user_ids.access("worker"), visit_id, "Ensimmäinen muistiinpano")
 
     # A visit can have many notes, for example the reason for cancelling
-    add_visit_note(user_ids["worker"], visit_ids[2], "Asiakas perui käynnin")
+    add_visit_note(user_ids.access("worker"), visit_ids[2], "Asiakas perui käynnin")
 
     cursor.execute(
         """
@@ -239,7 +240,7 @@ def test_add_visit_note_rejects_missing_visit(
 
     # A visit that does not exist is rejected before the insert
     with pytest.raises(ValueError, match="Visit not found"):
-        add_visit_note(user_ids["worker"], 999999, "Kaupassa käyty")
+        add_visit_note(user_ids.access("worker"), 999999, "Kaupassa käyty")
 
     cursor.execute("SELECT COUNT(*) FROM visit_notes")
 
@@ -260,10 +261,10 @@ def test_add_visit_note_rolls_back_on_error(
     def get_test_connection():
         return connect_to_test_postgres(database=database)
 
-    def insert_then_fail(cursor, created_by_user_id, visit_id, content):
+    def insert_then_fail(cursor, organization_id, created_by_user_id, visit_id, content):
         cursor.execute(
-            "INSERT INTO visit_notes (visit_id, content, created_by_user_id) VALUES (%s, %s, %s)",
-            (visit_id, content, created_by_user_id)
+            "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) VALUES (%s, %s, %s, %s)",
+            (user_ids.organization_id, visit_id, content, created_by_user_id)
         )
 
         raise RuntimeError("Simulated insert failure")
@@ -279,32 +280,32 @@ def test_add_visit_note_rolls_back_on_error(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Hilma", "Testi", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Hilma", "Testi", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Ulkoilu", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Ulkoilu", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO visits (client_id, service_id, planned_week, user_id, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO visits (organization_id, client_id, service_id, planned_week, user_id, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, service_id, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
+        (user_ids.organization_id, client_id, service_id, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
     )
 
     visit_id = cursor.fetchone()[0]
 
     with pytest.raises(RuntimeError, match="Simulated insert failure"):
-        add_visit_note(user_ids["worker"], visit_id, "Kaupassa käyty")
+        add_visit_note(user_ids.access("worker"), visit_id, "Kaupassa käyty")
 
     cursor.execute("SELECT COUNT(*) FROM visit_notes")
 
@@ -313,7 +314,7 @@ def test_add_visit_note_rolls_back_on_error(
 
 def test_add_visit_note_closes_connection_on_error(monkeypatch):
     # The fake cursor cannot run SQL, so the checks are replaced
-    monkeypatch.setattr("carelog.services.visit_notes.get_active_user", fake_active_user)
+    patch_authorization(monkeypatch, "carelog.services.visit_notes")
     monkeypatch.setattr("carelog.services.visit_notes.select_visit", fake_select_visit)
 
 
@@ -344,7 +345,7 @@ def test_add_visit_note_closes_connection_on_error(monkeypatch):
     def get_test_connection():
         return connection
 
-    def insert_then_fail(cursor, created_by_user_id, visit_id, content):
+    def insert_then_fail(cursor, organization_id, created_by_user_id, visit_id, content):
         raise RuntimeError("Simulated insert failure")
 
     monkeypatch.setattr(
@@ -358,7 +359,7 @@ def test_add_visit_note_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated insert failure"):
-        add_visit_note(1, 1, "Kaupassa käyty")
+        add_visit_note(make_access(1, 1), 1, "Kaupassa käyty")
 
     assert connection.rolled_back is True
     assert connection.test_cursor.closed is True
@@ -371,7 +372,7 @@ def test_add_visit_note_closes_connection_on_error(monkeypatch):
 def test_get_visit_notes_rejects_invalid_visit_id():
     for visit_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
-            get_visit_notes(1, visit_id)
+            get_visit_notes(make_access(1, 1), visit_id)
 
 
 def test_get_visit_notes_returns_empty_list(
@@ -394,33 +395,33 @@ def test_get_visit_notes_returns_empty_list(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Hilma", "Testi", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Hilma", "Testi", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Ulkoilu", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Ulkoilu", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO visits (client_id, service_id, planned_week, user_id, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO visits (organization_id, client_id, service_id, planned_week, user_id, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, service_id, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
+        (user_ids.organization_id, client_id, service_id, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
     )
 
     visit_id = cursor.fetchone()[0]
 
     # A visit without notes, and a visit that does not exist
-    assert get_visit_notes(user_ids["worker"], visit_id) == []
-    assert get_visit_notes(user_ids["worker"], 999999) == []
+    assert get_visit_notes(user_ids.access("worker"), visit_id) == []
+    assert get_visit_notes(user_ids.access("worker"), 999999) == []
 
 
 def test_get_visit_notes_returns_notes_oldest_first(
@@ -443,15 +444,15 @@ def test_get_visit_notes_returns_notes_oldest_first(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Hilma", "Testi", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Hilma", "Testi", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Kauppa-asiointi", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Kauppa-asiointi", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
@@ -461,11 +462,11 @@ def test_get_visit_notes_returns_notes_oldest_first(
     for week in (date(2026, 11, 16), date(2026, 11, 23)):
         cursor.execute(
             """
-            INSERT INTO visits (client_id, service_id, planned_week, user_id, created_by_user_id)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO visits (organization_id, client_id, service_id, planned_week, user_id, created_by_user_id)
+            VALUES (%s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
-            (client_id, service_id, week, user_ids["worker"], user_ids["worker"])
+            (user_ids.organization_id, client_id, service_id, week, user_ids["worker"], user_ids["worker"])
         )
 
         visit_ids.append(cursor.fetchone()[0])
@@ -485,16 +486,16 @@ def test_get_visit_notes_returns_notes_oldest_first(
     for note_visit_id, content, created_at in note_rows:
         cursor.execute(
             """
-            INSERT INTO visit_notes (visit_id, content, created_at, created_by_user_id)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO visit_notes (organization_id, visit_id, content, created_at, created_by_user_id)
+            VALUES (%s, %s, %s, %s, %s)
             """,
-            (note_visit_id, content, created_at, user_ids["worker"])
+            (user_ids.organization_id, note_visit_id, content, created_at, user_ids["worker"])
         )
 
     # A note added through the service gets the current time, so it is last
-    add_visit_note(user_ids["worker"], visit_id, "Neljäs")
+    add_visit_note(user_ids.access("worker"), visit_id, "Neljäs")
 
-    notes = get_visit_notes(user_ids["worker"], visit_id)
+    notes = get_visit_notes(user_ids.access("worker"), visit_id)
 
     contents = []
 
@@ -544,31 +545,31 @@ def test_get_visit_notes_returns_notes_of_cancelled_visit_of_archived_client(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Hilma", "Testi", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Hilma", "Testi", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Ulkoilu", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Ulkoilu", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO visits (client_id, service_id, status, planned_week, user_id, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        INSERT INTO visits (organization_id, client_id, service_id, status, planned_week, user_id, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, service_id, "cancelled", date(2026, 11, 16), user_ids["worker"], user_ids["worker"])
+        (user_ids.organization_id, client_id, service_id, "cancelled", date(2026, 11, 16), user_ids["worker"], user_ids["worker"])
     )
 
     visit_id = cursor.fetchone()[0]
 
-    add_visit_note(user_ids["worker"], visit_id, "Asiakas perui käynnin")
+    add_visit_note(user_ids.access("worker"), visit_id, "Asiakas perui käynnin")
 
     # The client is archived later
     cursor.execute(
@@ -576,7 +577,7 @@ def test_get_visit_notes_returns_notes_of_cancelled_visit_of_archived_client(
         (client_id,)
     )
 
-    notes = get_visit_notes(user_ids["worker"], visit_id)
+    notes = get_visit_notes(user_ids.access("worker"), visit_id)
 
     assert len(notes) == 1
     assert notes[0]["content"] == "Asiakas perui käynnin"
@@ -584,7 +585,7 @@ def test_get_visit_notes_returns_notes_of_cancelled_visit_of_archived_client(
 
 def test_get_visit_notes_closes_connection_on_error(monkeypatch):
     # The fake cursor cannot run SQL, so the checks are replaced
-    monkeypatch.setattr("carelog.services.visit_notes.get_active_user", fake_active_user)
+    patch_authorization(monkeypatch, "carelog.services.visit_notes")
     monkeypatch.setattr("carelog.services.visit_notes.select_visit", fake_select_visit)
 
 
@@ -611,7 +612,7 @@ def test_get_visit_notes_closes_connection_on_error(monkeypatch):
     def get_test_connection():
         return connection
 
-    def select_then_fail(cursor, visit_id, owner_user_id=None):
+    def select_then_fail(cursor, organization_id, visit_id, owner_user_id=None):
         raise RuntimeError("Simulated select failure")
 
     monkeypatch.setattr(
@@ -625,7 +626,7 @@ def test_get_visit_notes_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated select failure"):
-        get_visit_notes(1, 1)
+        get_visit_notes(make_access(1, 1), 1)
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -637,7 +638,7 @@ def test_get_visit_notes_closes_connection_on_error(monkeypatch):
 def test_update_visit_note_rejects_invalid_note_id():
     for note_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
-            update_visit_note(1, note_id, "Korjattu muistiinpano")
+            update_visit_note(make_access(1, 1), note_id, "Korjattu muistiinpano")
 
 
 def test_update_visit_note_rejects_invalid_content():
@@ -651,7 +652,7 @@ def test_update_visit_note_rejects_invalid_content():
 
     for content in invalid_contents:
         with pytest.raises(ValueError):
-            update_visit_note(1, 1, content)
+            update_visit_note(make_access(1, 1), 1, content)
 
 
 def test_update_visit_note_changes_only_content(
@@ -674,15 +675,15 @@ def test_update_visit_note_changes_only_content(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Hilma", "Testi", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Hilma", "Testi", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Ulkoilu", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Ulkoilu", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
@@ -690,22 +691,22 @@ def test_update_visit_note_changes_only_content(
     # A cancelled visit of a client who is archived later
     cursor.execute(
         """
-        INSERT INTO visits (client_id, service_id, status, planned_week, user_id, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        INSERT INTO visits (organization_id, client_id, service_id, status, planned_week, user_id, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, service_id, "cancelled", date(2026, 11, 16), user_ids["worker"], user_ids["worker"])
+        (user_ids.organization_id, client_id, service_id, "cancelled", date(2026, 11, 16), user_ids["worker"], user_ids["worker"])
     )
 
     visit_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO visit_notes (visit_id, content, created_at, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO visit_notes (organization_id, visit_id, content, created_at, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (visit_id, "Asiakas peru käynnin", datetime(2026, 11, 18, 9, 0), user_ids["worker"])
+        (user_ids.organization_id, visit_id, "Asiakas peru käynnin", datetime(2026, 11, 18, 9, 0), user_ids["worker"])
     )
 
     note_id = cursor.fetchone()[0]
@@ -716,7 +717,7 @@ def test_update_visit_note_changes_only_content(
     )
 
     updated = update_visit_note(
-        user_ids["worker"],
+        user_ids.access("worker"),
         note_id,
         "  Asiakas perui käynnin.\nUusi aika sovitaan myöhemmin.  "
     )
@@ -737,7 +738,7 @@ def test_update_visit_note_changes_only_content(
 
     # Saving the same content again is still a successful update
     assert update_visit_note(
-        user_ids["worker"],
+        user_ids.access("worker"),
         note_id,
         "Asiakas perui käynnin.\nUusi aika sovitaan myöhemmin."
     ) is True
@@ -762,7 +763,7 @@ def test_update_visit_note_returns_false_if_not_found(
         get_test_connection
     )
 
-    updated = update_visit_note(user_ids["worker"], 999999, "Korjattu muistiinpano")
+    updated = update_visit_note(user_ids.access("worker"), 999999, "Korjattu muistiinpano")
 
     assert updated is False
 
@@ -781,7 +782,7 @@ def test_update_visit_note_rolls_back_on_error(
     def get_test_connection():
         return connect_to_test_postgres(database=database)
 
-    def update_then_fail(cursor, updated_by_user_id, note_id, content, owner_user_id=None):
+    def update_then_fail(cursor, organization_id, updated_by_user_id, note_id, content, owner_user_id=None):
         set_actor(cursor, updated_by_user_id)
         cursor.execute(
             "UPDATE visit_notes SET content = %s WHERE id = %s",
@@ -801,39 +802,39 @@ def test_update_visit_note_rolls_back_on_error(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Hilma", "Testi", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Hilma", "Testi", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Ulkoilu", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Ulkoilu", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO visits (client_id, service_id, planned_week, user_id, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO visits (organization_id, client_id, service_id, planned_week, user_id, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, service_id, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
+        (user_ids.organization_id, client_id, service_id, date(2026, 11, 23), user_ids["worker"], user_ids["worker"])
     )
 
     visit_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO visit_notes (visit_id, content, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        (visit_id, "Alkuperäinen", user_ids["worker"])
+        "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, visit_id, "Alkuperäinen", user_ids["worker"])
     )
 
     note_id = cursor.fetchone()[0]
 
     with pytest.raises(RuntimeError, match="Simulated update failure"):
-        update_visit_note(user_ids["worker"], note_id, "Korjattu")
+        update_visit_note(user_ids.access("worker"), note_id, "Korjattu")
 
     cursor.execute(
         "SELECT content, updated_by_user_id FROM visit_notes WHERE id = %s",
@@ -850,7 +851,7 @@ def test_update_visit_note_rolls_back_on_error(
 
 def test_update_visit_note_closes_connection_on_error(monkeypatch):
     # The fake cursor cannot run SQL, so the checks are replaced
-    monkeypatch.setattr("carelog.services.visit_notes.get_active_user", fake_active_user)
+    patch_authorization(monkeypatch, "carelog.services.visit_notes")
     monkeypatch.setattr("carelog.services.visit_notes.select_visit", fake_select_visit)
 
 
@@ -881,7 +882,7 @@ def test_update_visit_note_closes_connection_on_error(monkeypatch):
     def get_test_connection():
         return connection
 
-    def update_then_fail(cursor, updated_by_user_id, note_id, content, owner_user_id=None):
+    def update_then_fail(cursor, organization_id, updated_by_user_id, note_id, content, owner_user_id=None):
         raise RuntimeError("Simulated update failure")
 
     monkeypatch.setattr(
@@ -895,7 +896,7 @@ def test_update_visit_note_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated update failure"):
-        update_visit_note(1, 1, "Korjattu")
+        update_visit_note(make_access(1, 1), 1, "Korjattu")
 
     assert connection.rolled_back is True
     assert connection.test_cursor.closed is True
@@ -931,26 +932,26 @@ def history_database(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) "
-        "VALUES ('Hilma', 'Testi', %s) RETURNING id",
-        (user_ids["admin"],)
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) "
+        "VALUES (%s, 'Hilma', 'Testi', %s) RETURNING id",
+        (user_ids.organization_id, user_ids["admin"],)
     )
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES ('Ulkoilu', %s) RETURNING id",
-        (user_ids["admin"],)
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, 'Ulkoilu', %s) RETURNING id",
+        (user_ids.organization_id, user_ids["admin"],)
     )
     service_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO visits (client_id, service_id, planned_week, user_id, created_by_user_id) "
-        "VALUES (%s, %s, '2026-11-16', %s, %s) RETURNING id",
-        (client_id, service_id, user_ids["worker"], user_ids["worker"])
+        "INSERT INTO visits (organization_id, client_id, service_id, planned_week, user_id, created_by_user_id) "
+        "VALUES (%s, %s, %s, '2026-11-16', %s, %s) RETURNING id",
+        (user_ids.organization_id, client_id, service_id, user_ids["worker"], user_ids["worker"])
     )
     visit_id = cursor.fetchone()[0]
 
-    note_id = add_visit_note(user_ids["worker"], visit_id, "Alkuperäinen")
+    note_id = add_visit_note(user_ids.access("worker"), visit_id, "Alkuperäinen")
 
     # The note was written last week. The content stays the same, so the
     # trigger writes no history row for this UPDATE.
@@ -968,10 +969,10 @@ def get_note_times(cursor, note_id):
     return cursor.fetchone()
 
 
-def get_history_contents(actor_user_id, note_id):
+def get_history_contents(access, note_id):
     contents = []
 
-    for change in get_visit_note_history(actor_user_id, note_id):
+    for change in get_visit_note_history(access, note_id):
         contents.append((change["old_content"], change["new_content"]))
 
     return contents
@@ -980,16 +981,16 @@ def get_history_contents(actor_user_id, note_id):
 def test_get_visit_note_history_rejects_invalid_note_id():
     for note_id in ("1", None, True, 0, -1, 1.0):
         with pytest.raises(ValueError):
-            get_visit_note_history(1, note_id)
+            get_visit_note_history(make_access(1, 1), note_id)
 
 
 def test_new_note_has_no_history(history_database, user_ids):
     cursor, visit_id, note_id, get_test_connection = history_database
 
-    assert get_visit_note_history(user_ids["worker"], note_id) == []
+    assert get_visit_note_history(user_ids.access("worker"), note_id) == []
 
     # A note that does not exist has no history either
-    assert get_visit_note_history(user_ids["worker"], 999999) == []
+    assert get_visit_note_history(user_ids.access("worker"), 999999) == []
 
     cursor.execute("SELECT COUNT(*) FROM visit_note_history")
     assert cursor.fetchone()[0] == 0
@@ -999,18 +1000,18 @@ def test_edits_are_saved_to_history_oldest_first(history_database, user_ids):
     cursor, visit_id, note_id, get_test_connection = history_database
 
     # An edit of another note is not part of this note's history
-    other_note_id = add_visit_note(user_ids["worker"], visit_id, "Toinen muistiinpano")
-    assert update_visit_note(user_ids["worker"], other_note_id, "Toinen muistiinpano korjattu") is True
+    other_note_id = add_visit_note(user_ids.access("worker"), visit_id, "Toinen muistiinpano")
+    assert update_visit_note(user_ids.access("worker"), other_note_id, "Toinen muistiinpano korjattu") is True
 
-    assert update_visit_note(user_ids["worker"], note_id, "Ensimmäinen korjaus") is True
-    assert update_visit_note(user_ids["worker"], note_id, "Toinen korjaus") is True
+    assert update_visit_note(user_ids.access("worker"), note_id, "Ensimmäinen korjaus") is True
+    assert update_visit_note(user_ids.access("worker"), note_id, "Toinen korjaus") is True
 
-    assert get_history_contents(user_ids["worker"], note_id) == [
+    assert get_history_contents(user_ids.access("worker"), note_id) == [
         ("Alkuperäinen", "Ensimmäinen korjaus"),
         ("Ensimmäinen korjaus", "Toinen korjaus"),
     ]
 
-    history = get_visit_note_history(user_ids["worker"], note_id)
+    history = get_visit_note_history(user_ids.access("worker"), note_id)
 
     assert set(history[0]) == {
         "id", "note_id", "old_content", "new_content", "edited_at", "edited_by_user_id"
@@ -1029,7 +1030,7 @@ def test_edits_are_saved_to_history_oldest_first(history_database, user_ids):
     assert updated_at > created_at
     assert updated_at == history[1]["edited_at"]
 
-    notes = get_visit_notes(user_ids["worker"], visit_id)
+    notes = get_visit_notes(user_ids.access("worker"), visit_id)
 
     assert notes[0]["content"] == "Toinen korjaus"
     assert notes[0]["updated_at"] == updated_at
@@ -1039,9 +1040,9 @@ def test_same_content_saves_no_history(history_database, user_ids):
     cursor, visit_id, note_id, get_test_connection = history_database
 
     # The service strips the edges, so the text is the same as before
-    assert update_visit_note(user_ids["worker"], note_id, "  Alkuperäinen  ") is True
+    assert update_visit_note(user_ids.access("worker"), note_id, "  Alkuperäinen  ") is True
 
-    assert get_visit_note_history(user_ids["worker"], note_id) == []
+    assert get_visit_note_history(user_ids.access("worker"), note_id) == []
 
     # Nothing changed, so updated_at is not changed either
     assert get_note_times(cursor, note_id) == (
@@ -1062,9 +1063,9 @@ def test_direct_sql_update_saves_history(history_database, user_ids):
             (note_id,)
         )
 
-    assert get_history_contents(user_ids["worker"], note_id) == [("Alkuperäinen", "Korjattu suoraan")]
+    assert get_history_contents(user_ids.access("worker"), note_id) == [("Alkuperäinen", "Korjattu suoraan")]
 
-    history = get_visit_note_history(user_ids["admin"], note_id)
+    history = get_visit_note_history(user_ids.access("admin"), note_id)
     assert history[0]["edited_by_user_id"] == user_ids["admin"]
 
 
@@ -1079,7 +1080,7 @@ def test_overlapping_transactions_record_note_edit_time(history_database, user_i
             set_actor(early_cursor, worker_id)
 
             # A later transaction commits the first edit.
-            assert update_visit_note(admin_id, note_id, "Ensimmäinen muutos") is True
+            assert update_visit_note(user_ids.access("admin"), note_id, "Ensimmäinen muutos") is True
 
             early_cursor.execute(utc_clock)
             before_second_edit = early_cursor.fetchone()[0]
@@ -1090,7 +1091,7 @@ def test_overlapping_transactions_record_note_edit_time(history_database, user_i
             early_cursor.execute(utc_clock)
             after_second_edit = early_cursor.fetchone()[0]
 
-    first, second = get_visit_note_history(worker_id, note_id)
+    first, second = get_visit_note_history(user_ids.access("worker"), note_id)
     assert first["id"] < second["id"]
     assert first["new_content"] == second["old_content"] == "Ensimmäinen muutos"
     assert second["new_content"] == "Toinen muutos"
@@ -1098,7 +1099,7 @@ def test_overlapping_transactions_record_note_edit_time(history_database, user_i
     assert second["edited_by_user_id"] == worker_id
     assert first["edited_at"] <= before_second_edit <= second["edited_at"] <= after_second_edit
 
-    notes = get_visit_notes(worker_id, visit_id)
+    notes = get_visit_notes(user_ids.access("worker"), visit_id)
     assert notes[0]["updated_at"] == second["edited_at"]
     assert notes[0]["updated_by_user_id"] == worker_id
 
@@ -1120,7 +1121,7 @@ def test_concurrent_edits_are_saved_one_at_a_time(history_database, user_ids):
             (note_id,)
         )
 
-        thread, done, outcome = start_in_thread(update_visit_note, user_ids["worker"], note_id, "Toinen korjaus")
+        thread, done, outcome = start_in_thread(update_visit_note, user_ids.access("worker"), note_id, "Toinen korjaus")
 
         wait_until_waiting_for_lock(cursor)
         assert not done.is_set()
@@ -1138,7 +1139,7 @@ def test_concurrent_edits_are_saved_one_at_a_time(history_database, user_ids):
 
     # The second edit starts from the text of the first one, so no edit
     # is lost from the history.
-    assert get_history_contents(user_ids["worker"], note_id) == [
+    assert get_history_contents(user_ids.access("worker"), note_id) == [
         ("Alkuperäinen", "Ensimmäinen korjaus"),
         ("Ensimmäinen korjaus", "Toinen korjaus"),
     ]
@@ -1153,20 +1154,22 @@ def test_concurrent_edits_are_saved_one_at_a_time(history_database, user_ids):
 # and a note written by the worker.
 
 
-def test_note_functions_reject_invalid_actor_id():
-    # The user check itself is tested in test_user_validation.py
-    for actor_user_id in (None, True, "1", 0):
+def test_note_functions_reject_invalid_access():
+    # Only an OrganizationAccess is accepted: a bare user id (the old
+    # contract) is refused like any other value. The membership check
+    # itself is tested in test_organization_authorization.py
+    for invalid_access in (None, True, "1", 0, 1):
         with pytest.raises(ValueError):
-            add_visit_note(actor_user_id, 1, "Kaupassa käyty")
+            add_visit_note(invalid_access, 1, "Kaupassa käyty")
 
         with pytest.raises(ValueError):
-            get_visit_notes(actor_user_id, 1)
+            get_visit_notes(invalid_access, 1)
 
         with pytest.raises(ValueError):
-            get_visit_note_history(actor_user_id, 1)
+            get_visit_note_history(invalid_access, 1)
 
         with pytest.raises(ValueError):
-            update_visit_note(actor_user_id, 1, "Korjattu")
+            update_visit_note(invalid_access, 1, "Korjattu")
 
 
 def test_note_access_follows_the_worker_of_the_visit(history_database, user_ids):
@@ -1180,10 +1183,10 @@ def test_note_access_follows_the_worker_of_the_visit(history_database, user_ids)
     # A worker cannot add a note to another worker's visit. The error is
     # the same as for a missing visit.
     with pytest.raises(ValueError, match="Visit not found"):
-        add_visit_note(worker_id, other_visit_id, "Väärä käynti")
+        add_visit_note(user_ids.access("worker"), other_visit_id, "Väärä käynti")
 
     # An admin can, and is the creator
-    other_note_id = add_visit_note(admin_id, other_visit_id, "Adminin muistiinpano")
+    other_note_id = add_visit_note(user_ids.access("admin"), other_visit_id, "Adminin muistiinpano")
 
     cursor.execute(
         "SELECT created_by_user_id, updated_by_user_id FROM visit_notes WHERE id = %s",
@@ -1193,26 +1196,26 @@ def test_note_access_follows_the_worker_of_the_visit(history_database, user_ids)
 
     # The worker of the visit may edit the admin's note: the creator is
     # not the owner
-    assert update_visit_note(other_worker_id, other_note_id, "Korjattu") is True
+    assert update_visit_note(user_ids.access("other_worker"), other_note_id, "Korjattu") is True
 
     # Another worker gets nothing: no notes, no history and no edit
-    assert get_visit_notes(worker_id, other_visit_id) == []
-    assert get_visit_note_history(worker_id, other_note_id) == []
-    assert update_visit_note(worker_id, other_note_id, "Väärä korjaus") is False
+    assert get_visit_notes(user_ids.access("worker"), other_visit_id) == []
+    assert get_visit_note_history(user_ids.access("worker"), other_note_id) == []
+    assert update_visit_note(user_ids.access("worker"), other_note_id, "Väärä korjaus") is False
 
     # The admin and the worker of the visit see the note and its history
-    notes = get_visit_notes(admin_id, other_visit_id)
+    notes = get_visit_notes(user_ids.access("admin"), other_visit_id)
     assert len(notes) == 1
     assert notes[0]["content"] == "Korjattu"
     assert notes[0]["created_by_user_id"] == admin_id
     assert notes[0]["updated_by_user_id"] == other_worker_id
 
-    history = get_visit_note_history(other_worker_id, other_note_id)
+    history = get_visit_note_history(user_ids.access("other_worker"), other_note_id)
     assert len(history) == 1
     assert history[0]["edited_by_user_id"] == other_worker_id
 
     # The other worker cannot see the first worker's notes either
-    assert get_visit_notes(other_worker_id, visit_id) == []
+    assert get_visit_notes(user_ids.access("other_worker"), visit_id) == []
 
     cursor.execute("SELECT COUNT(*) FROM visit_notes")
     assert cursor.fetchone()[0] == 2
@@ -1226,18 +1229,18 @@ def test_history_saves_the_editor_of_each_change(history_database, user_ids):
     # The same user twice in a row, then another user, then the first
     # user again. Every change gives its own editor.
     edits = [
-        (worker_id, "Ensimmäinen"),
-        (worker_id, "Toinen"),
-        (admin_id, "Kolmas"),
-        (worker_id, "Neljäs"),
+        ("worker", "Ensimmäinen"),
+        ("worker", "Toinen"),
+        ("admin", "Kolmas"),
+        ("worker", "Neljäs"),
     ]
 
-    for editor_id, content in edits:
-        assert update_visit_note(editor_id, note_id, content) is True
+    for editor_name, content in edits:
+        assert update_visit_note(user_ids.access(editor_name), note_id, content) is True
 
     editors = []
 
-    for change in get_visit_note_history(admin_id, note_id):
+    for change in get_visit_note_history(user_ids.access("admin"), note_id):
         editors.append(change["edited_by_user_id"])
 
     assert editors == [worker_id, worker_id, admin_id, worker_id]
@@ -1263,7 +1266,7 @@ def test_note_edit_waits_for_worker_change(history_database, user_ids):
         )
 
         thread, done, outcome = start_in_thread(
-            update_visit_note, user_ids["worker"], note_id, "Korjattu"
+            update_visit_note, user_ids.access("worker"), note_id, "Korjattu"
         )
 
         wait_until_waiting_for_lock(cursor)

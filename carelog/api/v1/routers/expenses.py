@@ -13,7 +13,8 @@ from carelog.api.errors import (
     ForbiddenResponse,
     InvalidInputResponse,
 )
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.expenses import (
     ExpenseCreate,
     ExpenseCreateResponse,
@@ -49,11 +50,11 @@ def list_expenses(
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
     category: str | None = Query(default=None),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Oldest first. A worker gets only their own expenses, an admin all.
     expenses = get_expenses(
-        actor_user_id=actor_user_id,
+        access=access,
         start_date=start_date,
         end_date=end_date,
         category=category,
@@ -87,11 +88,11 @@ def list_expenses(
 )
 def create_expense(
     expense: ExpenseCreate,
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A missing visit and another worker's visit give the same 404.
     expense_id = add_expense(
-        actor_user_id=actor_user_id,
+        access=access,
         expense_date=expense.expense_date,
         amount=expense.amount,
         category=expense.category,
@@ -127,11 +128,11 @@ def create_expense(
 )
 def read_expense(
     expense_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Another worker's expense gives the same 404 as a missing one.
     expense = get_expense(
-        actor_user_id=actor_user_id,
+        access=access,
         expense_id=expense_id,
     )
 
@@ -169,12 +170,12 @@ def read_expense(
 def change_expense(
     expense: ExpenseUpdate,
     expense_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     changes = expense.model_dump(exclude_unset=True)
 
     updated = update_expense(
-        actor_user_id=actor_user_id,
+        access=access,
         expense_id=expense_id,
         changes=changes,
     )

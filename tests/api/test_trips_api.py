@@ -7,7 +7,11 @@ from fastapi import status
 from carelog.services.clients import add_client
 from carelog.services.trips import add_trip
 from carelog.services.visit_trips import save_visit_trip
-from tests.postgres_helpers import insert_user, insert_visit
+from tests.postgres_helpers import (
+    insert_user,
+    insert_visit,
+    insert_membership,
+)
 
 
 EXPECTED_TRIP_FIELDS = {
@@ -64,8 +68,8 @@ def block_service_call(monkeypatch):
 @pytest.mark.parametrize("role", ["admin", "worker"])
 def test_list_trips_success(api_client, as_user, trips_api_database, user_ids, role):
     # Arrange
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
-    trip_id = add_trip(user_ids["admin"], client_id, "Home", "Pharmacy", Decimal("12.35"))
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
+    trip_id = add_trip(user_ids.access("admin"), client_id, "Home", "Pharmacy", Decimal("12.35"))
 
     # Act
     with as_user(user_ids[role]):
@@ -87,14 +91,14 @@ def test_list_trips_success(api_client, as_user, trips_api_database, user_ids, r
 def test_list_trips_filters_by_client_and_keeps_order(
     api_client, as_user, trips_api_database, user_ids
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
-    other_client_id = add_client(user_ids["admin"], "Aino", "Laine")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
+    other_client_id = add_client(user_ids.access("admin"), "Aino", "Laine")
 
-    last_id = add_trip(user_ids["admin"], client_id, "Station", "Library")
-    second_id = add_trip(user_ids["worker"], client_id, "Home", "Pharmacy")
-    third_id = add_trip(user_ids["admin"], client_id, "Home", "Pharmacy")
-    first_id = add_trip(user_ids["admin"], client_id, "Home", "Library")
-    add_trip(user_ids["admin"], other_client_id, "Home", "Market")
+    last_id = add_trip(user_ids.access("admin"), client_id, "Station", "Library")
+    second_id = add_trip(user_ids.access("worker"), client_id, "Home", "Pharmacy")
+    third_id = add_trip(user_ids.access("admin"), client_id, "Home", "Pharmacy")
+    first_id = add_trip(user_ids.access("admin"), client_id, "Home", "Library")
+    add_trip(user_ids.access("admin"), other_client_id, "Home", "Market")
 
     with as_user(user_ids["worker"]):
         response = api_client.get(trips_url(client_id))
@@ -111,7 +115,7 @@ def test_list_trips_filters_by_client_and_keeps_order(
 
 
 def test_list_trips_empty(api_client, as_user, trips_api_database, user_ids):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     with as_user(user_ids["admin"]):
         response = api_client.get(trips_url(client_id))
@@ -144,8 +148,8 @@ def test_list_trips_nonexistent_client(
 def test_list_trips_distance_values(
     api_client, as_user, trips_api_database, user_ids, distance, expected
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
-    add_trip(user_ids["admin"], client_id, "Home", "Pharmacy", distance)
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
+    add_trip(user_ids.access("admin"), client_id, "Home", "Pharmacy", distance)
 
     with as_user(user_ids["admin"]):
         response = api_client.get(trips_url(client_id))
@@ -157,8 +161,8 @@ def test_list_trips_distance_values(
 def test_list_trips_omits_internal_fields(
     api_client, as_user, trips_api_database, user_ids
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
-    add_trip(user_ids["admin"], client_id, "Home", "Pharmacy")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
+    add_trip(user_ids.access("admin"), client_id, "Home", "Pharmacy")
 
     with as_user(user_ids["admin"]):
         response = api_client.get(trips_url(client_id))
@@ -188,9 +192,10 @@ def test_list_trips_rejects_invalid_id(
 def test_list_trips_inactive_user(
     api_client, as_user, trips_api_database, user_ids, migrated_cursor, role
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
-    add_trip(user_ids["admin"], client_id, "Home", "Pharmacy")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
+    add_trip(user_ids.access("admin"), client_id, "Home", "Pharmacy")
     inactive_id = insert_user(migrated_cursor, "inactive.trip@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     with as_user(inactive_id):
         response = api_client.get(trips_url(client_id))
@@ -200,7 +205,7 @@ def test_list_trips_inactive_user(
 
 
 def test_list_trips_unknown_user(api_client, as_user, trips_api_database, user_ids):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
     unknown_user_id = max(user_ids.values()) + 1000
 
     with as_user(unknown_user_id):
@@ -226,7 +231,7 @@ def test_list_trips_unauthenticated(api_client, monkeypatch):
 def test_list_trips_actor_id_cannot_be_overridden(
     api_client, as_user, trips_api_database, user_ids
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
     admin_id = user_ids["admin"]
 
     with as_user(user_ids["inactive"]):
@@ -301,7 +306,7 @@ def select_saved_trip(cursor, trip_id):
 def test_create_trip_success(
     api_client, as_user, trips_api_database, user_ids, migrated_cursor, role
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
     body = new_trip(start_location="  Home  ", distance_km="12.35")
 
     with as_user(user_ids[role]):
@@ -334,7 +339,7 @@ def test_create_trip_distance_values(
     api_client, as_user, trips_api_database, user_ids, migrated_cursor,
     changes, expected
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     with as_user(user_ids["admin"]):
         response = api_client.post(trips_url(client_id), json=new_trip(**changes))
@@ -346,7 +351,7 @@ def test_create_trip_distance_values(
 def test_create_trip_accepts_longest_location(
     api_client, as_user, trips_api_database, user_ids
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
     body = new_trip(start_location="a" * 255, destination="b" * 255)
 
     with as_user(user_ids["admin"]):
@@ -387,7 +392,7 @@ INVALID_TRIP_BODIES = [
 def test_create_trip_rejects_invalid_body(
     api_client, as_user, trips_api_database, user_ids, migrated_cursor, body
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     with as_user(user_ids["admin"]):
         response = api_client.post(trips_url(client_id), json=body)
@@ -437,7 +442,7 @@ def test_create_trip_rejects_user(
     client_id = 999999
 
     if client_exists:
-        client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+        client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     actor_id = max(user_ids.values()) + 1000
 
@@ -509,8 +514,8 @@ def trip_url(trip_id):
 
 
 def add_test_trip(user_ids, role="admin", distance=Decimal("12.35")):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
-    trip_id = add_trip(user_ids[role], client_id, "Home", "Pharmacy", distance)
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
+    trip_id = add_trip(user_ids.access(role), client_id, "Home", "Pharmacy", distance)
     return client_id, trip_id
 
 
@@ -827,7 +832,7 @@ def test_delete_trip_success(
     api_client, as_user, trips_api_database, user_ids, migrated_cursor, creator, actor
 ):
     client_id, trip_id = add_test_trip(user_ids, creator)
-    other_trip_id = add_trip(user_ids[creator], client_id, "Home", "Library")
+    other_trip_id = add_trip(user_ids.access(creator), client_id, "Home", "Library")
 
     with as_user(user_ids[actor]):
         response = api_client.delete(trip_url(trip_id))
@@ -900,7 +905,7 @@ def test_delete_trip_keeps_visit_mileage(
         "destination": "Pharmacy",
         "distance_km": Decimal("12.35"),
     }
-    save_visit_trip(user_ids["worker"], visit_id, [leg])
+    save_visit_trip(user_ids.access("worker"), visit_id, [leg])
     before = select_visit_mileage(migrated_cursor, visit_id)
 
     with as_user(user_ids["worker"]):

@@ -10,11 +10,8 @@ from carelog.database.repositories.select_visit_report_rows import (
     select_visit_report_rows,
 )
 from carelog.services.exceptions import InputValidationError
-from carelog.services.user_validation import (
-    get_active_user,
-    get_owner_filter,
-    validate_user_id,
-)
+from carelog.services.authorization import authorize_read, validate_access
+from carelog.services.user_validation import get_owner_filter
 
 
 # Numeric columns of the aggregated visit rows
@@ -278,7 +275,7 @@ def build_expense_report(
 
 
 def load_visit_report_rows(
-    actor_user_id: int,
+    access,
     start_date: date,
     end_date: date
 ) -> list[dict]:
@@ -286,7 +283,7 @@ def load_visit_report_rows(
     # A worker's reports are built only from their own visits, an admin's
     # from the visits of every worker. Reading changes nothing.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
     validate_report_period(start_date, end_date)
 
     connection = None
@@ -296,11 +293,12 @@ def load_visit_report_rows(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         return select_visit_report_rows(
             cursor,
+            actor["organization_id"],
             start_date,
             end_date,
             owner_user_id
@@ -315,29 +313,29 @@ def load_visit_report_rows(
 
 
 def get_work_hours_report(
-    actor_user_id: int,
+    access,
     start_date: date,
     end_date: date
 ) -> dict:
 
-    rows = load_visit_report_rows(actor_user_id, start_date, end_date)
+    rows = load_visit_report_rows(access, start_date, end_date)
 
     return build_work_hours_report(start_date, end_date, rows)
 
 
 def get_mileage_report(
-    actor_user_id: int,
+    access,
     start_date: date,
     end_date: date
 ) -> dict:
 
-    rows = load_visit_report_rows(actor_user_id, start_date, end_date)
+    rows = load_visit_report_rows(access, start_date, end_date)
 
     return build_mileage_report(start_date, end_date, rows)
 
 
 def load_expense_report_rows(
-    actor_user_id: int,
+    access,
     start_date: date,
     end_date: date
 ) -> list[dict]:
@@ -345,7 +343,7 @@ def load_expense_report_rows(
     # A worker's report is built only from their own expenses, an admin's
     # from the expenses of every worker.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
     validate_report_period(start_date, end_date)
 
     connection = None
@@ -355,11 +353,12 @@ def load_expense_report_rows(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         return select_expense_report_rows(
             cursor,
+            actor["organization_id"],
             start_date,
             end_date,
             owner_user_id
@@ -374,34 +373,34 @@ def load_expense_report_rows(
 
 
 def get_expense_report(
-    actor_user_id: int,
+    access,
     start_date: date,
     end_date: date
 ) -> dict:
 
-    rows = load_expense_report_rows(actor_user_id, start_date, end_date)
+    rows = load_expense_report_rows(access, start_date, end_date)
 
     return build_expense_report(start_date, end_date, rows)
 
 
 def get_revenue_report(
-    actor_user_id: int,
+    access,
     start_date: date,
     end_date: date
 ) -> dict:
 
-    rows = load_visit_report_rows(actor_user_id, start_date, end_date)
+    rows = load_visit_report_rows(access, start_date, end_date)
 
     return build_revenue_report(start_date, end_date, rows)
 
 
 def get_client_report(
-    actor_user_id: int,
+    access,
     start_date: date,
     end_date: date
 ) -> dict:
 
-    rows = load_visit_report_rows(actor_user_id, start_date, end_date)
+    rows = load_visit_report_rows(access, start_date, end_date)
 
     return build_client_report(start_date, end_date, rows)
 
@@ -427,14 +426,14 @@ def get_month_limits(year: int, month: int) -> tuple[date, date]:
     return date(year, month, 1), date(year, month, day_count)
 
 
-def get_monthly_summary(actor_user_id: int, year: int, month: int) -> dict:
+def get_monthly_summary(access, year: int, month: int) -> dict:
 
     # The reports of one month, built by the same functions as the single
     # reports, so the numbers always agree. No difference between service
     # value and expenses is given: the value is not invoiced money, VAT is
     # unknown, and re-charged customer expenses are not part of it.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
     start_date, end_date = get_month_limits(year, month)
 
     connection = None
@@ -444,17 +443,19 @@ def get_monthly_summary(actor_user_id: int, year: int, month: int) -> dict:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         visit_rows = select_visit_report_rows(
             cursor,
+            actor["organization_id"],
             start_date,
             end_date,
             owner_user_id
         )
         expense_rows = select_expense_report_rows(
             cursor,
+            actor["organization_id"],
             start_date,
             end_date,
             owner_user_id

@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def select_planned_visits(
     cursor: Cursor,
+    organization_id: int,
     owner_user_id: int | None = None
 ) -> list[dict]:
 
@@ -42,12 +43,15 @@ def select_planned_visits(
             users.display_name AS worker_display_name
         FROM visits
         JOIN clients ON clients.id = visits.client_id
+            AND clients.organization_id = visits.organization_id
         JOIN services ON services.id = visits.service_id
+            AND services.organization_id = visits.organization_id
         JOIN users ON users.id = visits.user_id
-        WHERE visits.status = 'planned'
+        WHERE visits.organization_id = %s
+        AND visits.status = 'planned'
     """
 
-    values = []
+    values = [organization_id]
 
     # With owner_user_id only the visits of that worker are returned
     if owner_user_id is not None:

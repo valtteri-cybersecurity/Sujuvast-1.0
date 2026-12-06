@@ -10,7 +10,9 @@ from carelog.database.repositories.update_expense import (
     update_expense_record as real_update_expense_record,
 )
 from carelog.services.expenses import add_expense
-from tests.postgres_helpers import insert_visit
+from tests.postgres_helpers import (
+    insert_visit,
+)
 
 
 EXPENSES_URL = "/api/v1/expenses"
@@ -55,10 +57,10 @@ def expenses_api_database(
 
 
 def add_expense_row(
-    actor_id, expense_date, amount, category, visit_id=None, description=None, user_id=None
+    access, expense_date, amount, category, visit_id=None, description=None, user_id=None
 ):
     return add_expense(
-        actor_id,
+        access,
         expense_date,
         amount,
         category,
@@ -95,7 +97,7 @@ def read_expense_rows(cursor):
 def test_list_expenses_success(api_client, as_user, expenses_api_database, user_ids, role):
     # Arrange
     expense_id = add_expense_row(
-        user_ids["worker"], date(2026, 11, 18), Decimal("35.80"), "company", description="Parking"
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company", description="Parking"
     )
 
     # Act
@@ -122,7 +124,7 @@ def test_list_expenses_omits_internal_fields(
 ):
     visit_id = insert_visit(migrated_cursor, user_ids["worker"])
     add_expense_row(
-        user_ids["worker"], date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
     )
 
     with as_user(user_ids["admin"]):
@@ -137,9 +139,9 @@ def test_list_expenses_orders_by_date_then_id(
     api_client, as_user, expenses_api_database, user_ids
 ):
     # Arrange: the latest date is added first, two rows share the earliest date
-    late_id = add_expense_row(user_ids["worker"], date(2026, 11, 20), Decimal("5.00"), "company")
-    first_id = add_expense_row(user_ids["worker"], date(2026, 11, 10), Decimal("6.00"), "company")
-    second_id = add_expense_row(user_ids["worker"], date(2026, 11, 10), Decimal("7.00"), "company")
+    late_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 20), Decimal("5.00"), "company")
+    first_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 10), Decimal("6.00"), "company")
+    second_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 10), Decimal("7.00"), "company")
 
     # Act
     with as_user(user_ids["worker"]):
@@ -183,7 +185,7 @@ def test_list_expenses_date_filters_are_inclusive(
     ids = []
 
     for day in days:
-        ids.append(add_expense_row(user_ids["worker"], day, Decimal("10.00"), "company"))
+        ids.append(add_expense_row(user_ids.access("worker"), day, Decimal("10.00"), "company"))
 
     # Act
     with as_user(user_ids["worker"]):
@@ -199,9 +201,9 @@ def test_list_expenses_filters_by_category(
 ):
     # Arrange
     visit_id = insert_visit(migrated_cursor, user_ids["worker"])
-    company_id = add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("8.00"), "company")
+    company_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("8.00"), "company")
     customer_id = add_expense_row(
-        user_ids["worker"], date(2026, 11, 18), Decimal("9.00"), "customer", visit_id=visit_id
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("9.00"), "customer", visit_id=visit_id
     )
 
     # Act
@@ -220,9 +222,9 @@ def test_list_expenses_combines_date_and_category_filters(
     api_client, as_user, expenses_api_database, user_ids
 ):
     # Arrange
-    add_expense_row(user_ids["worker"], date(2026, 11, 10), Decimal("1.00"), "company")
-    matching_id = add_expense_row(user_ids["worker"], date(2026, 11, 12), Decimal("2.00"), "company")
-    add_expense_row(user_ids["worker"], date(2026, 11, 14), Decimal("3.00"), "company")
+    add_expense_row(user_ids.access("worker"), date(2026, 11, 10), Decimal("1.00"), "company")
+    matching_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 12), Decimal("2.00"), "company")
+    add_expense_row(user_ids.access("worker"), date(2026, 11, 14), Decimal("3.00"), "company")
 
     # Act
     with as_user(user_ids["worker"]):
@@ -252,7 +254,7 @@ def test_list_expenses_combines_date_and_category_filters(
 def test_list_expenses_rejects_invalid_filters(
     api_client, as_user, expenses_api_database, user_ids, query
 ):
-    add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("10.00"), "company")
+    add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("10.00"), "company")
 
     with as_user(user_ids["worker"]):
         response = api_client.get(EXPENSES_URL, params=query)
@@ -272,10 +274,10 @@ def test_list_expenses_worker_sees_only_own_expenses(
     day = date(2026, 11, 18)
 
     visit_id = insert_visit(migrated_cursor, worker_id)
-    worker_expense_id = add_expense_row(worker_id, day, Decimal("10.00"), "company")
-    other_expense_id = add_expense_row(other_worker_id, day, Decimal("11.00"), "company")
+    worker_expense_id = add_expense_row(user_ids.access("worker"), day, Decimal("10.00"), "company")
+    other_expense_id = add_expense_row(user_ids.access("other_worker"), day, Decimal("11.00"), "company")
     admin_expense_id = add_expense_row(
-        admin_id, day, Decimal("12.00"), "customer", visit_id=visit_id, user_id=other_worker_id
+        user_ids.access("admin"), day, Decimal("12.00"), "customer", visit_id=visit_id, user_id=other_worker_id
     )
 
     # Act
@@ -313,8 +315,8 @@ def test_list_expenses_ignores_user_and_actor_query_params(
     admin_id = user_ids["admin"]
     day = date(2026, 11, 18)
 
-    worker_expense_id = add_expense_row(worker_id, day, Decimal("10.00"), "company")
-    other_expense_id = add_expense_row(other_worker_id, day, Decimal("11.00"), "company")
+    worker_expense_id = add_expense_row(user_ids.access("worker"), day, Decimal("10.00"), "company")
+    other_expense_id = add_expense_row(user_ids.access("other_worker"), day, Decimal("11.00"), "company")
 
     # Act
     with as_user(worker_id):
@@ -342,7 +344,7 @@ def test_list_expenses_ignores_user_and_actor_query_params(
 def test_list_expenses_amount_is_exact_decimal_string(
     api_client, as_user, expenses_api_database, user_ids, amount, expected
 ):
-    add_expense_row(user_ids["worker"], date(2026, 11, 18), amount, "company")
+    add_expense_row(user_ids.access("worker"), date(2026, 11, 18), amount, "company")
 
     with as_user(user_ids["worker"]):
         response = api_client.get(EXPENSES_URL)
@@ -398,10 +400,10 @@ def test_list_expenses_reading_changes_nothing(
     # Arrange
     visit_id = insert_visit(migrated_cursor, user_ids["worker"])
     add_expense_row(
-        user_ids["worker"], date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
     )
     add_expense_row(
-        user_ids["worker"], date(2026, 11, 19), Decimal("3.50"), "company", description="Bus"
+        user_ids.access("worker"), date(2026, 11, 19), Decimal("3.50"), "company", description="Bus"
     )
     rows_before = read_expense_rows(migrated_cursor)
 
@@ -947,7 +949,7 @@ def test_read_expense_success(
     api_client, as_user, expenses_api_database, user_ids, role
 ):
     expense_id = add_expense_row(
-        user_ids["worker"], date(2026, 11, 18), Decimal("35.80"), "company", description="Parking"
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company", description="Parking"
     )
 
     with as_user(user_ids[role]):
@@ -970,7 +972,7 @@ def test_read_customer_expense_with_visit(
 ):
     visit_id = insert_visit(migrated_cursor, user_ids["worker"])
     expense_id = add_expense_row(
-        user_ids["worker"], date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
     )
 
     with as_user(user_ids["worker"]):
@@ -987,7 +989,7 @@ def test_read_expense_admin_reads_any_worker_expense(
     api_client, as_user, expenses_api_database, user_ids
 ):
     other_expense_id = add_expense_row(
-        user_ids["other_worker"], date(2026, 11, 18), Decimal("11.00"), "company"
+        user_ids.access("other_worker"), date(2026, 11, 18), Decimal("11.00"), "company"
     )
 
     with as_user(user_ids["admin"]):
@@ -1002,7 +1004,7 @@ def test_read_expense_missing_and_other_workers_give_same_404(
     api_client, as_user, expenses_api_database, user_ids
 ):
     other_expense_id = add_expense_row(
-        user_ids["other_worker"], date(2026, 11, 18), Decimal("11.00"), "company"
+        user_ids.access("other_worker"), date(2026, 11, 18), Decimal("11.00"), "company"
     )
 
     with as_user(user_ids["worker"]):
@@ -1023,7 +1025,7 @@ def test_read_expense_visit_worker_who_is_not_owner_gets_404(
     other_worker_id = user_ids["other_worker"]
     visit_id = insert_visit(migrated_cursor, worker_id)
     expense_id = add_expense_row(
-        user_ids["admin"],
+        user_ids.access("admin"),
         date(2026, 11, 18),
         Decimal("12.00"),
         "customer",
@@ -1062,8 +1064,8 @@ def test_read_expense_actor_and_user_params_do_not_widen_access(
     admin_id = user_ids["admin"]
     day = date(2026, 11, 18)
 
-    own_expense_id = add_expense_row(worker_id, day, Decimal("10.00"), "company")
-    other_expense_id = add_expense_row(other_worker_id, day, Decimal("11.00"), "company")
+    own_expense_id = add_expense_row(user_ids.access("worker"), day, Decimal("10.00"), "company")
+    other_expense_id = add_expense_row(user_ids.access("other_worker"), day, Decimal("11.00"), "company")
 
     with as_user(worker_id):
         own_response = api_client.get(
@@ -1092,7 +1094,7 @@ def test_read_expense_actor_and_user_params_do_not_widen_access(
 def test_read_expense_unknown_user(
     api_client, as_user, expenses_api_database, user_ids
 ):
-    expense_id = add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("10.00"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("10.00"), "company")
     unknown_user_id = max(user_ids.values()) + 1
 
     with as_user(unknown_user_id):
@@ -1105,7 +1107,7 @@ def test_read_expense_unknown_user(
 def test_read_expense_inactive_user(
     api_client, as_user, expenses_api_database, user_ids
 ):
-    expense_id = add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("10.00"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("10.00"), "company")
 
     with as_user(user_ids["inactive"]):
         response = api_client.get(expense_url(expense_id))
@@ -1117,7 +1119,7 @@ def test_read_expense_inactive_user(
 def test_read_expense_unauthenticated(
     api_client, expenses_api_database, user_ids, monkeypatch
 ):
-    expense_id = add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("10.00"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("10.00"), "company")
 
     def no_settings(path):
         return {}
@@ -1139,9 +1141,9 @@ def test_read_expense_changes_nothing(
 ):
     visit_id = insert_visit(migrated_cursor, user_ids["worker"])
     customer_id = add_expense_row(
-        user_ids["worker"], date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
     )
-    add_expense_row(user_ids["worker"], date(2026, 11, 19), Decimal("3.50"), "company")
+    add_expense_row(user_ids.access("worker"), date(2026, 11, 19), Decimal("3.50"), "company")
     rows_before = read_expense_rows(migrated_cursor)
 
     with as_user(user_ids["worker"]):
@@ -1214,7 +1216,7 @@ def test_patch_changes_only_sent_fields(
 ):
     worker_id = user_ids["worker"]
     expense_id = add_expense_row(
-        worker_id, date(2026, 11, 18), Decimal("35.80"), "company", description="Parking"
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company", description="Parking"
     )
 
     with as_user(worker_id):
@@ -1250,7 +1252,7 @@ def test_patch_field_values(
 ):
     worker_id = user_ids["worker"]
     expense_id = add_expense_row(
-        worker_id, date(2026, 11, 18), Decimal("35.80"), "company", description="Parking"
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company", description="Parking"
     )
 
     with as_user(worker_id):
@@ -1265,7 +1267,7 @@ def test_patch_sets_and_clears_visit_link(
 ):
     worker_id = user_ids["worker"]
     visit_id = insert_visit(migrated_cursor, worker_id)
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
 
     with as_user(worker_id):
         set_response = patch_expense(api_client, expense_id, {"visit_id": visit_id})
@@ -1282,7 +1284,7 @@ def test_patch_customer_expense_cannot_lose_its_visit(
     worker_id = user_ids["worker"]
     visit_id = insert_visit(migrated_cursor, worker_id)
     expense_id = add_expense_row(
-        worker_id, date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
+        user_ids.access("worker"), date(2026, 11, 18), Decimal("20.00"), "customer", visit_id=visit_id
     )
     before = read_stored_expense(migrated_cursor, expense_id)
 
@@ -1304,7 +1306,7 @@ def test_patch_rejects_empty_body(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     with as_user(worker_id):
@@ -1320,7 +1322,7 @@ def test_patch_rejects_null_required_field(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor, field
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     with as_user(worker_id):
@@ -1356,7 +1358,7 @@ def test_patch_rejects_invalid_values(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor, body
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     with as_user(worker_id):
@@ -1372,7 +1374,7 @@ def test_patch_rejects_raw_json_non_finite_amount(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor, raw_amount
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
     raw_body = '{"amount": ' + raw_amount + '}'
 
@@ -1392,7 +1394,7 @@ def test_patch_rejects_null_character_and_lone_surrogate(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor, escaped_text
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
     raw_body = '{"description": "' + escaped_text + '"}'
 
@@ -1424,7 +1426,7 @@ def test_patch_rejects_protected_fields(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor, field, value
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     with as_user(worker_id):
@@ -1439,7 +1441,7 @@ def test_patch_missing_and_other_workers_expense_give_same_404(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor
 ):
     other_expense_id = add_expense_row(
-        user_ids["other_worker"], date(2026, 11, 18), Decimal("11.00"), "company"
+        user_ids.access("other_worker"), date(2026, 11, 18), Decimal("11.00"), "company"
     )
     before = read_stored_expense(migrated_cursor, other_expense_id)
 
@@ -1459,7 +1461,7 @@ def test_patch_admin_edits_any_expense_and_keeps_owner(
 ):
     other_worker_id = user_ids["other_worker"]
     admin_id = user_ids["admin"]
-    expense_id = add_expense_row(other_worker_id, date(2026, 11, 18), Decimal("11.00"), "company")
+    expense_id = add_expense_row(user_ids.access("other_worker"), date(2026, 11, 18), Decimal("11.00"), "company")
 
     with as_user(admin_id):
         response = patch_expense(api_client, expense_id, {"amount": "12.00"})
@@ -1482,7 +1484,7 @@ def test_patch_new_visit_missing_or_other_workers_gives_same_404(
 ):
     worker_id = user_ids["worker"]
     other_visit_id = insert_visit(migrated_cursor, user_ids["other_worker"])
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     with as_user(worker_id):
@@ -1501,7 +1503,7 @@ def test_patch_sets_updated_by_and_advances_updated_at(
 ):
     worker_id = user_ids["worker"]
     admin_id = user_ids["admin"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     migrated_cursor.execute(UPDATED_AT_BEFORE_SQL, ("2026-01-01 00:00:00+00", expense_id))
 
     with as_user(admin_id):
@@ -1521,7 +1523,7 @@ def test_patch_rolls_back_when_update_fails_after_change(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor, monkeypatch
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     def update_then_fail(cursor, *args, **kwargs):
@@ -1541,7 +1543,7 @@ def test_patch_errors_never_echo_description(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor, caplog
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense_row(worker_id, date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
 
     with as_user(worker_id):
         invalid_response = patch_expense(
@@ -1561,7 +1563,7 @@ def test_patch_errors_never_echo_description(
 def test_patch_unknown_user(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor
 ):
-    expense_id = add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
     unknown_user_id = max(user_ids.values()) + 1
 
@@ -1576,7 +1578,7 @@ def test_patch_unknown_user(
 def test_patch_inactive_user(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor
 ):
-    expense_id = add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     with as_user(user_ids["inactive"]):
@@ -1590,7 +1592,7 @@ def test_patch_inactive_user(
 def test_patch_unauthenticated(
     api_client, expenses_api_database, user_ids, migrated_cursor, monkeypatch
 ):
-    expense_id = add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     def no_settings(path):
@@ -1612,7 +1614,7 @@ def test_patch_unauthenticated(
 def test_delete_expense_is_not_allowed(
     api_client, as_user, expenses_api_database, user_ids, migrated_cursor
 ):
-    expense_id = add_expense_row(user_ids["worker"], date(2026, 11, 18), Decimal("35.80"), "company")
+    expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
     with as_user(user_ids["admin"]):

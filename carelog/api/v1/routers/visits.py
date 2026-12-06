@@ -19,7 +19,8 @@ from carelog.api.errors import (
     ForbiddenResponse,
     InvalidInputResponse,
 )
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.clients import ClientNotFoundResponse
 from carelog.api.v1.schemas.services import ServiceNotFoundResponse
 from carelog.api.v1.schemas.trips import VisitTripResponse, VisitTripUpdate
@@ -54,9 +55,9 @@ router = APIRouter()
         },
     },
 )
-def list_planned_visits(actor_user_id: int = Depends(get_current_user_id)):
+def list_planned_visits(access: OrganizationAccess = Depends(get_current_access)):
     # A worker gets their own visits, an admin the visits of every worker.
-    visits = get_planned_visits(actor_user_id=actor_user_id)
+    visits = get_planned_visits(access=access)
 
     return visits
 
@@ -86,12 +87,12 @@ def list_planned_visits(actor_user_id: int = Depends(get_current_user_id)):
 )
 def create_planned_visit(
     visit: PlannedVisitCreate,
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     visit_data = visit.model_dump()
 
     visit_id = add_planned_visit(
-        actor_user_id=actor_user_id,
+        access=access,
         **visit_data,
     )
 
@@ -123,12 +124,12 @@ def create_planned_visit(
 )
 def create_completed_visit(
     visit: CompletedVisitCreate,
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     visit_data = visit.model_dump()
 
     visit_id = add_completed_visit(
-        actor_user_id=actor_user_id,
+        access=access,
         **visit_data,
     )
 
@@ -162,11 +163,11 @@ def create_completed_visit(
 )
 def get_visit_by_id(
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Another worker's visit gives the same 404 as a missing one.
     visit = get_visit(
-        actor_user_id=actor_user_id,
+        access=access,
         visit_id=visit_id,
     )
 
@@ -204,13 +205,13 @@ def get_visit_by_id(
 def update_visit_by_id(
     changes: VisitUpdate,
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A field left out keeps its value; only the given fields are updated.
     update_data = changes.model_dump(exclude_unset=True)
 
     updated = update_visit(
-        actor_user_id=actor_user_id,
+        access=access,
         visit_id=visit_id,
         changes=update_data,
     )
@@ -249,12 +250,12 @@ def update_visit_by_id(
 def complete_visit_by_id(
     completion: VisitComplete,
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     completion_data = completion.model_dump()
 
     completed = complete_visit(
-        actor_user_id=actor_user_id,
+        access=access,
         visit_id=visit_id,
         **completion_data,
     )
@@ -293,11 +294,11 @@ def complete_visit_by_id(
 def cancel_visit_by_id(
     cancellation: VisitCancel | None = None,
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # The visit is not deleted, only its status changes.
     cancelled = cancel_visit(
-        actor_user_id=actor_user_id,
+        access=access,
         visit_id=visit_id,
     )
 
@@ -335,11 +336,11 @@ def cancel_visit_by_id(
 def change_worker_of_visit(
     change: VisitWorkerUpdate,
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Only an admin may do this; the service checks the role.
     changed = change_visit_worker(
-        actor_user_id=actor_user_id,
+        access=access,
         visit_id=visit_id,
         user_id=change.user_id,
     )
@@ -377,12 +378,12 @@ def list_client_visits(
     visit_status: str | None = Query(default=None, alias="status"),
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A worker gets only their own visits of the client, an admin every
     # worker's. As with the trips, an unknown client gives an empty list.
     visits = get_client_visits(
-        actor_user_id=actor_user_id,
+        access=access,
         client_id=client_id,
         status=visit_status,
         start_date=start_date,
@@ -417,12 +418,12 @@ def list_client_visits(
 )
 def get_trip_of_visit(
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # A visit without a saved trip has an empty list of legs. Another
     # worker's visit gives the same 404 as a missing one.
     trip = get_visit_trip_details(
-        actor_user_id=actor_user_id,
+        access=access,
         visit_id=visit_id,
     )
 
@@ -460,14 +461,14 @@ def get_trip_of_visit(
 def save_trip_of_visit(
     trip: VisitTripUpdate,
     visit_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Creates the trip or replaces it. Repeating the same request leaves
     # the same legs and total.
     trip_data = trip.model_dump()
 
     saved = save_visit_trip(
-        actor_user_id=actor_user_id,
+        access=access,
         visit_id=visit_id,
         legs=trip_data["legs"],
     )
