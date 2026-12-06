@@ -617,21 +617,27 @@ MFA_RECOVERY_CODES_COLUMNS = ("id", "set_id", "user_id", "code_digest")
 MFA_RECOVERY_CODE_CONSUMPTIONS_COLUMNS = ("id", "code_id", "consumed_at")
 
 RUNTIME_CAPABILITIES = {
-    # Sessions, password credentials and one-time tokens.
+    # Authentication and session issuance (SEC-16, SEC-17, SEC-25): password
+    # verification, the MFA challenge, the session and its validation. Since
+    # SEC-V1-01 this account cannot change a credential, append a generation
+    # or activate or revoke an authenticator: those writes belong to
+    # "credential" and "auth_state". A session it writes must point to an
+    # existing generation of the same user (foreign key of v021).
+    #
+    # Trust boundary: the database cannot verify a TOTP code. An attacker who
+    # controls this account can still write a session for a user with the
+    # CURRENT generation without a second factor. The privilege separation
+    # limits what else such an attacker can change, but it does not prove
+    # that MFA was done.
     "auth": {
         "users": {
             "SELECT": ("id", "role", "is_active"),
         },
-        # Append-only: a new generation is a new row.
         "account_auth_state": {
             "SELECT": ACCOUNT_AUTH_STATE_COLUMNS,
-            "INSERT": ("user_id", "auth_generation"),
         },
         "password_credentials": {
             "SELECT": PASSWORD_CREDENTIALS_COLUMNS,
-            "INSERT": ("user_id", "verifier", "verifier_format"),
-            "UPDATE": ("verifier", "verifier_format", "version", "changed_at"),
-            "DELETE": True,
         },
         "sessions": {
             "SELECT": SESSIONS_COLUMNS,
@@ -689,11 +695,9 @@ RUNTIME_CAPABILITIES = {
         },
         "mfa_authenticator_activations": {
             "SELECT": MFA_AUTHENTICATOR_ACTIVATIONS_COLUMNS,
-            "INSERT": ("authenticator_id", "user_id", "sequence"),
         },
         "mfa_authenticator_revocations": {
             "SELECT": MFA_AUTHENTICATOR_REVOCATIONS_COLUMNS,
-            "INSERT": ("authenticator_id",),
         },
         "mfa_totp_steps": {
             "SELECT": MFA_TOTP_STEPS_COLUMNS,
@@ -715,25 +719,81 @@ RUNTIME_CAPABILITIES = {
             "INSERT": ("code_id",),
         },
     },
-    # External (OIDC) identities.
+    # Changes of the security state of an account (SEC-V1-01): appending a
+    # generation ("revoke all sessions"), the lifecycle markers of an
+    # authenticator (activation with its confirming TOTP step, revocation) and
+    # the revocation markers of sessions. Every write is an INSERT of an
+    # append-only row, and the generation ledger accepts only MAX + 1 (v021).
+    # It cannot issue a session, create or consume an MFA challenge, change a
+    # credential or read a verifier or a seed.
+    "auth_state": {
+        "users": {
+            "SELECT": ("id", "is_active"),
+        },
+        "account_auth_state": {
+            "SELECT": ("user_id", "auth_generation"),
+            "INSERT": ("user_id", "auth_generation"),
+        },
+        "sessions": {
+            "SELECT": ("id", "user_id", "expires_at"),
+        },
+        "session_revocations": {
+            "SELECT": SESSION_REVOCATIONS_COLUMNS,
+            "INSERT": ("session_id",),
+        },
+        "mfa_authenticators": {
+            "SELECT": MFA_AUTHENTICATORS_PUBLIC_COLUMNS,
+        },
+        "mfa_authenticator_activations": {
+            "SELECT": MFA_AUTHENTICATOR_ACTIVATIONS_COLUMNS,
+            "INSERT": ("authenticator_id", "user_id", "sequence"),
+        },
+        "mfa_authenticator_revocations": {
+            "SELECT": MFA_AUTHENTICATOR_REVOCATIONS_COLUMNS,
+            "INSERT": ("authenticator_id",),
+        },
+        "mfa_totp_steps": {
+            "SELECT": MFA_TOTP_STEPS_COLUMNS,
+            "INSERT": ("authenticator_id", "time_step"),
+        },
+    },
+    # Changes of a password credential (SEC-V1-01). A credential change must
+    # append a generation in the SAME transaction (old sessions end with it),
+    # so this account can also append a generation: a transaction cannot use
+    # two database accounts. The new generation ends every session of the
+    # user; otherwise it cannot issue a session, write a revocation marker or
+    # touch any MFA table.
+    "credential": {
+        "users": {
+            "SELECT": ("id", "is_active"),
+        },
+        "account_auth_state": {
+            "SELECT": ("user_id", "auth_generation"),
+            "INSERT": ("user_id", "auth_generation"),
+        },
+        "password_credentials": {
+            "SELECT": PASSWORD_CREDENTIALS_COLUMNS,
+            "INSERT": ("user_id", "verifier", "verifier_format"),
+            "UPDATE": ("verifier", "verifier_format", "version", "changed_at"),
+            "DELETE": True,
+        },
+    },
+    # Resolution of external identities (SEC-V1-01): read only. A binding is
+    # never created, re-enabled or removed by this account, so an attacker
+    # with its credentials cannot link a subject to another user. Linking and
+    # disabling need their own capability with append-only markers, which a
+    # later phase adds before any external identity provider is used.
     "identity": {
         "users": {
             "SELECT": ("id", "is_active"),
         },
-        # Read only: only the "auth" capability and the user administration
-        # of the application account add generations.
+        # Read only: only the "auth_state" and "credential" capabilities and
+        # the user administration of the application account add generations.
         "account_auth_state": {
             "SELECT": ("user_id", "auth_generation"),
         },
         "external_identities": {
             "SELECT": EXTERNAL_IDENTITIES_COLUMNS,
-            "INSERT": ("user_id", "issuer", "subject", "state", "verified_at"),
-            "UPDATE": ("state", "version", "updated_at"),
-            "DELETE": True,
-        },
-        "admin_guard": {
-            "SELECT": ADMIN_GUARD_COLUMNS,
-            "UPDATE": ("guard_version",),
         },
     },
     # Removal of expired sessions and one-time tokens. Their revocation and

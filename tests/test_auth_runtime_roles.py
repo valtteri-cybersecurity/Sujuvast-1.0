@@ -29,6 +29,13 @@ from carelog.database.repositories.select_password_credential import (
     select_password_credential,
 )
 from carelog.database.repositories.select_session import select_session
+from carelog.database.repositories.delete_password_credential import (
+    delete_password_credential,
+)
+from carelog.database.repositories.revoke_user_sessions import revoke_user_sessions
+from carelog.database.repositories.update_password_credential import (
+    update_password_credential,
+)
 from tests.postgres_helpers import assert_postgres_error, insert_user
 
 
@@ -49,7 +56,17 @@ AUTH_TABLES = (
     "admin_guard",
 )
 
-CAPABILITIES = ("auth", "identity", "auth_maintenance", "mfa", "rate_limit", "rate_limit_maintenance", "mfa_maintenance")
+CAPABILITIES = (
+    "auth",
+    "auth_state",
+    "credential",
+    "identity",
+    "auth_maintenance",
+    "mfa",
+    "rate_limit",
+    "rate_limit_maintenance",
+    "mfa_maintenance",
+)
 
 
 @pytest.fixture
@@ -253,6 +270,39 @@ def test_runtime_roles_never_hold_update_or_delete_on_append_only_tables(
         assert count_forbidden_privileges(migrated_cursor, role, capability) == 0
 
 
+# AUTH STATE AND CREDENTIAL ROLES (SEC-V1-01)
+
+
+def test_auth_state_role_can_run_its_statements(migrated_cursor, runtime_roles):
+    owner, create_role = runtime_roles
+    role, connect_as_role = create_role("auth_state")
+    user_id = seed_account(migrated_cursor)
+
+    connection = connect_as_role()
+    connection.autocommit = True
+
+    with connection, connection.cursor() as cursor:
+        assert advance_auth_generation(cursor, user_id, 1) == 2
+        assert advance_auth_generation(cursor, user_id, 1) is None
+        assert revoke_user_sessions(cursor, user_id) == 1
+
+
+def test_credential_role_can_run_its_statements(migrated_cursor, runtime_roles):
+    owner, create_role = runtime_roles
+    role, connect_as_role = create_role("credential")
+    user_id = seed_account(migrated_cursor)
+
+    connection = connect_as_role()
+    connection.autocommit = True
+
+    with connection, connection.cursor() as cursor:
+        assert update_password_credential(cursor, user_id, 1, "test-only-hash-2", "legacy") is True
+        assert advance_auth_generation(cursor, user_id, 1) == 2
+        assert delete_password_credential(cursor, user_id) is True
+        insert_password_credential(cursor, user_id, "test-only-hash-3", "legacy")
+        assert select_password_credential(cursor, user_id)["verifier"] == "test-only-hash-3"
+
+
 # AUTH ROLE
 
 
@@ -269,7 +319,6 @@ def test_auth_role_can_run_its_statements(migrated_cursor, runtime_roles):
         assert insert_session(cursor, user_id, digest, 1, "aal2", FUTURE) > 0
         assert select_session(cursor, digest)["user_id"] == user_id
         assert select_password_credential(cursor, user_id)["verifier_format"] == "legacy"
-        assert advance_auth_generation(cursor, user_id, 1) == 2
 
         token_digest = token_bytes(32)
         cursor.execute(
@@ -342,13 +391,35 @@ def test_identity_role_can_run_its_statements(migrated_cursor, runtime_roles):
     connection = connect_as_role()
     connection.autocommit = True
 
+    insert_external_identity(
+        migrated_cursor, user_id, "https://issuer.test.example", "identity-role", PAST
+    )
+
     with connection, connection.cursor() as cursor:
-        assert insert_external_identity(
-            cursor, user_id, "https://issuer.test.example", "identity-role", PAST
-        ) > 0
         assert select_external_identity(
             cursor, "https://issuer.test.example", "identity-role"
         )["user_id"] == user_id
+
+        # SEC-V1-01: identity is read only. It cannot link, re-enable or
+        # remove a binding, and it cannot touch the admin guard.
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "INSERT INTO external_identities (user_id, issuer, subject, verified_at) "
+            "VALUES (%s, 'https://attacker.test.example', 'attacker', %s)",
+            (user_id, PAST),
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "UPDATE external_identities SET state = 'linked'",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "DELETE FROM external_identities",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "UPDATE admin_guard SET guard_version = guard_version + 1",
+        )
 
         # v018: identity may read the generation but not append one. Only
         # the auth capability advances it.
@@ -391,6 +462,8 @@ def test_auth_maintenance_role_removes_expired_rows(migrated_cursor, runtime_rol
     owner, create_role = runtime_roles
     role, connect_as_role = create_role("auth_maintenance")
     user_id = insert_user(migrated_cursor)
+    # A session needs a generation row of its user (migration 21)
+    insert_account_auth_state(migrated_cursor, user_id)
     migrated_cursor.execute(
         "INSERT INTO sessions (user_id, token_digest, auth_generation, assurance_level, "
         "created_at, expires_at) VALUES (%s, %s, 1, 'aal1', %s, %s)",

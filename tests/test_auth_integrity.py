@@ -48,7 +48,17 @@ FUTURE = datetime(2099, 1, 1)
 PAST = datetime(2000, 1, 1)
 EARLIER = datetime(1999, 1, 1)
 
-CAPABILITIES = ("auth", "identity", "auth_maintenance", "mfa", "rate_limit", "rate_limit_maintenance", "mfa_maintenance")
+CAPABILITIES = (
+    "auth",
+    "auth_state",
+    "credential",
+    "identity",
+    "auth_maintenance",
+    "mfa",
+    "rate_limit",
+    "rate_limit_maintenance",
+    "mfa_maintenance",
+)
 THREAD_COUNT = 8
 ARGON2ID_VERIFIER = "$argon2id$v=19$m=19456,t=2,p=1$" + "A" * 22 + "$" + "A" * 43
 
@@ -176,7 +186,7 @@ def get_generation(cursor, user_id):
 # 1. GENERATION CANNOT DECREASE OR BE REWRITTEN
 
 
-@pytest.mark.parametrize("capability", ["auth", "identity"])
+@pytest.mark.parametrize("capability", ["auth", "auth_state", "credential", "identity"])
 def test_runtime_role_cannot_update_or_delete_generation_ledger(
     migrated_cursor, runtime_roles, capability
 ):

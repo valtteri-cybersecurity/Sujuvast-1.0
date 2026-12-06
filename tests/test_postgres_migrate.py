@@ -34,7 +34,7 @@ from tests.postgres_helpers import (
 )
 
 
-EXPECTED_VERSIONS = set(range(1, 21))
+EXPECTED_VERSIONS = set(range(1, 22))
 
 # The versions before the authentication tables of v017
 VERSIONS_UNTIL_V016 = set(range(1, 17))
@@ -294,6 +294,8 @@ def test_run_migrations_creates_business_constraints(postgres_cursor, migration_
     # The CHECK constraints of the authentication tables of v017
     expected |= {
         ("account_auth_state", "chk_account_auth_state_generation"),
+        # v021: the safe generation limit
+        ("account_auth_state", "chk_account_auth_state_safe_generation"),
         ("password_credentials", "chk_password_credentials_verifier"),
         ("password_credentials", "chk_password_credentials_format"),
         ("password_credentials", "chk_password_credentials_version"),
@@ -1046,7 +1048,9 @@ def test_run_migrations_rejects_missing_table(postgres_cursor, migration_databas
             "Invalid indexes in table: account_auth_state",
         ),
         (
-            "ALTER TABLE account_auth_state DROP CONSTRAINT uq_account_auth_state_user_generation",
+            # CASCADE: the foreign keys of v021 depend on this unique index
+            "ALTER TABLE account_auth_state DROP CONSTRAINT "
+            "uq_account_auth_state_user_generation CASCADE",
             "Invalid indexes in table: account_auth_state",
         ),
         (
@@ -1459,12 +1463,22 @@ def test_upgrade_from_v017_database_moves_flags_to_markers(postgres_cursor, migr
     postgres_migrate.validate_schema(postgres_cursor, EXPECTED_VERSIONS)
 
     # Every account has a ledger row; the existing generation is kept and
-    # the row-less account gets generation 1
+    # the row-less account gets generation 1. v021 fills the missing history
+    # 1 .. 3 below the kept generation 4, so the current generation stays 4
+    # and the old session of generation 1 has its ledger row.
     ledger = fetch_rows(
         postgres_cursor,
-        "SELECT user_id, auth_generation FROM account_auth_state ORDER BY user_id",
+        "SELECT user_id, auth_generation FROM account_auth_state "
+        "ORDER BY user_id, auth_generation",
     )
-    assert ledger == [(admin_id, 4), (worker_id, 1), (row_less_id, 1)]
+    assert ledger == [
+        (admin_id, 1),
+        (admin_id, 2),
+        (admin_id, 3),
+        (admin_id, 4),
+        (worker_id, 1),
+        (row_less_id, 1),
+    ]
 
     # The markers hold exactly the former flags, with their times
     revocations = fetch_rows(
@@ -1505,7 +1519,8 @@ def test_upgrade_from_v017_database_moves_flags_to_markers(postgres_cursor, migr
     assert get_user_profiles(postgres_cursor) == profiles_before
     assert fetch_rows(
         postgres_cursor,
-        "SELECT user_id, auth_generation FROM account_auth_state ORDER BY user_id",
+        "SELECT user_id, auth_generation FROM account_auth_state "
+        "ORDER BY user_id, auth_generation",
     ) == ledger
     assert fetch_rows(postgres_cursor, "SELECT COUNT(*) FROM session_revocations") == [(1,)]
     assert fetch_rows(postgres_cursor, "SELECT COUNT(*) FROM one_time_token_consumptions") == [(1,)]

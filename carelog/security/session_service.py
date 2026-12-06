@@ -110,25 +110,37 @@ they stop old sessions. A future password change service must append a
 generation in the same transaction as the credential change, and must do the
 same for deleting or creating a credential.
 
-Open findings of SEC-14, handled here only as far as code can:
+Database integrity (SEC-V1-01, migration 21). The open findings of SEC-14 are
+closed in the database, not only in code:
 
-- A generation near the maximum of BIGINT (a role with INSERT on the ledger can
-  write one) would make the next generation overflow. Every generation at or above
-  MAX_SAFE_GENERATION is treated as an integrity error: it issues and validates
-  nothing, and revoke_all_sessions still works with markers. A CHECK constraint
-  in the database is the real fix and needs a migration, which is a proposed
-  and not approved change.
-- Direct SQL by the "auth" account can insert a session with a FUTURE
-  generation, a session for ANY user with the CURRENT generation (a valid
-  session without any authentication), or a ledger row with any generation.
-  User administration appends generations with a plain insert, so a concurrent
-  compare-and-set append makes it fail with a unique violation (no generation
-  is lost or lowered). The checks of the
-  repositories do not protect against an account that writes SQL itself. This is
-  not a database-level protection. It needs separate roles for issuing sessions
-  and for appending generations and a foreign key from the session generation to
-  an existing ledger row: a schema and role architecture change that is not
-  approved and not built here. It stays a NO-GO dependency for production.
+- A generation is below MAX_SAFE_GENERATION (CHECK constraint), and the ledger
+  is a gap free chain: generation g > 1 needs generation g - 1 of the same user
+  (a generated previous_generation column and a foreign key). With the unique
+  constraint, any writer can only append MAX + 1, so a generation can neither
+  overflow nor jump to a value that would stop "revoke all sessions". The
+  checks of this module for generations at or above MAX_SAFE_GENERATION stay as
+  a second line of defence.
+- A session (and an MFA challenge) must point to an EXISTING generation row of
+  the SAME user (composite foreign key). A session with a future generation
+  cannot be stored, so it can never become valid when the generation of the
+  account reaches that value later.
+- The runtime privileges are split. "auth" issues and validates sessions and
+  revokes one session; it cannot append a generation, change a credential or
+  activate or revoke an authenticator. "auth_state" appends generations and
+  writes the lifecycle markers (revoke_all_sessions, authenticator
+  replacement and revocation). "credential" changes a credential together with
+  a new generation. User administration of the application account also
+  appends generations (deactivation and role changes), and the chain limits it
+  to MAX + 1 as well.
+
+Remaining trust boundary. The database cannot verify a TOTP code. An attacker
+who controls the "auth" account (its password or code running with it) can
+write a session for any active user with the CURRENT generation without a
+second factor, and that session validates. Neither the role separation nor a
+foreign key proves that MFA was done. This stays a NO-GO item for production
+until the credentials of that account are protected by the runtime platform
+(SEC-V1-07) and a further split (password and challenge step apart from the
+session issuer, and a session bound to a consumed challenge) is decided.
 
 Disaster recovery. A restored database may lack revocations and generations
 that were made after the restore point, so old sessions could work again. Before
@@ -813,11 +825,13 @@ def revoke_session(
 
 def revoke_all_sessions(
     user_id: object,
-    auth_connect: Callable,
+    state_connect: Callable,
     policy: SessionPolicy = DEVELOPMENT_POLICY,
 ) -> int:
     """Revoke every session of an account and append a new generation.
 
+    state_connect opens a connection of the "auth_state" capability: the
+    session issuing account ("auth") cannot append a generation (SEC-V1-01).
     user_id must come from a validated session or from an authorized admin
     action, never from a request body.
 
@@ -846,9 +860,10 @@ def revoke_all_sessions(
             if type(current) is not int:
                 advanced = True
                 break
-            if current >= MAX_SAFE_GENERATION:
-                # The sessions of this account never validate. Markers
-                # below still revoke the existing ones.
+            if current >= MAX_SAFE_GENERATION - 1:
+                # The next generation would break the safe limit (the CHECK
+                # of migration 21). The markers below still revoke the
+                # existing sessions.
                 advanced = True
                 break
             if advance_auth_generation(cursor, user_id, current) is not None:
@@ -862,7 +877,7 @@ def revoke_all_sessions(
         count = revoke_user_sessions(cursor, user_id)
         return (count, True)
 
-    count = _run_with_retries(auth_connect, work, policy.max_issue_attempts)
+    count = _run_with_retries(state_connect, work, policy.max_issue_attempts)
     if count is None:
         raise SessionUnavailableError(UNAVAILABLE_CONFLICT)
     return count

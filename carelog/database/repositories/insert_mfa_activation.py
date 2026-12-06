@@ -12,7 +12,7 @@ def insert_mfa_activation(
     now: datetime
 ) -> int | None:
 
-    # Used by the "auth" database capability.
+    # Used by the "auth_state" database capability.
     # ONE statement activates a pending authenticator: it belongs to the user,
     # its enrollment has not expired, it has no activation and no revocation
     # marker, the account is active, and the user has NO OTHER active

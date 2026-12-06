@@ -30,7 +30,7 @@ answer and never in logs, errors, a cache or the database in plain form.
 
 Activation (confirm_enrollment) first passes the rate limiter (purpose
 "mfa_verify"), then opens the pending seed and compares the code. In ONE
-transaction of the "auth" role it records the confirming TOTP time step, revokes
+transaction of the "auth_state" role it records the confirming TOTP time step, revokes
 the replaced authenticator if there is one, activates the new one and raises the
 account generation (for a replacement), so every older session ends in the same
 commit. If any step is refused, nothing remains. Two concurrent activations for
@@ -285,6 +285,7 @@ def confirm_enrollment(
     source: object,
     limiter: object,
     auth_connect: Callable,
+    state_connect: Callable,
     mfa_connect: Callable,
     key_provider: RuntimeKeyProvider,
     scope_id: bytes,
@@ -296,7 +297,8 @@ def confirm_enrollment(
     actor is the token of a fresh, strong session (it may replace an active
     authenticator) or a TrustedActivationAuthorization (it may only activate
     the first one). The attempt passes the rate limiter first. See the module
-    text for the transaction.
+    text for the transaction. auth_connect validates the session;
+    state_connect ("auth_state" capability) runs the write transaction.
     """
     _check_policy(policy)
     read_clock(clock)
@@ -318,7 +320,7 @@ def confirm_enrollment(
             session_generation,
             authenticator_id,
             code,
-            auth_connect,
+            state_connect,
             mfa_connect,
             key_provider,
             scope_id,
@@ -333,10 +335,14 @@ def revoke_authenticator(
     session_token: object,
     authenticator_id: object,
     auth_connect: Callable,
+    state_connect: Callable,
     policy: SessionPolicy = DEVELOPMENT_POLICY,
     clock: Callable = system_clock,
 ) -> LifecycleOutcome:
     """Revoke an authenticator of the owner of a fresh, strong session.
+
+    auth_connect validates the session; state_connect ("auth_state"
+    capability) writes the revocation marker and the new generation.
 
     The revocation marker and the new account generation are committed
     together, so every older session ends with it. The authenticator must be an
@@ -374,7 +380,7 @@ def revoke_authenticator(
             return (REASON_REFUSED, False)
         return (REASON_REVOKED, True)
 
-    reason = _run_with_retries(auth_connect, work, policy.max_issue_attempts)
+    reason = _run_with_retries(state_connect, work, policy.max_issue_attempts)
     return LifecycleOutcome(reason)
 
 
@@ -478,7 +484,7 @@ def _confirm(
     session_generation: int | None,
     authenticator_id: int,
     code: object,
-    auth_connect: Callable,
+    state_connect: Callable,
     mfa_connect: Callable,
     key_provider: RuntimeKeyProvider,
     scope_id: bytes,
@@ -565,7 +571,7 @@ def _confirm(
                 return (REASON_REFUSED, False)
         return (REASON_ACTIVATED, True)
 
-    reason = _run_with_retries(auth_connect, work, policy.max_issue_attempts)
+    reason = _run_with_retries(state_connect, work, policy.max_issue_attempts)
     return LifecycleOutcome(reason)
 
 
@@ -628,7 +634,8 @@ def _can_advance(state: object) -> bool:
         return False
     if current < 1:
         return False
-    if current >= MAX_SAFE_GENERATION:
+    # The next generation must stay below the safe limit (migration 21).
+    if current >= MAX_SAFE_GENERATION - 1:
         return False
     return True
 

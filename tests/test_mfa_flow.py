@@ -59,9 +59,11 @@ THREADS = 4
 
 
 class Environment:
-    def __init__(self, cursor, auth, mfa, maintenance, provider):
+    def __init__(self, cursor, auth, mfa, maintenance, provider, state):
         self.cursor = cursor
         self.auth = auth
+        # The "auth_state" account writes the lifecycle (SEC-V1-01)
+        self.state = state
         self.mfa = mfa
         self.maintenance = maintenance
         self.provider = provider
@@ -99,8 +101,14 @@ def env(migrated_cursor, runtime_roles):
     auth_role, connect_auth = create_role("auth")
     mfa_role, connect_mfa = create_role("mfa")
     maintenance_role, connect_maintenance = create_role("mfa_maintenance")
+    state_role, connect_state = create_role("auth_state")
     return Environment(
-        migrated_cursor, connect_auth, connect_mfa, connect_maintenance, make_provider()
+        migrated_cursor,
+        connect_auth,
+        connect_mfa,
+        connect_maintenance,
+        make_provider(),
+        connect_state,
     )
 
 
@@ -157,6 +165,7 @@ def activate(env, clock, user_id, limiter=None):
         SOURCE,
         limiter,
         env.auth,
+        env.state,
         env.mfa,
         env.provider,
         SCOPE_ID,
@@ -288,6 +297,7 @@ def test_pending_enrollment_does_not_authenticate_and_expires(env, clock):
         SOURCE,
         make_limiter(clock),
         env.auth,
+        env.state,
         env.mfa,
         env.provider,
         SCOPE_ID,
@@ -313,6 +323,7 @@ def test_wrong_code_does_not_activate(env, clock):
         SOURCE,
         make_limiter(clock),
         env.auth,
+        env.state,
         env.mfa,
         env.provider,
         SCOPE_ID,
@@ -385,6 +396,7 @@ def test_replacement_needs_a_fresh_session_and_raises_the_generation(env, clock)
         SOURCE,
         make_limiter(clock),
         env.auth,
+        env.state,
         env.mfa,
         env.provider,
         SCOPE_ID,
@@ -422,7 +434,7 @@ def test_revocation_raises_the_generation_and_blocks_login(env, clock):
     generation = result_for(env.cursor, user_id).auth_generation
 
     outcome = mfa_enrollment.revoke_authenticator(
-        token, authenticator_id, env.auth, WIDE_POLICY, clock
+        token, authenticator_id, env.auth, env.state, WIDE_POLICY, clock
     )
 
     assert outcome.reason == mfa_enrollment.REASON_REVOKED
@@ -431,7 +443,7 @@ def test_revocation_raises_the_generation_and_blocks_login(env, clock):
     refused = mfa_service.start_mfa_challenge(result, env.auth, WIDE_POLICY, clock)
     assert refused.external_code == mfa_service.EXTERNAL_CHALLENGE_REFUSED
     again = mfa_enrollment.revoke_authenticator(
-        token, authenticator_id, env.auth, WIDE_POLICY, clock
+        token, authenticator_id, env.auth, env.state, WIDE_POLICY, clock
     )
     assert again.reason == mfa_enrollment.REASON_STEP_UP_REQUIRED
 
@@ -443,7 +455,7 @@ def test_revoking_another_users_authenticator_is_refused(env, clock):
     token = login_with_session(env, clock, user_id, seed)
 
     outcome = mfa_enrollment.revoke_authenticator(
-        token, other_authenticator, env.auth, WIDE_POLICY, clock
+        token, other_authenticator, env.auth, env.state, WIDE_POLICY, clock
     )
 
     assert outcome.reason == mfa_enrollment.REASON_REFUSED
@@ -491,6 +503,7 @@ def test_confirm_refuses_a_session_that_died_during_the_request(env, clock, monk
         SOURCE,
         make_limiter(clock),
         env.auth,
+        env.state,
         env.mfa,
         env.provider,
         SCOPE_ID,
@@ -512,7 +525,7 @@ def test_revoke_refuses_a_session_that_died_during_the_request(env, clock, monke
     )
 
     outcome = mfa_enrollment.revoke_authenticator(
-        token, authenticator_id, env.auth, WIDE_POLICY, clock
+        token, authenticator_id, env.auth, env.state, WIDE_POLICY, clock
     )
 
     assert outcome.reason == mfa_enrollment.REASON_STEP_UP_REQUIRED
@@ -540,6 +553,7 @@ def test_session_cannot_activate_the_first_authenticator(env, clock):
         SOURCE,
         make_limiter(clock),
         env.auth,
+        env.state,
         env.mfa,
         env.provider,
         SCOPE_ID,
@@ -903,7 +917,9 @@ def test_rate_limited_attempt_reads_no_seed_and_issues_nothing(env, clock):
     store = FakeStore([StoreDecision(STORE_LIMITED, retry_after_seconds=30, dimension="account")])
     limiter = make_limiter(clock, store=store)
     counting_mfa = Counting(env.mfa)
-    counting_env = Environment(env.cursor, env.auth, counting_mfa, env.maintenance, env.provider)
+    counting_env = Environment(
+        env.cursor, env.auth, counting_mfa, env.maintenance, env.provider, env.state
+    )
 
     with pytest.raises(AuthenticationRateLimitedError):
         login(counting_env, clock, result, seed, limiter, challenge=challenge)
@@ -929,7 +945,12 @@ def test_key_service_failure_fails_closed_and_consumes_nothing(env, clock):
     result = result_for(env.cursor, user_id)
     challenge = mfa_service.start_mfa_challenge(result, env.auth, WIDE_POLICY, clock).challenge
     broken = Environment(
-        env.cursor, env.auth, env.mfa, env.maintenance, make_provider(OTHER_SEED_KEY_BYTES)
+        env.cursor,
+        env.auth,
+        env.mfa,
+        env.maintenance,
+        make_provider(OTHER_SEED_KEY_BYTES),
+        env.state,
     )
 
     with pytest.raises(mfa_service.MfaUnavailableError):
@@ -948,7 +969,9 @@ def test_database_failure_fails_closed(env, clock):
     def broken_connect():
         raise psycopg.OperationalError("synthetic connection failure")
 
-    broken = Environment(env.cursor, env.auth, broken_connect, env.maintenance, env.provider)
+    broken = Environment(
+        env.cursor, env.auth, broken_connect, env.maintenance, env.provider, env.state
+    )
 
     with pytest.raises(session_service.SessionUnavailableError):
         login(broken, clock, result, seed, challenge=challenge)
