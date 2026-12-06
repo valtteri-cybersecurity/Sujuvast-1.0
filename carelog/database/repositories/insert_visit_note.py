@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def insert_visit_note(
     cursor: Cursor,
+    organization_id: int,
     created_by_user_id: int,
     visit_id: int,
     content: str
@@ -14,17 +15,18 @@ def insert_visit_note(
 
     sql = """
         INSERT INTO visit_notes (
+            organization_id,
             visit_id,
             content,
             created_by_user_id
         )
-        VALUES (%s, %s, %s)
+        VALUES (%s, %s, %s, %s)
         RETURNING id
     """
 
     cursor.execute(
         sql,
-        (visit_id, content, created_by_user_id)
+        (organization_id, visit_id, content, created_by_user_id)
     )
 
     # RETURNING id gives the id that PostgreSQL created for the row.

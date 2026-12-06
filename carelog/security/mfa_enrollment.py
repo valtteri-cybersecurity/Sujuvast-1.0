@@ -50,6 +50,9 @@ from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
 
+from carelog.database.repositories.bump_user_authorization_fences import (
+    bump_user_authorization_fences,
+)
 from carelog.database.repositories.advance_auth_generation import (
     advance_auth_generation,
 )
@@ -362,6 +365,8 @@ def revoke_authenticator(
     session_generation = session_user[1]
 
     def work(cursor: object) -> tuple:
+        # The fences first (SEC-18), see carelog/services/authorization.py
+        bump_user_authorization_fences(cursor, user_id)
         state = select_account_auth_state(cursor, user_id)
         if not _can_advance(state):
             return (REASON_REFUSED, False)
@@ -522,6 +527,8 @@ def _confirm(
     database_now = to_database_time(now)
 
     def work(cursor: object) -> tuple:
+        # The fences first (SEC-18), see carelog/services/authorization.py
+        bump_user_authorization_fences(cursor, user_id)
         active = select_active_mfa_authenticator_state(cursor, user_id)
         if active is not None and not may_replace:
             return (REASON_REFUSED, False)

@@ -1,5 +1,9 @@
 from psycopg import Cursor
 
+from carelog.database.repositories.lock_membership_fence import lock_membership_fence
+from carelog.database.repositories.select_organization_member import (
+    select_organization_member,
+)
 from carelog.database.repositories.select_user import select_user
 from carelog.services.exceptions import (
     InactiveUserError,
@@ -26,6 +30,11 @@ def validate_user_id(user_id: int) -> None:
 
 def get_active_user(cursor: Cursor, actor_user_id: int) -> dict:
 
+    # Not organization scoped and reads the global users.role, which is not
+    # authoritative since SEC-V1-02 (the role belongs to the membership).
+    # No service may use it for authorization: use authorize_read() or
+    # authorize_write() of carelog/services/authorization.py.
+
     # Checks the user who performs the action and returns
     # {"id", "role", "is_active"}. The role is always read from the
     # database, never taken from the caller.
@@ -51,6 +60,34 @@ def get_active_user(cursor: Cursor, actor_user_id: int) -> dict:
         raise InvalidUserRoleError("User role is not allowed")
 
     return user
+
+
+def get_active_member(cursor: Cursor, organization_id: int, user_id: int) -> dict:
+
+    # The chosen worker of a record must be an active member of the SAME
+    # organization (SEC-V1-02). A user of another organization looks like a
+    # user that does not exist, so its id reveals nothing.
+
+    validate_user_id(user_id)
+
+    # Used only in write transactions. The fence of the target membership
+    # is written first, so a deactivation of that member that runs at the
+    # same time either commits first and is seen below, or waits until this
+    # write has committed (SEC-18).
+    lock_membership_fence(cursor, organization_id, user_id)
+
+    member = select_organization_member(cursor, organization_id, user_id)
+
+    if member is None:
+        raise UserNotFoundError("User not found")
+
+    if not member["is_active"]:
+        raise InactiveUserError("User is not active")
+
+    if member["role"] not in ALLOWED_ROLES:
+        raise InvalidUserRoleError("User role is not allowed")
+
+    return member
 
 
 def is_admin(user: dict) -> bool:
@@ -118,6 +155,6 @@ def resolve_owner_id(cursor: Cursor, actor: dict, user_id: int | None) -> int:
         return actor["id"]
 
     check_worker_access(actor, user_id)
-    get_active_user(cursor, user_id)
+    get_active_member(cursor, actor["organization_id"], user_id)
 
     return user_id

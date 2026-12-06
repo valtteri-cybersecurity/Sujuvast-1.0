@@ -178,6 +178,12 @@ from carelog.database.repositories.revoke_session_by_digest import (
     revoke_session_by_digest,
 )
 from carelog.database.repositories.revoke_user_sessions import revoke_user_sessions
+from carelog.database.repositories.bump_session_user_fences import (
+    bump_session_user_fences,
+)
+from carelog.database.repositories.bump_user_authorization_fences import (
+    bump_user_authorization_fences,
+)
 from carelog.database.repositories.select_account_auth_state import (
     select_account_auth_state,
 )
@@ -818,6 +824,9 @@ def revoke_session(
         return False
 
     def work(cursor: object) -> tuple:
+        # The fences first (SEC-18): a protected write of this user that is
+        # still running commits before this revocation, or sees it.
+        bump_session_user_fences(cursor, digest)
         return (revoke_session_by_digest(cursor, digest), True)
 
     return _run_with_retries(auth_connect, work, policy.max_issue_attempts)
@@ -847,6 +856,8 @@ def revoke_all_sessions(
         raise ValueError(ARGUMENT_ERROR)
 
     def work(cursor: object) -> tuple:
+        # The fences first (SEC-18), see carelog/services/authorization.py
+        bump_user_authorization_fences(cursor, user_id)
         advanced = False
         attempt = 0
         while attempt < MAX_REVOKE_ATTEMPTS:

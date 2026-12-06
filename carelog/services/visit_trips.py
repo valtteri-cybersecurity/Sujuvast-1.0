@@ -9,14 +9,11 @@ from carelog.database.repositories.select_visit_trip_legs import select_visit_tr
 from carelog.database.repositories.update_visit_distance import update_visit_distance
 from carelog.services.exceptions import InputValidationError
 from carelog.services.trips import validate_and_measure_trip
-from carelog.services.user_validation import (
-    get_active_user,
-    get_owner_filter,
-    validate_user_id,
-)
+from carelog.services.authorization import authorize_read, authorize_write, validate_access
+from carelog.services.user_validation import get_owner_filter
 
 
-def save_visit_trip(actor_user_id: int, visit_id: int, legs: list[dict]) -> bool:
+def save_visit_trip(access, visit_id: int, legs: list[dict]) -> bool:
 
     # Saves the legs of the trip driven for a visit and the total distance
     # of the visit in one transaction. A new list replaces the old legs.
@@ -25,10 +22,10 @@ def save_visit_trip(actor_user_id: int, visit_id: int, legs: list[dict]) -> bool
     # A worker may save legs only for their own visits; another worker's
     # visit gives False, as a missing visit does.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Visit ID validation
 
@@ -50,12 +47,17 @@ def save_visit_trip(actor_user_id: int, visit_id: int, legs: list[dict]) -> bool
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit is locked, so two saves for the same visit cannot mix
         # and the worker of the visit cannot change meanwhile.
-        status = select_visit_status_for_update(cursor, visit_id, owner_user_id)
+        status = select_visit_status_for_update(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            owner_user_id
+        )
 
         if status is None:
             return False
@@ -63,7 +65,7 @@ def save_visit_trip(actor_user_id: int, visit_id: int, legs: list[dict]) -> bool
         if status != "planned" and status != "completed":
             raise InputValidationError("Trip legs cannot be saved for a cancelled visit")
 
-        delete_visit_trip_legs(cursor, visit_id)
+        delete_visit_trip_legs(cursor, actor["organization_id"], visit_id)
 
         # Positions start from 1 in the order the user gave
         position = 1
@@ -71,6 +73,7 @@ def save_visit_trip(actor_user_id: int, visit_id: int, legs: list[dict]) -> bool
         for leg in validated_legs:
             insert_visit_trip_leg(
                 cursor,
+                actor["organization_id"],
                 actor["id"],
                 visit_id,
                 position,
@@ -81,7 +84,13 @@ def save_visit_trip(actor_user_id: int, visit_id: int, legs: list[dict]) -> bool
 
             position += 1
 
-        update_visit_distance(cursor, actor["id"], visit_id, total_km)
+        update_visit_distance(
+            cursor,
+            actor["organization_id"],
+            actor["id"],
+            visit_id,
+            total_km
+        )
 
         connection.commit()
 
@@ -100,14 +109,14 @@ def save_visit_trip(actor_user_id: int, visit_id: int, legs: list[dict]) -> bool
             connection.close()
 
 
-def get_visit_trip(actor_user_id: int, visit_id: int) -> list[dict]:
+def get_visit_trip(access, visit_id: int) -> list[dict]:
 
     # A worker gets the legs of their own visits only.
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Visit ID validation
     # A visit without legs, a visit that does not exist, or another
@@ -128,10 +137,15 @@ def get_visit_trip(actor_user_id: int, visit_id: int) -> list[dict]:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
-        legs = select_visit_trip_legs(cursor, visit_id, owner_user_id)
+        legs = select_visit_trip_legs(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            owner_user_id
+        )
 
         return legs
 
@@ -143,14 +157,14 @@ def get_visit_trip(actor_user_id: int, visit_id: int) -> list[dict]:
             connection.close()
 
 
-def get_visit_trip_details(actor_user_id: int, visit_id: int) -> dict | None:
+def get_visit_trip_details(access, visit_id: int) -> dict | None:
 
     # Returns the total distance of a visit and the legs of its trip as
     # {"visit_id", "distance_km", "legs"}. Unlike get_visit_trip(), a visit
     # without legs is told apart from a missing one: None means that the
     # visit does not exist or belongs to another worker.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if type(visit_id) is not int:
         raise InputValidationError("Visit ID must be an integer")
@@ -167,13 +181,14 @@ def get_visit_trip_details(actor_user_id: int, visit_id: int) -> dict | None:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit row is locked while the legs are read, so a save at the
         # same time cannot give a total that does not match the legs.
         visit = select_visit(
             cursor,
+            actor["organization_id"],
             visit_id,
             for_update=True,
             owner_user_id=owner_user_id
@@ -182,7 +197,12 @@ def get_visit_trip_details(actor_user_id: int, visit_id: int) -> dict | None:
         if visit is None:
             return None
 
-        legs = select_visit_trip_legs(cursor, visit_id, owner_user_id)
+        legs = select_visit_trip_legs(
+            cursor,
+            actor["organization_id"],
+            visit_id,
+            owner_user_id
+        )
 
         return {
             "visit_id": visit["id"],

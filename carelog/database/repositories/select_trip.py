@@ -1,15 +1,20 @@
 from psycopg import Cursor
 
 
-def select_trip(cursor: Cursor, trip_id: int) -> dict | None:
+def select_trip(
+    cursor: Cursor,
+    organization_id: int,
+    trip_id: int
+) -> dict | None:
     sql = """
         SELECT id, client_id, start_location, destination, distance_km,
                created_by_user_id, updated_by_user_id, updated_at
         FROM trips
         WHERE id = %s
+        AND organization_id = %s
     """
 
-    cursor.execute(sql, (trip_id,))
+    cursor.execute(sql, (trip_id, organization_id))
 
     result = cursor.fetchone()
 

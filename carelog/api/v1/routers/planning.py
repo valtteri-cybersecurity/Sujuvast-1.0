@@ -11,7 +11,8 @@ from carelog.api.errors import (
     ForbiddenResponse,
     InvalidInputResponse,
 )
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.planning import (
     PlanningVisitResponse,
     WeekPlanResponse,
@@ -43,14 +44,14 @@ router = APIRouter()
 def get_weekly_plan(
     year: int = Query(),
     week: int = Query(),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # year and week are an ISO year and week. The service validates them.
     week_start = get_week_start(year, week)
 
     # A worker gets their own visits, an admin the visits of every worker.
     plan = get_week_plan(
-        actor_user_id=actor_user_id,
+        access=access,
         week_start=week_start,
     )
 
@@ -79,12 +80,12 @@ def get_weekly_plan(
 def get_weekly_summary(
     year: int = Query(),
     week: int = Query(),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     week_start = get_week_start(year, week)
 
     summary = get_week_report(
-        actor_user_id=actor_user_id,
+        access=access,
         week_start=week_start,
     )
 
@@ -106,9 +107,9 @@ def get_weekly_summary(
         },
     },
 )
-def list_overdue_visits(actor_user_id: int = Depends(get_current_user_id)):
+def list_overdue_visits(access: OrganizationAccess = Depends(get_current_access)):
     # Late compared with today in Helsinki. A worker gets their own
     # visits, an admin the visits of every worker.
-    visits = get_overdue_planned_visits(actor_user_id=actor_user_id)
+    visits = get_overdue_planned_visits(access=access)
 
     return visits

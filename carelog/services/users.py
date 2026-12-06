@@ -2,43 +2,74 @@ from psycopg import errors
 
 from carelog.database.postgres_connection import get_postgres_connection
 from carelog.database.repositories.bump_auth_generation import bump_auth_generation
-from carelog.database.repositories.count_other_active_admins import (
-    count_other_active_admins,
+from carelog.database.repositories.bump_user_authorization_fences import (
+    bump_user_authorization_fences,
+)
+from carelog.database.repositories.count_other_active_organization_admins import (
+    count_other_active_organization_admins,
+)
+from carelog.database.repositories.count_other_memberships import (
+    count_other_memberships,
 )
 from carelog.database.repositories.deactivate_user import deactivate_user_record
+from carelog.database.repositories.insert_membership import insert_membership
 from carelog.database.repositories.insert_user import insert_user
-from carelog.database.repositories.lock_user_administration import (
-    lock_user_administration,
+from carelog.database.repositories.lock_organization import lock_organization
+from carelog.database.repositories.select_organization_member import (
+    select_organization_member,
 )
+from carelog.database.repositories.select_organization_members import (
+    select_organization_members,
+)
+from carelog.database.repositories.update_membership import update_membership
 from carelog.database.repositories.select_user_account import select_user_account
-from carelog.database.repositories.select_users import select_users
 from carelog.database.repositories.update_user import (
     ALLOWED_FIELDS,
     update_user_record,
 )
+from carelog.services.authorization import authorize_read
+from carelog.services.authorization import authorize_write
+from carelog.services.authorization import run_protected_transaction
+from carelog.services.authorization import validate_access
 from carelog.services.exceptions import (
     AdminRequiredError,
     DuplicateEmailError,
     InputValidationError,
     LastActiveAdminError,
+    OrganizationAccessDeniedError,
     SelfDeactivationError,
 )
-from carelog.services.text_validation import reject_null_character
+from carelog.services.account_validation import validate_display_name
+from carelog.services.account_validation import validate_email
+from carelog.services.account_validation import validate_text
 from carelog.services.user_validation import (
     ALLOWED_ROLES,
-    get_active_user,
     is_admin,
-    validate_user_id,
 )
 
-# User account administration. This module does not authenticate anyone:
-# passwords, external sign-in, MFA and sessions belong to a later security
-# layer, which uses users.id as the permanent account identifier.
+# User administration of ONE organization (SEC-V1-02). This module does not
+# authenticate anyone: users.id is the permanent, organization independent
+# account identifier, and the caller gives an OrganizationAccess
+# (carelog/services/authorization.py).
 #
-# Sessions: the role and is_active are read from the database on every
-# operation. A role change or a deactivation also appends a new generation
-# to the authorization ledger in the same transaction, so the sessions of
-# the account that were created with an older generation stop validating.
+# - Only an admin OF THE ORGANIZATION manages users, and only the members of
+#   that organization: an account of another organization is never listed,
+#   read or changed. The role is the role of the membership.
+# - add_user creates a new account and its membership. An existing account of
+#   another organization cannot be added here (an operator does that), so an
+#   admin cannot reach the personal data of other organizations.
+# - The email and the name are account data shared by every organization of
+#   the user, so they can be changed here only for a user who belongs to no
+#   other organization.
+# - A role change or a deactivation changes the membership and its fence in
+#   the same transaction, so a protected write of the member that is still
+#   running commits first or is refused (SEC-18). When a user's last active
+#   membership ends, the account is deactivated and gets a new generation,
+#   so its sessions stop validating.
+# - Changes of one organization's memberships are serialized by the
+#   organization row (lock_organization), so the last active admin of an
+#   organization cannot be removed, also by concurrent requests. There is no
+#   lock across organizations.
 
 
 def validate_role(role: str) -> str:
@@ -52,59 +83,6 @@ def validate_role(role: str) -> str:
     return role
 
 
-def validate_text(value: str, field_name: str, max_length: int) -> str:
-
-    # Error messages name only the field, never the given value, because
-    # names and email addresses are personal data.
-
-    if not isinstance(value, str):
-        raise InputValidationError(f"{field_name} must be a string")
-
-    reject_null_character(value, field_name)
-
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        raise InputValidationError(f"{field_name} is not valid text") from None
-
-    value = value.strip()
-
-    if not value:
-        raise InputValidationError(f"{field_name} cannot be empty")
-
-    if len(value) > max_length:
-        raise InputValidationError(f"{field_name} is too long")
-
-    return value
-
-
-def validate_email(email: str) -> str:
-
-    # The same shape rules as for the email of a client. The letter case is
-    # kept; the database compares addresses without it.
-
-    email = validate_text(email, "Email", 254)
-
-    if email.count("@") != 1:
-        raise InputValidationError("Email must contain exactly one '@'")
-
-    local, domain = email.split("@")
-
-    if not local or not domain:
-        raise InputValidationError("Email must contain a local part and domain")
-
-    for character in email:
-        if character.isspace():
-            raise InputValidationError("Email cannot contain whitespace")
-
-    return email
-
-
-def validate_display_name(display_name: str) -> str:
-
-    return validate_text(display_name, "Display name", 150)
-
-
 def validate_target_user_id(user_id: int) -> None:
 
     if type(user_id) is not int:
@@ -114,14 +92,21 @@ def validate_target_user_id(user_id: int) -> None:
         raise InputValidationError("User ID must be positive")
 
 
-def require_user_administrator(cursor, actor_user_id: int) -> dict:
+def require_organization_admin(cursor, access) -> dict:
 
-    # Locks user administration first and reads the actor after that, so an
-    # admin who was just demoted or deactivated cannot finish a change.
+    # An admin of the organization, checked twice: a read check first, so
+    # that a non-member never writes the organization row, then the lock of
+    # the organization and the write authorization with its fence. A member
+    # who was just demoted or deactivated cannot finish a change.
 
-    lock_user_administration(cursor)
+    actor = authorize_read(cursor, access)
 
-    actor = get_active_user(cursor, actor_user_id)
+    if not is_admin(actor):
+        raise AdminRequiredError("Only an admin can manage users")
+
+    lock_organization(cursor, access.organization_id)
+
+    actor = authorize_write(cursor, access)
 
     if not is_admin(actor):
         raise AdminRequiredError("Only an admin can manage users")
@@ -129,16 +114,36 @@ def require_user_administrator(cursor, actor_user_id: int) -> dict:
     return actor
 
 
-def check_another_active_admin(cursor, user: dict) -> None:
+def check_another_active_admin(cursor, organization_id: int, member: dict) -> None:
 
-    # Called before user stops being an active admin. The caller holds the
-    # user administration lock.
+    # Called before member stops being an active admin of the organization.
+    # The caller holds the organization lock.
 
-    if user["role"] != "admin" or not user["is_active"]:
+    if member["role"] != "admin" or not member["is_active"]:
         return
 
-    if count_other_active_admins(cursor, user["id"]) == 0:
+    if count_other_active_organization_admins(cursor, organization_id, member["id"]) == 0:
         raise LastActiveAdminError("The last active admin cannot be removed")
+
+
+def lock_user_account(cursor, user_id: int) -> None:
+
+    # Locks the account row until the end of the transaction. The operator
+    # functions of carelog/services/organizations.py lock the same row
+    # before they add a membership.
+
+    select_user_account(cursor, user_id, for_update=True)
+
+
+def public_member(member: dict) -> dict:
+
+    return {
+        "id": member["id"],
+        "email": member["email"],
+        "display_name": member["display_name"],
+        "role": member["role"],
+        "is_active": member["is_active"],
+    }
 
 
 def validate_user_changes(changes: dict) -> dict:
@@ -171,31 +176,24 @@ def validate_user_changes(changes: dict) -> dict:
 
 
 def add_user(
-    actor_user_id: int,
+    access,
     email: str,
     display_name: str,
     role: str = "worker"
 ) -> int:
 
-    # Only an admin may create an account. The account gets no password or
-    # other way to sign in; that belongs to the security layer.
+    # Only an admin of the organization may create an account. The account
+    # gets a membership in that organization with the role. It gets no
+    # password or other way to sign in.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     email = validate_email(email)
     display_name = validate_display_name(display_name)
     role = validate_role(role)
 
-    # Database operation
-
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
-        require_user_administrator(cursor, actor_user_id)
+    def work(cursor):
+        actor = require_organization_admin(cursor, access)
 
         # The unique index decides, so two simultaneous requests cannot
         # both create the same address. The database error is not chained,
@@ -208,32 +206,22 @@ def add_user(
 
             raise DuplicateEmailError("Email is already in use") from None
 
-        connection.commit()
+        insert_membership(cursor, actor["organization_id"], user_id, role)
 
         return user_id
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 def get_users(
-    actor_user_id: int,
+    access,
     role: str | None = None,
     is_active: bool | None = None
 ) -> list[dict]:
 
-    # Only an admin may list the user accounts.
+    # Only an admin may list the members of the organization.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     if role is not None:
         role = validate_role(role)
@@ -241,8 +229,6 @@ def get_users(
     if is_active is not None and type(is_active) is not bool:
         raise InputValidationError("Active filter must be true or false")
 
-    # Database operation
-
     connection = None
     cursor = None
 
@@ -250,12 +236,14 @@ def get_users(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can list users")
 
-        return select_users(cursor, role, is_active)
+        return select_organization_members(
+            cursor, actor["organization_id"], role, is_active
+        )
 
     finally:
         if cursor is not None:
@@ -265,16 +253,14 @@ def get_users(
             connection.close()
 
 
-def get_user(actor_user_id: int, user_id: int) -> dict | None:
+def get_user(access, user_id: int) -> dict | None:
 
-    # An admin may read every account, a worker only their own. None means
-    # that the account does not exist or may not be read, so a worker cannot
-    # find out which ids are in use.
+    # An admin may read the members of the organization, a worker only
+    # their own account. None means that the account is not a member or may
+    # not be read, so ids of other organizations cannot be found out.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
     validate_target_user_id(user_id)
-
-    # Database operation
 
     connection = None
     cursor = None
@@ -283,12 +269,17 @@ def get_user(actor_user_id: int, user_id: int) -> dict | None:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
 
         if not is_admin(actor) and actor["id"] != user_id:
             return None
 
-        return select_user_account(cursor, user_id)
+        member = select_organization_member(cursor, actor["organization_id"], user_id)
+
+        if member is None:
+            return None
+
+        return public_member(member)
 
     finally:
         if cursor is not None:
@@ -298,124 +289,127 @@ def get_user(actor_user_id: int, user_id: int) -> dict | None:
             connection.close()
 
 
-def update_user(actor_user_id: int, user_id: int, changes: dict) -> bool:
+def update_user(access, user_id: int, changes: dict) -> bool:
 
-    # Only an admin may change accounts, also their own. Returns False if
-    # the account does not exist. is_active cannot be changed here.
+    # Only an admin of the organization may change its members, also
+    # themselves. Returns False if the user is not a member. is_active
+    # cannot be changed here.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
     validate_target_user_id(user_id)
     changes = validate_user_changes(changes)
 
-    # Database operation
+    def work(cursor):
+        actor = require_organization_admin(cursor, access)
+        organization_id = actor["organization_id"]
 
-    connection = None
-    cursor = None
+        member = select_organization_member(cursor, organization_id, user_id)
 
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
-        require_user_administrator(cursor, actor_user_id)
-
-        user = select_user_account(cursor, user_id, for_update=True)
-
-        if user is None:
-            connection.rollback()
+        if member is None:
             return False
 
-        if "role" in changes and changes["role"] != "admin":
-            check_another_active_admin(cursor, user)
+        # The account row is locked, so an operator cannot add the user to
+        # another organization while the checks below run.
+        lock_user_account(cursor, user_id)
 
-        try:
-            updated = update_user_record(cursor, user_id, changes)
-        except errors.UniqueViolation as error:
-            if error.diag.constraint_name != "uq_users_email":
-                raise
+        account_changes = {}
 
-            raise DuplicateEmailError("Email is already in use") from None
+        for field in changes:
+            if field != "role":
+                account_changes[field] = changes[field]
 
-        # A role change signs the account out everywhere: the new
-        # generation is appended in the same transaction as the change.
-        # Changes of the email or the name, or a role given again, do not
-        # need it.
-        if updated and "role" in changes and changes["role"] != user["role"]:
+        if account_changes:
+            # Shared account data: another organization would be affected.
+            if count_other_memberships(cursor, user_id, organization_id, False) > 0:
+                raise OrganizationAccessDeniedError(
+                    "The account belongs to another organization too"
+                )
+
+            try:
+                update_user_record(cursor, user_id, account_changes)
+            except errors.UniqueViolation as error:
+                if error.diag.constraint_name != "uq_users_email":
+                    raise
+
+                raise DuplicateEmailError("Email is already in use") from None
+
+        if "role" in changes and changes["role"] != member["role"]:
+            if changes["role"] != "admin":
+                check_another_active_admin(cursor, organization_id, member)
+
+            # The fences of every membership of the user first (SEC-18)
+            bump_user_authorization_fences(cursor, user_id)
+
+            update_membership(
+                cursor,
+                organization_id,
+                user_id,
+                changes["role"],
+                member["membership_is_active"],
+            )
+
+            # A role change signs the account out everywhere, as before
+            # SEC-V1-02: the new generation is appended in the same
+            # transaction, so every older session stops validating.
             bump_auth_generation(cursor, user_id)
 
-        connection.commit()
+        return True
 
-        return updated
-
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
-def deactivate_user(actor_user_id: int, user_id: int) -> bool:
+def deactivate_user(access, user_id: int) -> bool:
 
-    # Only an admin may deactivate accounts, never their own. Returns False
-    # if the account does not exist. Deactivating an inactive account
-    # succeeds without changing anything, so a request can be repeated.
+    # Only an admin of the organization may deactivate its members, never
+    # themselves. Returns False if the user is not a member. Deactivating an
+    # inactive member succeeds without changing anything, so a request can
+    # be repeated.
     #
-    # The account and its visits, trips, expenses, notes and audit columns
-    # are kept. get_active_user() rejects the user from the next operation
-    # on. The sessions of the account stop validating through the
-    # generation bump below, which is made in the same transaction.
+    # The membership ends in this organization. If the user has no other
+    # active membership, the account is deactivated too and gets a new
+    # generation, so its sessions stop validating. Visits, trips, expenses,
+    # notes and audit columns are kept.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
     validate_target_user_id(user_id)
 
-    # Database operation
-
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
-        actor = require_user_administrator(cursor, actor_user_id)
+    def work(cursor):
+        actor = require_organization_admin(cursor, access)
+        organization_id = actor["organization_id"]
 
         if actor["id"] == user_id:
             raise SelfDeactivationError("You cannot deactivate your own account")
 
-        user = select_user_account(cursor, user_id, for_update=True)
+        member = select_organization_member(cursor, organization_id, user_id)
 
-        if user is None:
-            connection.rollback()
+        if member is None:
             return False
+
+        # The account row is locked, so an operator cannot add the user to
+        # another organization while the checks below run.
+        lock_user_account(cursor, user_id)
 
         # The actor is another active admin, so this cannot fail now. It
         # keeps the rule if the check above is ever changed.
-        check_another_active_admin(cursor, user)
+        check_another_active_admin(cursor, organization_id, member)
 
-        deactivate_user_record(cursor, user_id)
+        deactivate_account = False
+        if member["account_is_active"]:
+            if count_other_memberships(cursor, user_id, organization_id, True) == 0:
+                deactivate_account = True
 
-        # Only an account that was active gets a new generation, so
-        # repeating the request changes nothing.
-        if user["is_active"]:
+        if member["membership_is_active"] or deactivate_account:
+            # The fences of every membership of the user first (SEC-18),
+            # in the same order as every other change of the user
+            bump_user_authorization_fences(cursor, user_id)
+
+        if member["membership_is_active"]:
+            update_membership(cursor, organization_id, user_id, member["role"], False)
+
+        if deactivate_account:
+            deactivate_user_record(cursor, user_id)
             bump_auth_generation(cursor, user_id)
-
-        connection.commit()
 
         return True
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)

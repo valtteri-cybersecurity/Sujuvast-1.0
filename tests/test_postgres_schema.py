@@ -65,9 +65,9 @@ def test_default_times_are_utc(migrated_cursor, user_ids):
 
     # updated_at of v014 uses the same UTC default
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) "
-        "VALUES ('Kauppa-asiointi', %s) RETURNING updated_at",
-        (user_ids["worker"],)
+        "INSERT INTO services (organization_id, name, created_by_user_id) "
+        "VALUES (%s, 'Kauppa-asiointi', %s) RETURNING updated_at",
+        (user_ids.organization_id, user_ids["worker"],)
     )
 
     assert abs(cursor.fetchone()[0] - now) < timedelta(minutes=1)
@@ -80,41 +80,41 @@ def test_updated_at_changes_on_update(migrated_cursor, user_ids):
 
     # The trigger runs only on UPDATE, so the old times can be inserted.
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id, "
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id, "
         "created_at, updated_at) "
-        "VALUES ('Test', 'Client', %s, %s, %s) RETURNING id",
-        (worker_id, old_time, old_time)
+        "VALUES (%s, 'Test', 'Client', %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, worker_id, old_time, old_time)
     )
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id, updated_at) "
-        "VALUES ('Test service', %s, %s) RETURNING id",
-        (worker_id, old_time)
+        "INSERT INTO services (organization_id, name, created_by_user_id, updated_at) "
+        "VALUES (%s, 'Test service', %s, %s) RETURNING id",
+        (user_ids.organization_id, worker_id, old_time)
     )
     service_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO trips (client_id, start_location, destination, "
+        "INSERT INTO trips (organization_id, client_id, start_location, destination, "
         "created_by_user_id, updated_at) "
-        "VALUES (%s, 'Koti', 'Kauppa', %s, %s) RETURNING id",
-        (client_id, worker_id, old_time)
+        "VALUES (%s, %s, 'Koti', 'Kauppa', %s, %s) RETURNING id",
+        (user_ids.organization_id, client_id, worker_id, old_time)
     )
     trip_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO visits (client_id, service_id, user_id, created_by_user_id, "
+        "INSERT INTO visits (organization_id, client_id, service_id, user_id, created_by_user_id, "
         "created_at, updated_at) "
-        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-        (client_id, service_id, worker_id, worker_id, old_time, old_time)
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, client_id, service_id, worker_id, worker_id, old_time, old_time)
     )
     visit_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO expenses (visit_id, expense_date, amount, category, "
+        "INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, "
         "user_id, created_by_user_id, updated_at) "
-        "VALUES (%s, '2026-11-23', 10, 'customer', %s, %s, %s) RETURNING id",
-        (visit_id, worker_id, worker_id, old_time)
+        "VALUES (%s, %s, '2026-11-23', 10, 'customer', %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, visit_id, worker_id, worker_id, old_time)
     )
     expense_id = cursor.fetchone()[0]
 
@@ -156,24 +156,24 @@ def test_foreign_keys(migrated_cursor, user_ids):
     # Referenced rows must exist
     assert_postgres_error(
         cursor, psycopg.errors.ForeignKeyViolation,
-        "INSERT INTO visits (client_id, service_id, user_id, created_by_user_id) "
-        "VALUES (%s, %s, %s, %s)",
-        (client_id + 1000, service_id, worker_id, worker_id),
+        "INSERT INTO visits (organization_id, client_id, service_id, user_id, created_by_user_id) "
+        "VALUES (%s, %s, %s, %s, %s)",
+        (user_ids.organization_id, client_id + 1000, service_id, worker_id, worker_id),
     )
     assert_postgres_error(
         cursor, psycopg.errors.ForeignKeyViolation,
-        "INSERT INTO expenses (visit_id, expense_date, amount, category, "
+        "INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, "
         "user_id, created_by_user_id) "
-        "VALUES (%s, '2026-11-23', 10, 'customer', %s, %s)",
-        (visit_id + 1000, worker_id, worker_id),
+        "VALUES (%s, %s, '2026-11-23', 10, 'customer', %s, %s)",
+        (user_ids.organization_id, visit_id + 1000, worker_id, worker_id),
     )
 
     # The history is protected: a client, service or visit that is used
     # elsewhere cannot be deleted.
     cursor.execute(
-        "INSERT INTO visit_notes (visit_id, content, created_by_user_id) "
-        "VALUES (%s, 'Muistiinpano', %s)",
-        (visit_id, worker_id)
+        "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) "
+        "VALUES (%s, %s, 'Muistiinpano', %s)",
+        (user_ids.organization_id, visit_id, worker_id)
     )
 
     assert_postgres_error(
@@ -192,9 +192,9 @@ def test_foreign_keys(migrated_cursor, user_ids):
     # Saved trips are removed together with their client
     other_client_id = insert_client(cursor, worker_id)
     cursor.execute(
-        "INSERT INTO trips (client_id, start_location, destination, created_by_user_id) "
-        "VALUES (%s, 'Koti', 'Kauppa', %s)",
-        (other_client_id, worker_id)
+        "INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id) "
+        "VALUES (%s, %s, 'Koti', 'Kauppa', %s)",
+        (user_ids.organization_id, other_client_id, worker_id)
     )
     cursor.execute("DELETE FROM clients WHERE id = %s", (other_client_id,))
     cursor.execute("SELECT COUNT(*) FROM trips WHERE client_id = %s", (other_client_id,))
@@ -214,9 +214,9 @@ def test_check_constraints_reject_invalid_values(migrated_cursor, user_ids):
         ("UPDATE clients SET distance_from_home_km = -1 WHERE id = %s", (client_id,)),
         ("UPDATE services SET default_hourly_rate = -1 WHERE id = %s", (service_id,)),
         (
-            "INSERT INTO trips (client_id, start_location, destination, distance_km, "
-            "created_by_user_id) VALUES (%s, 'Koti', 'Kauppa', -1, %s)",
-            (client_id, worker_id),
+            "INSERT INTO trips (organization_id, client_id, start_location, destination, distance_km, "
+            "created_by_user_id) VALUES (%s, %s, 'Koti', 'Kauppa', -1, %s)",
+            (user_ids.organization_id, client_id, worker_id),
         ),
         ("UPDATE visits SET distance_km = -1 WHERE id = %s", (visit_id,)),
         ("UPDATE visits SET price = -1 WHERE id = %s", (visit_id,)),
@@ -235,26 +235,26 @@ def test_check_constraints_reject_invalid_values(migrated_cursor, user_ids):
         ("UPDATE visits SET status = 'archived' WHERE id = %s", (visit_id,)),
         ("UPDATE visits SET status = '' WHERE id = %s", (visit_id,)),
         (
-            "INSERT INTO visit_notes (visit_id, content, created_by_user_id) "
-            "VALUES (%s, '   ', %s)",
-            (visit_id, worker_id),
+            "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) "
+            "VALUES (%s, %s, '   ', %s)",
+            (user_ids.organization_id, visit_id, worker_id),
         ),
         (
-            "INSERT INTO expenses (visit_id, expense_date, amount, category, "
+            "INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, "
             "user_id, created_by_user_id) "
-            "VALUES (%s, '2026-11-23', 0, 'customer', %s, %s)",
-            (visit_id, worker_id, worker_id),
+            "VALUES (%s, %s, '2026-11-23', 0, 'customer', %s, %s)",
+            (user_ids.organization_id, visit_id, worker_id, worker_id),
         ),
         (
-            "INSERT INTO visit_trip_legs (visit_id, position, start_location, "
-            "destination, created_by_user_id) VALUES (%s, 0, 'Koti', 'Kauppa', %s)",
-            (visit_id, worker_id),
+            "INSERT INTO visit_trip_legs (organization_id, visit_id, position, start_location, "
+            "destination, created_by_user_id) VALUES (%s, %s, 0, 'Koti', 'Kauppa', %s)",
+            (user_ids.organization_id, visit_id, worker_id),
         ),
         (
             "INSERT INTO visit_trip_legs "
-            "(visit_id, position, start_location, destination, distance_km, "
-            "created_by_user_id) VALUES (%s, 1, 'Koti', 'Kauppa', -1, %s)",
-            (visit_id, worker_id),
+            "(organization_id, visit_id, position, start_location, destination, distance_km, "
+            "created_by_user_id) VALUES (%s, %s, 1, 'Koti', 'Kauppa', -1, %s)",
+            (user_ids.organization_id, visit_id, worker_id),
         ),
     ]
 
@@ -286,17 +286,17 @@ def test_check_constraints_accept_valid_values(migrated_cursor, user_ids):
     )
 
     cursor.execute(
-        "INSERT INTO visit_trip_legs (visit_id, position, start_location, "
-        "destination, created_by_user_id) VALUES (%s, 1, 'Koti', 'Kauppa', %s)",
-        (visit_id, worker_id)
+        "INSERT INTO visit_trip_legs (organization_id, visit_id, position, start_location, "
+        "destination, created_by_user_id) VALUES (%s, %s, 1, 'Koti', 'Kauppa', %s)",
+        (user_ids.organization_id, visit_id, worker_id)
     )
 
     # Two legs of the same visit cannot share a position
     assert_postgres_error(
         cursor, psycopg.errors.UniqueViolation,
-        "INSERT INTO visit_trip_legs (visit_id, position, start_location, "
-        "destination, created_by_user_id) VALUES (%s, 1, 'Kauppa', 'Koti', %s)",
-        (visit_id, worker_id),
+        "INSERT INTO visit_trip_legs (organization_id, visit_id, position, start_location, "
+        "destination, created_by_user_id) VALUES (%s, %s, 1, 'Kauppa', 'Koti', %s)",
+        (user_ids.organization_id, visit_id, worker_id),
     )
 
     cursor.execute("SELECT status, priority FROM visits WHERE id = %s", (visit_id,))
@@ -321,16 +321,18 @@ def test_visit_priority_and_status_values(migrated_cursor, user_ids):
         ("UPDATE visits SET priority = NULL WHERE id = %s", (visit_id,)),
         ("UPDATE visits SET status = NULL WHERE id = %s", (visit_id,)),
         (
-            "INSERT INTO visits (client_id, service_id, priority, status, "
+            "INSERT INTO visits (organization_id, client_id, service_id, priority, status, "
             "user_id, created_by_user_id) "
-            "SELECT client_id, service_id, NULL, 'planned', user_id, created_by_user_id "
+            "SELECT organization_id, client_id, service_id, NULL, 'planned', user_id, "
+            "created_by_user_id "
             "FROM visits WHERE id = %s",
             (visit_id,),
         ),
         (
-            "INSERT INTO visits (client_id, service_id, priority, status, "
+            "INSERT INTO visits (organization_id, client_id, service_id, priority, status, "
             "user_id, created_by_user_id) "
-            "SELECT client_id, service_id, 2, NULL, user_id, created_by_user_id "
+            "SELECT organization_id, client_id, service_id, 2, NULL, user_id, "
+            "created_by_user_id "
             "FROM visits WHERE id = %s",
             (visit_id,),
         ),
@@ -377,41 +379,41 @@ def test_user_columns_are_required(migrated_cursor, user_ids):
 
     # Every row needs a creator, and visits and expenses also a worker
     missing_user_sql = [
-        ("INSERT INTO clients (first_name, last_name) VALUES ('Test', 'Client')", ()),
-        ("INSERT INTO services (name) VALUES ('Test service')", ()),
+        ("INSERT INTO clients (organization_id, first_name, last_name) VALUES (%s, 'Test', 'Client')", (user_ids.organization_id,)),
+        ("INSERT INTO services (organization_id, name) VALUES (%s, 'Test service')", (user_ids.organization_id,)),
         (
-            "INSERT INTO trips (client_id, start_location, destination) "
-            "VALUES (%s, 'Koti', 'Kauppa')",
-            (client_id,),
+            "INSERT INTO trips (organization_id, client_id, start_location, destination) "
+            "VALUES (%s, %s, 'Koti', 'Kauppa')",
+            (user_ids.organization_id, client_id,),
         ),
         (
-            "INSERT INTO visits (client_id, service_id, created_by_user_id) "
-            "VALUES (%s, %s, %s)",
-            (client_id, service_id, worker_id),
+            "INSERT INTO visits (organization_id, client_id, service_id, created_by_user_id) "
+            "VALUES (%s, %s, %s, %s)",
+            (user_ids.organization_id, client_id, service_id, worker_id),
         ),
         (
-            "INSERT INTO visits (client_id, service_id, user_id) VALUES (%s, %s, %s)",
-            (client_id, service_id, worker_id),
+            "INSERT INTO visits (organization_id, client_id, service_id, user_id) VALUES (%s, %s, %s, %s)",
+            (user_ids.organization_id, client_id, service_id, worker_id),
         ),
         ("UPDATE visits SET user_id = NULL WHERE id = %s", (visit_id,)),
         (
-            "INSERT INTO visit_notes (visit_id, content) VALUES (%s, 'Muistiinpano')",
-            (visit_id,),
+            "INSERT INTO visit_notes (organization_id, visit_id, content) VALUES (%s, %s, 'Muistiinpano')",
+            (user_ids.organization_id, visit_id,),
         ),
         (
-            "INSERT INTO expenses (visit_id, expense_date, amount, category, "
-            "created_by_user_id) VALUES (%s, '2026-11-23', 10, 'customer', %s)",
-            (visit_id, worker_id),
+            "INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, "
+            "created_by_user_id) VALUES (%s, %s, '2026-11-23', 10, 'customer', %s)",
+            (user_ids.organization_id, visit_id, worker_id),
         ),
         (
-            "INSERT INTO expenses (visit_id, expense_date, amount, category, user_id) "
-            "VALUES (%s, '2026-11-23', 10, 'customer', %s)",
-            (visit_id, worker_id),
+            "INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, user_id) "
+            "VALUES (%s, %s, '2026-11-23', 10, 'customer', %s)",
+            (user_ids.organization_id, visit_id, worker_id),
         ),
         (
-            "INSERT INTO visit_trip_legs (visit_id, position, start_location, destination) "
-            "VALUES (%s, 1, 'Koti', 'Kauppa')",
-            (visit_id,),
+            "INSERT INTO visit_trip_legs (organization_id, visit_id, position, start_location, destination) "
+            "VALUES (%s, %s, 1, 'Koti', 'Kauppa')",
+            (user_ids.organization_id, visit_id,),
         ),
     ]
 
@@ -420,9 +422,9 @@ def test_user_columns_are_required(migrated_cursor, user_ids):
 
     # A history row must tell who made the change
     cursor.execute(
-        "INSERT INTO visit_notes (visit_id, content, created_by_user_id) "
-        "VALUES (%s, 'Muistiinpano', %s) RETURNING id",
-        (visit_id, worker_id)
+        "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) "
+        "VALUES (%s, %s, 'Muistiinpano', %s) RETURNING id",
+        (user_ids.organization_id, visit_id, worker_id)
     )
     note_id = cursor.fetchone()[0]
 
@@ -452,9 +454,9 @@ def test_user_columns_reject_unknown_users(migrated_cursor, user_ids):
     invalid_user_sql = [
         ("UPDATE visits SET user_id = %s WHERE id = %s", (unknown_user_id, visit_id)),
         (
-            "INSERT INTO clients (first_name, last_name, created_by_user_id) "
-            "VALUES ('Test', 'Client', %s)",
-            (unknown_user_id,),
+            "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) "
+            "VALUES (%s, 'Test', 'Client', %s)",
+            (user_ids.organization_id, unknown_user_id,),
         ),
         ("UPDATE clients SET updated_by_user_id = %s WHERE id = %s", (unknown_user_id, client_id)),
     ]
@@ -483,8 +485,14 @@ def test_user_with_records_cannot_be_deleted(migrated_cursor, user_ids):
             "DELETE FROM users WHERE id = %s", (user_id,),
         )
 
-    # RESTRICT only protects users with records
+    # RESTRICT only protects users with records. A membership is a record
+    # too (v022), so a user who only has a membership is protected as well.
     other_worker_id = user_ids["other_worker"]
+    assert_postgres_error(
+        cursor, psycopg.errors.ForeignKeyViolation,
+        "DELETE FROM users WHERE id = %s", (other_worker_id,),
+    )
+    cursor.execute("DELETE FROM organization_memberships WHERE user_id = %s", (other_worker_id,))
     cursor.execute("DELETE FROM users WHERE id = %s", (other_worker_id,))
     cursor.execute("SELECT COUNT(*) FROM users WHERE id = %s", (other_worker_id,))
 
@@ -500,32 +508,32 @@ def test_created_by_cannot_be_changed(migrated_cursor, user_ids):
     client_id, service_id = get_visit_client_and_service(cursor, visit_id)
 
     cursor.execute(
-        "INSERT INTO trips (client_id, start_location, destination, created_by_user_id) "
-        "VALUES (%s, 'Koti', 'Kauppa', %s) RETURNING id",
-        (client_id, worker_id)
+        "INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id) "
+        "VALUES (%s, %s, 'Koti', 'Kauppa', %s) RETURNING id",
+        (user_ids.organization_id, client_id, worker_id)
     )
     trip_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO visit_notes (visit_id, content, created_by_user_id) "
-        "VALUES (%s, 'Muistiinpano', %s) RETURNING id",
-        (visit_id, worker_id)
+        "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) "
+        "VALUES (%s, %s, 'Muistiinpano', %s) RETURNING id",
+        (user_ids.organization_id, visit_id, worker_id)
     )
     note_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO expenses (visit_id, expense_date, amount, category, "
+        "INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, "
         "user_id, created_by_user_id) "
-        "VALUES (%s, '2026-11-23', 10, 'customer', %s, %s) RETURNING id",
-        (visit_id, worker_id, worker_id)
+        "VALUES (%s, %s, '2026-11-23', 10, 'customer', %s, %s) RETURNING id",
+        (user_ids.organization_id, visit_id, worker_id, worker_id)
     )
     expense_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO visit_trip_legs (visit_id, position, start_location, "
+        "INSERT INTO visit_trip_legs (organization_id, visit_id, position, start_location, "
         "destination, created_by_user_id) "
-        "VALUES (%s, 1, 'Koti', 'Kauppa', %s) RETURNING id",
-        (visit_id, worker_id)
+        "VALUES (%s, %s, 1, 'Koti', 'Kauppa', %s) RETURNING id",
+        (user_ids.organization_id, visit_id, worker_id)
     )
     leg_id = cursor.fetchone()[0]
 
@@ -567,9 +575,9 @@ def test_note_history_saves_editor_of_every_change(migrated_cursor, user_ids):
 
     visit_id = insert_visit(cursor, worker_id)
     cursor.execute(
-        "INSERT INTO visit_notes (visit_id, content, created_by_user_id) "
-        "VALUES (%s, 'Muistiinpano', %s) RETURNING id",
-        (visit_id, worker_id)
+        "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) "
+        "VALUES (%s, %s, 'Muistiinpano', %s) RETURNING id",
+        (user_ids.organization_id, visit_id, worker_id)
     )
     note_id = cursor.fetchone()[0]
 
@@ -621,9 +629,9 @@ def test_note_history_requires_editor_for_every_change(migrated_cursor, user_ids
 
     visit_id = insert_visit(cursor, worker_id)
     cursor.execute(
-        "INSERT INTO visit_notes (visit_id, content, created_by_user_id) "
-        "VALUES (%s, 'Muistiinpano', %s) RETURNING id",
-        (visit_id, worker_id)
+        "INSERT INTO visit_notes (organization_id, visit_id, content, created_by_user_id) "
+        "VALUES (%s, %s, 'Muistiinpano', %s) RETURNING id",
+        (user_ids.organization_id, visit_id, worker_id)
     )
     note_id = cursor.fetchone()[0]
 

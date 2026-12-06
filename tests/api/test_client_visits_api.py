@@ -4,7 +4,14 @@ import pytest
 
 from fastapi import status
 
-from tests.postgres_helpers import insert_client, insert_service, insert_user
+from tests.postgres_helpers import (
+    insert_organization,
+    insert_client,
+    insert_service,
+    insert_user,
+    get_test_organization_id,
+    insert_membership,
+)
 
 
 CLIENT_VISITS_PREFIX = "/api/v1/clients"
@@ -100,14 +107,15 @@ def insert_visit_row(
     cursor.execute(
         """
         INSERT INTO visits (
-            client_id, service_id, status, priority, planned_week, planned_date,
+            organization_id, client_id, service_id, status, priority, planned_week, planned_date,
             planned_at, completed_date, started_at, created_at,
             user_id, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
         (
+            get_test_organization_id(cursor),
             client_id,
             service_id,
             status_value,
@@ -843,8 +851,10 @@ def test_client_visits_inactive_user(
     api_client, as_user, client_visits_database, migrated_cursor, role
 ):
     inactive_id = insert_user(migrated_cursor, f"inactive.client.visits.{role}@example.com", role, False)
+    organization_id = insert_organization(migrated_cursor, "Inactive user organization")
+    insert_membership(migrated_cursor, organization_id, inactive_id, role)
 
-    with as_user(inactive_id):
+    with as_user(inactive_id, organization_id):
         response = get_client_visits(api_client, 1)
 
     assert response.status_code == status.HTTP_403_FORBIDDEN

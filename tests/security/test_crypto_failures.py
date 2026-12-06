@@ -1290,6 +1290,19 @@ def test_import_detector_finds_each_import_form(source):
     assert find_security_imports(source, ["carelog", "api"]) != []
 
 
+# The only reviewed use of the security package by the application layers
+# (SEC-V1-02): the organization authorization accepts only a real
+# SecurityContext as its principal, so it must name that type. A
+# SecurityContext is an identity value, not a primitive, key or provider, and
+# it can only be made by an accepted session validation.
+APPROVED_APPLICATION_LAYER_REFERENCES = [
+    (
+        "carelog/services/authorization.py",
+        "carelog.security.security_context.SecurityContext",
+    ),
+]
+
+
 @pytest.mark.parametrize(
     "layer",
     ["api", "services", "database"],
@@ -1303,7 +1316,9 @@ def test_application_layer_does_not_use_the_primitives(layer):
         package_parts = list(path.relative_to(PROJECT_ROOT).parent.parts)
         source = path.read_text(encoding="utf-8")
         for name in find_security_imports(source, package_parts):
-            violations.append((str(path.relative_to(PROJECT_ROOT)), name))
+            reference = (str(path.relative_to(PROJECT_ROOT)), name)
+            if reference not in APPROVED_APPLICATION_LAYER_REFERENCES:
+                violations.append(reference)
 
     assert len(paths) > 0
     assert violations == []
@@ -1317,7 +1332,7 @@ APPROVED_SECURITY_BOUNDARY = [
         "carelog/config/startup.py",
         "carelog.security.key_management.require_production_provider",
     ),
-]
+] + APPROVED_APPLICATION_LAYER_REFERENCES
 
 
 def find_outside_security_imports():

@@ -9,10 +9,17 @@ from carelog.reporting.metrics import METRIC_REGISTRY, calculate_metrics
 from carelog.reporting.models import ReportPeriod, ReportRequest, ReportResult
 from carelog.reporting.periods import MAX_PERIOD_DAYS
 from carelog.services.reports import sum_expense_rows, sum_visit_rows
-from carelog.services.user_validation import get_active_user, get_owner_filter, validate_user_id
+from carelog.services.authorization import authorize_read, validate_access
+from carelog.services.user_validation import get_owner_filter
 
 
 class PostgresReportDataSource:
+    def __init__(self, access):
+        # The organization of the reports and the trusted principal. The
+        # actor of every request must be the user of this access.
+        validate_access(access)
+        self.access = access
+
     def load(self, request: ReportRequest) -> ReportResult:
         return self.load_many((request,))[0]
 
@@ -22,7 +29,8 @@ class PostgresReportDataSource:
         if not isinstance(requests[0], ReportRequest):
             raise ValueError("Invalid report request")
         actor_id = requests[0].actor_user_id
-        validate_user_id(actor_id)
+        if actor_id != self.access.user_id:
+            raise ValueError("Report requests must have the same actor")
         earliest = None
         latest = None
         for request in requests:
@@ -47,22 +55,26 @@ class PostgresReportDataSource:
         try:
             cursor = connection.cursor()
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            actor = get_active_user(cursor, actor_id)
+            actor = authorize_read(cursor, self.access)
             owner_user_id = get_owner_filter(actor, None)
             results = []
             for request in requests:
-                results.append(self._load_period(cursor, request, owner_user_id))
+                results.append(self._load_period(cursor, actor["organization_id"], request, owner_user_id))
             return tuple(results)
         finally:
             if cursor is not None:
                 cursor.close()
             connection.close()
 
-    def _load_period(self, cursor, request, owner_user_id):
+    def _load_period(self, cursor, organization_id, request, owner_user_id):
         start = request.period.start_date
         end = request.period.end_date
-        visits = select_visit_report_rows(cursor, start, end, owner_user_id, summary_only=True)
-        expenses = select_expense_report_rows(cursor, start, end, owner_user_id, summary_only=True)
+        visits = select_visit_report_rows(
+            cursor, organization_id, start, end, owner_user_id, summary_only=True
+        )
+        expenses = select_expense_report_rows(
+            cursor, organization_id, start, end, owner_user_id, summary_only=True
+        )
         visit_totals = sum_visit_rows(visits)
         expense_totals = sum_expense_rows(expenses)
         result = ReportResult(period=request.period, **visit_totals, **expense_totals)

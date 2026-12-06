@@ -36,7 +36,12 @@ from carelog.database.repositories.revoke_user_sessions import revoke_user_sessi
 from carelog.database.repositories.update_password_credential import (
     update_password_credential,
 )
-from tests.postgres_helpers import assert_postgres_error, insert_user
+from tests.postgres_helpers import (
+    assert_postgres_error,
+    insert_membership,
+    insert_organization,
+    insert_user,
+)
 
 
 # Least privilege of the runtime database accounts (SEC-13). Each capability
@@ -301,6 +306,138 @@ def test_credential_role_can_run_its_statements(migrated_cursor, runtime_roles):
         assert delete_password_credential(cursor, user_id) is True
         insert_password_credential(cursor, user_id, "test-only-hash-3", "legacy")
         assert select_password_credential(cursor, user_id)["verifier"] == "test-only-hash-3"
+
+
+# MEMBERSHIP FENCES (SEC-V1-02)
+
+
+FENCE_CAPABILITIES = ("auth", "auth_state", "credential")
+NO_FENCE_CAPABILITIES = (
+    "identity",
+    "auth_maintenance",
+    "mfa",
+    "rate_limit",
+    "rate_limit_maintenance",
+    "mfa_maintenance",
+)
+
+
+@pytest.mark.parametrize("capability", FENCE_CAPABILITIES)
+def test_fence_roles_can_only_move_the_fence_of_a_membership(
+    migrated_cursor, runtime_roles, capability
+):
+    owner, create_role = runtime_roles
+    role, connect_as_role = create_role(capability)
+    user_id = seed_account(migrated_cursor)
+    organization_id = insert_organization(migrated_cursor, "Fence organization")
+    membership_id = insert_membership(migrated_cursor, organization_id, user_id, "worker")
+
+    connection = connect_as_role()
+    connection.autocommit = True
+
+    with connection, connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT fence_version FROM organization_memberships WHERE user_id = %s",
+            (user_id,),
+        )
+        assert cursor.fetchall() == [(1,)]
+
+        cursor.execute(
+            "UPDATE organization_memberships SET fence_version = fence_version + 1 "
+            "WHERE user_id = %s",
+            (user_id,),
+        )
+        assert cursor.rowcount == 1
+
+        # Nothing else of a membership is readable or writable
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "SELECT role FROM organization_memberships",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "SELECT is_active FROM organization_memberships",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "UPDATE organization_memberships SET role = 'admin'",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "UPDATE organization_memberships SET is_active = false",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "UPDATE organization_memberships SET security_version = security_version + 1",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "INSERT INTO organization_memberships (organization_id, user_id, role) "
+            "VALUES (%s, %s, 'admin')",
+            (organization_id, user_id),
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "DELETE FROM organization_memberships",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "SELECT * FROM organizations",
+        )
+
+    migrated_cursor.execute(
+        "SELECT role, is_active, fence_version FROM organization_memberships WHERE id = %s",
+        (membership_id,),
+    )
+    assert migrated_cursor.fetchone() == ("worker", True, 2)
+
+
+@pytest.mark.parametrize("capability", NO_FENCE_CAPABILITIES)
+def test_other_runtime_roles_cannot_use_memberships(migrated_cursor, runtime_roles, capability):
+    owner, create_role = runtime_roles
+    role, connect_as_role = create_role(capability)
+    user_id = seed_account(migrated_cursor)
+    organization_id = insert_organization(migrated_cursor, "Fence organization")
+    insert_membership(migrated_cursor, organization_id, user_id, "worker")
+
+    connection = connect_as_role()
+    connection.autocommit = True
+
+    with connection, connection.cursor() as cursor:
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "SELECT fence_version FROM organization_memberships",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "UPDATE organization_memberships SET fence_version = fence_version + 1",
+        )
+        assert_postgres_error(
+            cursor, psycopg.errors.InsufficientPrivilege,
+            "SELECT * FROM organizations",
+        )
+
+    migrated_cursor.execute("SELECT fence_version FROM organization_memberships")
+    assert migrated_cursor.fetchall() == [(1,)]
+
+
+@pytest.mark.parametrize("capability", FENCE_CAPABILITIES)
+def test_check_detects_extra_membership_grant_on_fence_role(
+    migrated_cursor, runtime_roles, capability
+):
+    owner, create_role = runtime_roles
+    role, connect_as_role = create_role(capability)
+
+    migrated_cursor.execute(
+        sql.SQL("GRANT UPDATE (role) ON organization_memberships TO {}").format(
+            sql.Identifier(role)
+        )
+    )
+
+    with pytest.raises(
+        RuntimeError, match="excessive privilege: UPDATE on organization_memberships.role"
+    ):
+        postgres_permissions.check_runtime_permissions(migrated_cursor, role, capability)
 
 
 # AUTH ROLE

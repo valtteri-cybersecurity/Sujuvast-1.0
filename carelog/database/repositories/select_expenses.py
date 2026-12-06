@@ -5,6 +5,7 @@ from psycopg import Cursor
 
 def select_expenses(
     cursor: Cursor,
+    organization_id: int,
     start_date: date | None = None,
     end_date: date | None = None,
     category: str | None = None,
@@ -31,13 +32,15 @@ def select_expenses(
         FROM expenses
     """
 
-    conditions = []
-    values = []
+    # Only the expenses of the organization
+    conditions = ["expenses.organization_id = %s"]
+    values = [organization_id]
 
     # A client's expenses are found through the visit. The JOIN also
     # leaves out general expenses, because their visit_id is NULL.
     if client_id is not None:
         sql += " JOIN visits ON visits.id = expenses.visit_id"
+        sql += " AND visits.organization_id = expenses.organization_id"
         conditions.append("visits.client_id = %s")
         values.append(client_id)
 

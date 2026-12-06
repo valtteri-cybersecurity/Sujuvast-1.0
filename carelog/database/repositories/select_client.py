@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def select_client(
     cursor: Cursor,
+    organization_id: int,
     client_id: int,
     for_update: bool = False
 ) -> dict | None:
@@ -10,6 +11,7 @@ def select_client(
         SELECT *
         FROM clients
         WHERE id = %s
+        AND organization_id = %s
     """
 
     # FOR UPDATE locks the row until the transaction ends. An UPDATE of
@@ -19,7 +21,7 @@ def select_client(
     if for_update:
         sql += " FOR UPDATE"
 
-    cursor.execute(sql, (client_id,))
+    cursor.execute(sql, (client_id, organization_id))
 
     result = cursor.fetchone()
 

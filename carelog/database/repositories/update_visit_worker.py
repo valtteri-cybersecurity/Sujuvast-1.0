@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def update_visit_worker_record(
     cursor: Cursor,
+    organization_id: int,
     updated_by_user_id: int,
     visit_id: int,
     user_id: int
@@ -22,9 +23,10 @@ def update_visit_worker_record(
         SET user_id = %s,
             updated_by_user_id = %s
         WHERE id = %s
+        AND organization_id = %s
         AND status = 'planned'
         """,
-        (user_id, updated_by_user_id, visit_id)
+        (user_id, updated_by_user_id, visit_id, organization_id)
     )
 
     if cursor.rowcount == 0:

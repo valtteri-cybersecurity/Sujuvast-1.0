@@ -14,7 +14,10 @@ from carelog.services.trips import (
     validate_trip_leg,
 )
 from carelog.services.exceptions import ClientNotFoundError
-from tests.postgres_helpers import fake_active_user
+from tests.postgres_helpers import (
+    make_access,
+    patch_authorization,
+)
 
 
 # ADD TRIP TESTS
@@ -23,7 +26,7 @@ from tests.postgres_helpers import fake_active_user
 def test_add_trip_rejects_invalid_client_id():
     for client_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
-            add_trip(1, client_id, "Koti", "Kauppa")
+            add_trip(make_access(1, 1), client_id, "Koti", "Kauppa")
 
 
 def test_add_trip_rejects_invalid_locations():
@@ -38,7 +41,7 @@ def test_add_trip_rejects_invalid_locations():
 
     for start_location, destination in invalid_locations:
         with pytest.raises(ValueError):
-            add_trip(1, 1, start_location, destination)
+            add_trip(make_access(1, 1), 1, start_location, destination)
 
 
 def test_add_trip_rejects_invalid_distance():
@@ -54,7 +57,7 @@ def test_add_trip_rejects_invalid_distance():
 
     for distance_km in invalid_distances:
         with pytest.raises(ValueError):
-            add_trip(1, 1, "Koti", "Kauppa", distance_km)
+            add_trip(make_access(1, 1), 1, "Koti", "Kauppa", distance_km)
 
 
 def test_add_trip_saves_to_database(
@@ -77,14 +80,14 @@ def test_add_trip_saves_to_database(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     trip_id = add_trip(
-        user_ids["worker"],
+        user_ids.access("worker"),
         client_id,
         "  Koti  ",
         "  Kauppa  ",
@@ -128,14 +131,14 @@ def test_add_trip_saves_null_and_zero_distance(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
-    trip_without_distance = add_trip(user_ids["worker"], client_id, "Koti", "Apteekki")
-    trip_with_zero_distance = add_trip(user_ids["worker"], client_id, "Koti", "Naapuri", 0)
+    trip_without_distance = add_trip(user_ids.access("worker"), client_id, "Koti", "Apteekki")
+    trip_with_zero_distance = add_trip(user_ids.access("worker"), client_id, "Koti", "Naapuri", 0)
 
     cursor.execute(
         "SELECT distance_km FROM trips WHERE id = %s",
@@ -173,7 +176,7 @@ def test_add_trip_rejects_missing_client(
 
     # The foreign key must reject a client that does not exist
     with pytest.raises(ClientNotFoundError):
-        add_trip(user_ids["worker"], 999999, "Koti", "Kauppa")
+        add_trip(user_ids.access("worker"), 999999, "Koti", "Kauppa")
 
     cursor.execute("SELECT COUNT(*) FROM trips")
 
@@ -200,11 +203,11 @@ def test_add_trip_does_not_hide_other_foreign_key_errors(monkeypatch):
         raise psycopg.errors.ForeignKeyViolation("Simulated other foreign key")
 
     monkeypatch.setattr("carelog.services.trips.get_postgres_connection", FakeConnection)
-    monkeypatch.setattr("carelog.services.trips.get_active_user", fake_active_user)
+    patch_authorization(monkeypatch, "carelog.services.trips")
     monkeypatch.setattr("carelog.services.trips.insert_trip", fail_insert)
 
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
-        add_trip(1, 1, "Koti", "Kauppa")
+        add_trip(make_access(1, 1), 1, "Koti", "Kauppa")
 
 
 def test_add_trip_rolls_back_on_error(
@@ -223,6 +226,7 @@ def test_add_trip_rolls_back_on_error(
 
     def insert_then_fail(
         cursor,
+        organization_id,
         created_by_user_id,
         client_id,
         start_location,
@@ -231,10 +235,10 @@ def test_add_trip_rolls_back_on_error(
     ):
         cursor.execute(
             """
-            INSERT INTO trips (client_id, start_location, destination, created_by_user_id)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id)
+            VALUES (%s, %s, %s, %s, %s)
             """,
-            (client_id, start_location, destination, created_by_user_id)
+            (user_ids.organization_id, client_id, start_location, destination, created_by_user_id)
         )
 
         raise RuntimeError("Simulated insert failure")
@@ -250,14 +254,14 @@ def test_add_trip_rolls_back_on_error(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     with pytest.raises(RuntimeError, match="Simulated insert failure"):
-        add_trip(user_ids["worker"], client_id, "Koti", "Kauppa")
+        add_trip(user_ids.access("worker"), client_id, "Koti", "Kauppa")
 
     cursor.execute("SELECT COUNT(*) FROM trips")
 
@@ -293,10 +297,11 @@ def test_add_trip_closes_connection_on_error(monkeypatch):
         return connection
 
     # The fake cursor cannot run the user check, so it is replaced
-    monkeypatch.setattr("carelog.services.trips.get_active_user", fake_active_user)
+    patch_authorization(monkeypatch, "carelog.services.trips")
 
     def insert_then_fail(
         cursor,
+        organization_id,
         created_by_user_id,
         client_id,
         start_location,
@@ -316,7 +321,7 @@ def test_add_trip_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated insert failure"):
-        add_trip(1, 1, "Koti", "Kauppa")
+        add_trip(make_access(1, 1), 1, "Koti", "Kauppa")
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -328,12 +333,12 @@ def test_add_trip_closes_connection_on_error(monkeypatch):
 def test_get_trip_rejects_invalid_id():
     for trip_id in ("1", None, 0, -1):
         with pytest.raises(ValueError):
-            get_trip(1, trip_id)
+            get_trip(make_access(1, 1), trip_id)
 
 
 def test_get_trip_rejects_boolean_id():
     with pytest.raises(ValueError):
-        get_trip(1, True)
+        get_trip(make_access(1, 1), True)
 
 
 def test_get_trip_returns_trip(
@@ -356,24 +361,24 @@ def test_get_trip_returns_trip(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, distance_km, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, distance_km, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, "Koti", "Kauppa", Decimal("12.50"), user_ids["worker"])
+        (user_ids.organization_id, client_id, "Koti", "Kauppa", Decimal("12.50"), user_ids["worker"])
     )
 
     trip_id = cursor.fetchone()[0]
 
-    trip = get_trip(user_ids["worker"], trip_id)
+    trip = get_trip(user_ids.access("worker"), trip_id)
 
     # updated_at is set by the database
     assert trip.pop("updated_at") is not None
@@ -408,7 +413,7 @@ def test_get_trip_returns_none_if_not_found(
         get_test_connection
     )
 
-    trip = get_trip(user_ids["worker"], 999999)
+    trip = get_trip(user_ids.access("worker"), 999999)
 
     assert trip is None
 
@@ -438,7 +443,7 @@ def test_get_trip_closes_connection_on_error(monkeypatch):
     def get_test_connection():
         return connection
 
-    def select_then_fail(cursor, trip_id):
+    def select_then_fail(cursor, organization_id, trip_id):
         raise RuntimeError("Simulated select failure")
 
     monkeypatch.setattr(
@@ -446,10 +451,7 @@ def test_get_trip_closes_connection_on_error(monkeypatch):
         get_test_connection
     )
 
-    monkeypatch.setattr(
-        "carelog.services.trips.get_active_user",
-        fake_active_user
-    )
+    patch_authorization(monkeypatch, "carelog.services.trips")
 
     monkeypatch.setattr(
         "carelog.services.trips.select_trip",
@@ -457,7 +459,7 @@ def test_get_trip_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated select failure"):
-        get_trip(1, 1)
+        get_trip(make_access(1, 1), 1)
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -469,7 +471,7 @@ def test_get_trip_closes_connection_on_error(monkeypatch):
 def test_get_trips_rejects_invalid_client_id():
     for client_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
-            get_trips(1, client_id)
+            get_trips(make_access(1, 1), client_id)
 
 
 def test_get_trips_returns_empty_list(
@@ -492,13 +494,13 @@ def test_get_trips_returns_empty_list(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
-    trips = get_trips(user_ids["worker"], client_id)
+    trips = get_trips(user_ids.access("worker"), client_id)
 
     assert trips == []
 
@@ -523,8 +525,8 @@ def test_get_trips_returns_sorted_trips(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
@@ -538,13 +540,13 @@ def test_get_trips_returns_sorted_trips(
     for start_location, destination, distance_km in trip_rows:
         cursor.execute(
             """
-            INSERT INTO trips (client_id, start_location, destination, distance_km, created_by_user_id)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO trips (organization_id, client_id, start_location, destination, distance_km, created_by_user_id)
+            VALUES (%s, %s, %s, %s, %s, %s)
             """,
-            (client_id, start_location, destination, distance_km, user_ids["worker"])
+            (user_ids.organization_id, client_id, start_location, destination, distance_km, user_ids["worker"])
         )
 
-    trips = get_trips(user_ids["worker"], client_id)
+    trips = get_trips(user_ids.access("worker"), client_id)
 
     assert len(trips) == 3
 
@@ -582,36 +584,36 @@ def test_get_trips_excludes_other_clients_trips(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Toinen", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Toinen", "Asiakas", user_ids["worker"])
     )
 
     other_client_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         """,
-        (client_id, "Koti", "Kauppa", user_ids["worker"])
+        (user_ids.organization_id, client_id, "Koti", "Kauppa", user_ids["worker"])
     )
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         """,
-        (other_client_id, "Koti", "Kirjasto", user_ids["worker"])
+        (user_ids.organization_id, other_client_id, "Koti", "Kirjasto", user_ids["worker"])
     )
 
-    trips = get_trips(user_ids["worker"], client_id)
+    trips = get_trips(user_ids.access("worker"), client_id)
 
     assert len(trips) == 1
     assert trips[0]["client_id"] == client_id
@@ -643,7 +645,7 @@ def test_get_trips_closes_connection_on_error(monkeypatch):
     def get_test_connection():
         return connection
 
-    def select_then_fail(cursor, client_id):
+    def select_then_fail(cursor, organization_id, client_id):
         raise RuntimeError("Simulated select failure")
 
     monkeypatch.setattr(
@@ -651,10 +653,7 @@ def test_get_trips_closes_connection_on_error(monkeypatch):
         get_test_connection
     )
 
-    monkeypatch.setattr(
-        "carelog.services.trips.get_active_user",
-        fake_active_user
-    )
+    patch_authorization(monkeypatch, "carelog.services.trips")
 
     monkeypatch.setattr(
         "carelog.services.trips.select_trips",
@@ -662,7 +661,7 @@ def test_get_trips_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated select failure"):
-        get_trips(1, 1)
+        get_trips(make_access(1, 1), 1)
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -674,7 +673,7 @@ def test_get_trips_closes_connection_on_error(monkeypatch):
 def test_update_trip_rejects_invalid_id():
     for trip_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
-            update_trip(1, trip_id, {"destination": "Kauppa"})
+            update_trip(make_access(1, 1), trip_id, {"destination": "Kauppa"})
 
 
 def test_update_trip_rejects_invalid_changes():
@@ -689,7 +688,7 @@ def test_update_trip_rejects_invalid_changes():
 
     for changes in invalid_changes:
         with pytest.raises(ValueError):
-            update_trip(1, 1, changes)
+            update_trip(make_access(1, 1), 1, changes)
 
 
 def test_update_trip_rejects_invalid_locations():
@@ -703,7 +702,7 @@ def test_update_trip_rejects_invalid_locations():
 
     for changes in invalid_changes:
         with pytest.raises(ValueError):
-            update_trip(1, 1, changes)
+            update_trip(make_access(1, 1), 1, changes)
 
 
 def test_update_trip_rejects_invalid_distance():
@@ -719,7 +718,7 @@ def test_update_trip_rejects_invalid_distance():
 
     for distance_km in invalid_distances:
         with pytest.raises(ValueError):
-            update_trip(1, 1, {"distance_km": distance_km})
+            update_trip(make_access(1, 1), 1, {"distance_km": distance_km})
 
 
 def test_update_trip_changes_locations(
@@ -742,25 +741,25 @@ def test_update_trip_changes_locations(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, distance_km, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, distance_km, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, "Koti", "Kauppa", Decimal("12.50"), user_ids["worker"])
+        (user_ids.organization_id, client_id, "Koti", "Kauppa", Decimal("12.50"), user_ids["worker"])
     )
 
     trip_id = cursor.fetchone()[0]
 
     updated = update_trip(
-        user_ids["worker"],
+        user_ids.access("worker"),
         trip_id,
         {
             "start_location": "  Asiakkaan koti  ",
@@ -788,7 +787,7 @@ def test_update_trip_changes_locations(
     )
 
     # Saving the same value again is still a successful update
-    assert update_trip(user_ids["worker"], trip_id, {"destination": "Apteekki"}) is True
+    assert update_trip(user_ids.access("worker"), trip_id, {"destination": "Apteekki"}) is True
 
 
 def test_update_trip_changes_and_clears_distance(
@@ -811,24 +810,24 @@ def test_update_trip_changes_and_clears_distance(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, "Koti", "Kauppa", user_ids["worker"])
+        (user_ids.organization_id, client_id, "Koti", "Kauppa", user_ids["worker"])
     )
 
     trip_id = cursor.fetchone()[0]
 
-    assert update_trip(user_ids["worker"], trip_id, {"distance_km": 7.25}) is True
+    assert update_trip(user_ids.access("worker"), trip_id, {"distance_km": 7.25}) is True
 
     cursor.execute(
         "SELECT distance_km FROM trips WHERE id = %s",
@@ -837,7 +836,7 @@ def test_update_trip_changes_and_clears_distance(
 
     assert cursor.fetchone()[0] == Decimal("7.25")
 
-    assert update_trip(user_ids["worker"], trip_id, {"distance_km": None}) is True
+    assert update_trip(user_ids.access("worker"), trip_id, {"distance_km": None}) is True
 
     cursor.execute(
         "SELECT distance_km FROM trips WHERE id = %s",
@@ -867,7 +866,7 @@ def test_update_trip_returns_false_if_not_found(
     )
 
     updated = update_trip(
-        user_ids["worker"],
+        user_ids.access("worker"),
         999999,
         {"destination": "Kauppa"}
     )
@@ -889,7 +888,7 @@ def test_update_trip_rolls_back_on_error(
     def get_test_connection():
         return connect_to_test_postgres(database=database)
 
-    def update_then_fail(cursor, updated_by_user_id, trip_id, changes):
+    def update_then_fail(cursor, organization_id, updated_by_user_id, trip_id, changes):
         cursor.execute(
             """
             UPDATE trips
@@ -912,25 +911,25 @@ def test_update_trip_rolls_back_on_error(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, "Koti", "Kauppa", user_ids["worker"])
+        (user_ids.organization_id, client_id, "Koti", "Kauppa", user_ids["worker"])
     )
 
     trip_id = cursor.fetchone()[0]
 
     with pytest.raises(RuntimeError, match="Simulated update failure"):
-        update_trip(user_ids["worker"], trip_id, {"destination": "Apteekki"})
+        update_trip(user_ids.access("worker"), trip_id, {"destination": "Apteekki"})
 
     cursor.execute(
         "SELECT destination FROM trips WHERE id = %s",
@@ -969,9 +968,9 @@ def test_update_trip_closes_connection_on_error(monkeypatch):
         return connection
 
     # The fake cursor cannot run the user check, so it is replaced
-    monkeypatch.setattr("carelog.services.trips.get_active_user", fake_active_user)
+    patch_authorization(monkeypatch, "carelog.services.trips")
 
-    def update_then_fail(cursor, updated_by_user_id, trip_id, changes):
+    def update_then_fail(cursor, organization_id, updated_by_user_id, trip_id, changes):
         raise RuntimeError("Simulated update failure")
 
     monkeypatch.setattr(
@@ -985,7 +984,7 @@ def test_update_trip_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated update failure"):
-        update_trip(1, 1, {"destination": "Kauppa"})
+        update_trip(make_access(1, 1), 1, {"destination": "Kauppa"})
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -997,7 +996,7 @@ def test_update_trip_closes_connection_on_error(monkeypatch):
 def test_delete_trip_rejects_invalid_id():
     for trip_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
-            delete_trip(1, trip_id)
+            delete_trip(make_access(1, 1), trip_id)
 
 
 def test_delete_trip_removes_only_given_trip(
@@ -1020,35 +1019,35 @@ def test_delete_trip_removes_only_given_trip(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, "Koti", "Kauppa", user_ids["worker"])
+        (user_ids.organization_id, client_id, "Koti", "Kauppa", user_ids["worker"])
     )
 
     trip_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, "Koti", "Apteekki", user_ids["worker"])
+        (user_ids.organization_id, client_id, "Koti", "Apteekki", user_ids["worker"])
     )
 
     other_trip_id = cursor.fetchone()[0]
 
-    deleted = delete_trip(user_ids["worker"], trip_id)
+    deleted = delete_trip(user_ids.access("worker"), trip_id)
 
     assert deleted is True
 
@@ -1085,7 +1084,7 @@ def test_delete_trip_returns_false_if_not_found(
         get_test_connection
     )
 
-    deleted = delete_trip(user_ids["worker"], 999999)
+    deleted = delete_trip(user_ids.access("worker"), 999999)
 
     assert deleted is False
 
@@ -1104,7 +1103,7 @@ def test_delete_trip_rolls_back_on_error(
     def get_test_connection():
         return connect_to_test_postgres(database=database)
 
-    def delete_then_fail(cursor, trip_id, creator_user_id):
+    def delete_then_fail(cursor, organization_id, trip_id, creator_user_id):
         cursor.execute(
             "DELETE FROM trips WHERE id = %s",
             (trip_id,)
@@ -1123,25 +1122,25 @@ def test_delete_trip_rolls_back_on_error(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["worker"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["worker"])
     )
 
     client_id = cursor.fetchone()[0]
 
     cursor.execute(
         """
-        INSERT INTO trips (client_id, start_location, destination, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO trips (organization_id, client_id, start_location, destination, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, "Koti", "Kauppa", user_ids["worker"])
+        (user_ids.organization_id, client_id, "Koti", "Kauppa", user_ids["worker"])
     )
 
     trip_id = cursor.fetchone()[0]
 
     with pytest.raises(RuntimeError, match="Simulated delete failure"):
-        delete_trip(user_ids["worker"], trip_id)
+        delete_trip(user_ids.access("worker"), trip_id)
 
     cursor.execute(
         "SELECT COUNT(*) FROM trips WHERE id = %s",
@@ -1180,9 +1179,9 @@ def test_delete_trip_closes_connection_on_error(monkeypatch):
         return connection
 
     # The fake cursor cannot run the user check, so it is replaced
-    monkeypatch.setattr("carelog.services.trips.get_active_user", fake_active_user)
+    patch_authorization(monkeypatch, "carelog.services.trips")
 
-    def delete_then_fail(cursor, trip_id, creator_user_id):
+    def delete_then_fail(cursor, organization_id, trip_id, creator_user_id):
         raise RuntimeError("Simulated delete failure")
 
     monkeypatch.setattr(
@@ -1196,7 +1195,7 @@ def test_delete_trip_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated delete failure"):
-        delete_trip(1, 1)
+        delete_trip(make_access(1, 1), 1)
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -1483,17 +1482,19 @@ def test_calculate_trip_distance_does_not_change_input(block_real_database):
 # USER TRACKING TESTS
 
 
-def test_trip_writes_reject_invalid_actor_id():
-    # The user check itself is tested in test_user_validation.py
-    for actor_user_id in (None, True, "1", 0):
+def test_trip_writes_reject_invalid_access():
+    # Only an OrganizationAccess is accepted: a bare user id (the old
+    # contract) is refused like any other value. The membership check
+    # itself is tested in test_organization_authorization.py
+    for invalid_access in (None, True, "1", 0, 1):
         with pytest.raises(ValueError):
-            add_trip(actor_user_id, 1, "Koti", "Kauppa")
+            add_trip(invalid_access, 1, "Koti", "Kauppa")
 
         with pytest.raises(ValueError):
-            update_trip(actor_user_id, 1, {"destination": "Apteekki"})
+            update_trip(invalid_access, 1, {"destination": "Apteekki"})
 
         with pytest.raises(ValueError):
-            delete_trip(actor_user_id, 1)
+            delete_trip(invalid_access, 1)
 
 
 def test_trip_saves_creator_and_latest_editor(
@@ -1519,41 +1520,41 @@ def test_trip_saves_creator_and_latest_editor(
     other_worker_id = user_ids["other_worker"]
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) "
-        "VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["admin"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) "
+        "VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["admin"])
     )
     client_id = cursor.fetchone()[0]
 
-    trip_id = add_trip(worker_id, client_id, "Koti", "Kauppa")
+    trip_id = add_trip(user_ids.access("worker"), client_id, "Koti", "Kauppa")
 
-    trip = get_trip(user_ids["worker"], trip_id)
+    trip = get_trip(user_ids.access("worker"), trip_id)
     assert trip["created_by_user_id"] == worker_id
     assert trip["updated_by_user_id"] is None
 
     # Saved trips are shared: another worker may change the trip
-    assert update_trip(other_worker_id, trip_id, {"distance_km": Decimal("4.50")})
+    assert update_trip(user_ids.access("other_worker"), trip_id, {"distance_km": Decimal("4.50")})
 
-    trips = get_trips(user_ids["worker"], client_id)
+    trips = get_trips(user_ids.access("worker"), client_id)
     assert len(trips) == 1
     assert trips[0]["created_by_user_id"] == worker_id
     assert trips[0]["updated_by_user_id"] == other_worker_id
 
-    assert delete_trip(other_worker_id, trip_id) is False
-    assert get_trip(other_worker_id, trip_id) == trips[0]
+    assert delete_trip(user_ids.access("other_worker"), trip_id) is False
+    assert get_trip(user_ids.access("other_worker"), trip_id) == trips[0]
 
     admin_id = user_ids["admin"]
-    admin_trip_id = add_trip(admin_id, client_id, "Koti", "Apteekki")
-    admin_trip = get_trip(worker_id, admin_trip_id)
-    assert delete_trip(worker_id, admin_trip_id) is False
-    assert get_trip(worker_id, admin_trip_id) == admin_trip
+    admin_trip_id = add_trip(user_ids.access("admin"), client_id, "Koti", "Apteekki")
+    admin_trip = get_trip(user_ids.access("worker"), admin_trip_id)
+    assert delete_trip(user_ids.access("worker"), admin_trip_id) is False
+    assert get_trip(user_ids.access("worker"), admin_trip_id) == admin_trip
 
-    assert delete_trip(worker_id, trip_id) is True
-    assert get_trip(user_ids["worker"], trip_id) is None
+    assert delete_trip(user_ids.access("worker"), trip_id) is True
+    assert get_trip(user_ids.access("worker"), trip_id) is None
 
-    other_trip_id = add_trip(other_worker_id, client_id, "Koti", "Kirjasto")
-    assert delete_trip(admin_id, other_trip_id) is True
-    assert get_trip(worker_id, other_trip_id) is None
+    other_trip_id = add_trip(user_ids.access("other_worker"), client_id, "Koti", "Kirjasto")
+    assert delete_trip(user_ids.access("admin"), other_trip_id) is True
+    assert get_trip(user_ids.access("worker"), other_trip_id) is None
 
 
 def test_trip_writes_reject_missing_and_inactive_users(
@@ -1576,24 +1577,28 @@ def test_trip_writes_reject_missing_and_inactive_users(
     )
 
     cursor.execute(
-        "INSERT INTO clients (first_name, last_name, created_by_user_id) "
-        "VALUES (%s, %s, %s) RETURNING id",
-        ("Testi", "Asiakas", user_ids["admin"])
+        "INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id) "
+        "VALUES (%s, %s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Testi", "Asiakas", user_ids["admin"])
     )
     client_id = cursor.fetchone()[0]
 
-    trip_id = add_trip(user_ids["worker"], client_id, "Koti", "Kauppa")
+    trip_id = add_trip(user_ids.access("worker"), client_id, "Koti", "Kauppa")
     inactive_id = user_ids["inactive"]
     missing_id = user_ids["admin"] + user_ids["worker"] + 1000
 
     with pytest.raises(PermissionError):
-        add_trip(inactive_id, client_id, "Koti", "Apteekki")
+        add_trip(user_ids.access("inactive"), client_id, "Koti", "Apteekki")
 
     with pytest.raises(ValueError, match="User not found"):
-        update_trip(missing_id, trip_id, {"destination": "Apteekki"})
+        update_trip(
+            make_access(missing_id, user_ids.organization_id),
+            trip_id,
+            {"destination": "Apteekki"}
+        )
 
     with pytest.raises(PermissionError):
-        delete_trip(inactive_id, trip_id)
+        delete_trip(user_ids.access("inactive"), trip_id)
 
     # Nothing was saved, and the trip was not deleted
     cursor.execute("SELECT id, destination, updated_by_user_id FROM trips")

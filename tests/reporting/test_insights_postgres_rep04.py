@@ -31,7 +31,14 @@ def test_postgres_insights_use_worker_scope_and_do_not_invent_history(report_dat
     period = ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False, "month")
     previous = ReportPeriod(date(2026, 2, 1), date(2026, 2, 28), False, "month")
     now = datetime(2026, 4, 2, tzinfo=timezone.utc)
-    engine = ReportEngine(reporting_source.PostgresReportDataSource())
+    # One source per actor: a source is bound to the access of its actor
+    engine = ReportEngine(reporting_source.PostgresReportDataSource(user_ids.access("worker")))
+    other_engine = ReportEngine(
+        reporting_source.PostgresReportDataSource(user_ids.access("other_worker"))
+    )
+    admin_engine = ReportEngine(
+        reporting_source.PostgresReportDataSource(user_ids.access("admin"))
+    )
     report = engine.generate(ReportRequest(worker, period))
     assert report.completed_visit_count == 1
     assert report.coverage_known is False
@@ -44,18 +51,18 @@ def test_postgres_insights_use_worker_scope_and_do_not_invent_history(report_dat
     assert "INSUFFICIENT_DATA" in rule_ids
     assert "SERVICE_VALUE_GROWTH" not in rule_ids
     assert "SERVICE_VALUE_DECLINE" not in rule_ids
-    other_insights = engine.generate_insights(ReportRequest(other, period),
-                                              history_periods=(previous,), now=now)
+    other_insights = other_engine.generate_insights(ReportRequest(other, period),
+                                                    history_periods=(previous,), now=now)
     other_ids = set()
     for insight in other_insights:
         other_ids.add(insight.rule_id)
     assert "MISSING_VISIT_DATA" not in other_ids
     assert "INSUFFICIENT_DATA" in other_ids
     admin = user_ids["admin"]
-    admin_report = engine.generate(ReportRequest(admin, period))
+    admin_report = admin_engine.generate(ReportRequest(admin, period))
     assert admin_report.completed_visit_count == 2
-    admin_insights = engine.generate_insights(ReportRequest(admin, period),
-                                              history_periods=(previous,), now=now)
+    admin_insights = admin_engine.generate_insights(ReportRequest(admin, period),
+                                                    history_periods=(previous,), now=now)
     admin_ids = set()
     for insight in admin_insights:
         admin_ids.add(insight.rule_id)

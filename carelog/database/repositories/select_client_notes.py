@@ -12,6 +12,7 @@ NOTE_DAY_SQL = """
 
 def select_client_notes(
     cursor: Cursor,
+    organization_id: int,
     client_id: int,
     owner_user_id: int | None = None,
     start_date: date | None = None,
@@ -24,10 +25,12 @@ def select_client_notes(
         FROM visit_notes AS n
         JOIN visits AS v
           ON v.id = n.visit_id
+         AND v.organization_id = n.organization_id
         WHERE v.client_id = %s
+        AND n.organization_id = %s
     """
 
-    values = [client_id]
+    values = [client_id, organization_id]
 
     # With owner_user_id only the notes of that worker's visits are
     # returned. Access follows visits.user_id, not the note's creator.

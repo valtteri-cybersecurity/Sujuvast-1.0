@@ -12,6 +12,7 @@ ALLOWED_FIELDS = (
 
 def select_expense_for_update(
     cursor: Cursor,
+    organization_id: int,
     expense_id: int,
     owner_user_id: int | None = None
 ) -> dict | None:
@@ -26,9 +27,10 @@ def select_expense_for_update(
                user_id
         FROM expenses
         WHERE id = %s
+        AND organization_id = %s
     """
 
-    values = [expense_id]
+    values = [expense_id, organization_id]
 
     if owner_user_id is not None:
         sql += " AND user_id = %s"
@@ -54,6 +56,7 @@ def select_expense_for_update(
 
 def update_expense_record(
     cursor: Cursor,
+    organization_id: int,
     updated_by_user_id: int,
     expense_id: int,
     changes: dict
@@ -67,10 +70,10 @@ def update_expense_record(
         """
         SELECT id
         FROM expenses
-        WHERE id = %s
+        WHERE id = %s AND organization_id = %s
         FOR UPDATE
         """,
-        (expense_id,)
+        (expense_id, organization_id)
     )
 
     if cursor.fetchone() is None:
@@ -99,9 +102,10 @@ def update_expense_record(
 
     sql = "UPDATE expenses SET "
     sql += ", ".join(updates)
-    sql += " WHERE id = %s"
+    sql += " WHERE id = %s AND organization_id = %s"
 
     values.append(expense_id)
+    values.append(organization_id)
 
     cursor.execute(sql, tuple(values))
 

@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def select_visit_trip_legs(
     cursor: Cursor,
+    organization_id: int,
     visit_id: int,
     owner_user_id: int | None = None
 ) -> list[dict]:
@@ -15,10 +16,12 @@ def select_visit_trip_legs(
         FROM visit_trip_legs AS l
         JOIN visits AS v
           ON v.id = l.visit_id
+         AND v.organization_id = l.organization_id
         WHERE l.visit_id = %s
+        AND l.organization_id = %s
     """
 
-    values = [visit_id]
+    values = [visit_id, organization_id]
 
     if owner_user_id is not None:
         sql += " AND v.user_id = %s"

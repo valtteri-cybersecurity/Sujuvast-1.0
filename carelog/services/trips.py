@@ -11,12 +11,15 @@ from carelog.database.repositories.update_trip import (
     ALLOWED_FIELDS,
     update_trip_record,
 )
-from carelog.services.user_validation import get_active_user, get_owner_filter, validate_user_id
+from carelog.services.authorization import authorize_read, authorize_write, validate_access
+from carelog.services.user_validation import get_owner_filter
 from carelog.services.text_validation import reject_null_character
 from carelog.services.exceptions import ClientNotFoundError, InputValidationError
 
-# The foreign key from trips.client_id to clients.id
-TRIP_CLIENT_CONSTRAINT = "trips_client_id_fkey"
+# The foreign keys of trips.client_id: to clients.id, and the one that keeps
+# the trip in the organization of its client. A client of another
+# organization violates the second one and looks like a missing client.
+TRIP_CLIENT_CONSTRAINTS = ("trips_client_id_fkey", "fk_trips_organization_client")
 
 def validate_distance_km(
     distance_km: Decimal | int | float | None
@@ -169,17 +172,17 @@ def calculate_trip_distance(legs: list[dict]) -> Decimal | None:
 
 
 def add_trip(
-    actor_user_id: int,
+    access,
     client_id: int,
     start_location: str,
     destination: str,
     distance_km: Decimal | int | float | None = None
 ) -> int:
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Client ID validation
     # The foreign key in the database checks that the client exists.
@@ -233,12 +236,13 @@ def add_trip(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
 
         try:
             trip_id = insert_trip(
                 cursor,
-                actor_user_id,
+                actor["organization_id"],
+                actor["id"],
                 client_id,
                 start_location,
                 destination,
@@ -247,7 +251,7 @@ def add_trip(
         except ForeignKeyViolation as error:
             # Only a missing client is translated. Every other database
             # error is passed on unchanged.
-            if error.diag.constraint_name != TRIP_CLIENT_CONSTRAINT:
+            if error.diag.constraint_name not in TRIP_CLIENT_CONSTRAINTS:
                 raise
 
             raise ClientNotFoundError("Client not found") from error
@@ -269,16 +273,16 @@ def add_trip(
             connection.close()
 
 
-def get_trip(actor_user_id: int, trip_id: int) -> dict | None:
+def get_trip(access, trip_id: int) -> dict | None:
 
     # Saved trips are shared route suggestions of a client, without an
     # owner: every active admin and worker may read them. The actual
     # mileage of a visit is in visit_trip_legs and belongs to the
     # worker of the visit (see visit_trips.py).
 
-    # Actor validation
+    # Access validation
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Trip ID validation
 
@@ -299,9 +303,9 @@ def get_trip(actor_user_id: int, trip_id: int) -> dict | None:
 
         # Authorization, with the same cursor as the read below
 
-        get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
 
-        trip = select_trip(cursor, trip_id)
+        trip = select_trip(cursor, actor["organization_id"], trip_id)
 
         return trip
 
@@ -313,13 +317,13 @@ def get_trip(actor_user_id: int, trip_id: int) -> dict | None:
             connection.close()
 
 
-def get_trips(actor_user_id: int, client_id: int) -> list[dict]:
+def get_trips(access, client_id: int) -> list[dict]:
 
     # Saved trips are shared, as in get_trip().
 
-    # Actor validation
+    # Access validation
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Client ID validation
 
@@ -340,9 +344,9 @@ def get_trips(actor_user_id: int, client_id: int) -> list[dict]:
 
         # Authorization, with the same cursor as the read below
 
-        get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
 
-        trips = select_trips(cursor, client_id)
+        trips = select_trips(cursor, actor["organization_id"], client_id)
 
         return trips
 
@@ -354,12 +358,12 @@ def get_trips(actor_user_id: int, client_id: int) -> list[dict]:
             connection.close()
 
 
-def update_trip(actor_user_id: int, trip_id: int, changes: dict) -> bool:
+def update_trip(access, trip_id: int, changes: dict) -> bool:
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Trip ID validation
 
@@ -419,11 +423,12 @@ def update_trip(actor_user_id: int, trip_id: int, changes: dict) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
 
         updated = update_trip_record(
             cursor,
-            actor_user_id,
+            actor["organization_id"],
+            actor["id"],
             trip_id,
             validated_changes
         )
@@ -445,12 +450,12 @@ def update_trip(actor_user_id: int, trip_id: int, changes: dict) -> bool:
             connection.close()
 
 
-def delete_trip(actor_user_id: int, trip_id: int) -> bool:
+def delete_trip(access, trip_id: int) -> bool:
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Trip ID validation
 
@@ -469,11 +474,12 @@ def delete_trip(actor_user_id: int, trip_id: int) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
         creator_user_id = get_owner_filter(actor, None)
 
         deleted = delete_trip_record(
             cursor,
+            actor["organization_id"],
             trip_id,
             creator_user_id
         )

@@ -11,7 +11,14 @@ from carelog.database.repositories.insert_visit_trip_leg import (
 )
 from carelog.services.trips import add_trip
 from carelog.services.visit_trips import save_visit_trip
-from tests.postgres_helpers import insert_client, insert_service, insert_user
+from tests.postgres_helpers import (
+    insert_client,
+    insert_service,
+    insert_user,
+    get_test_organization_id,
+    insert_membership,
+    make_access,
+)
 
 
 EXPECTED_TRIP_FIELDS = {"visit_id", "distance_km", "legs"}
@@ -63,14 +70,14 @@ def insert_visit_row(cursor, owner_id, status_value="planned", distance_km=None)
 
     cursor.execute(
         """
-        INSERT INTO visits (
+        INSERT INTO visits (organization_id,
             client_id, service_id, status, planned_week, completed_date,
             distance_km, user_id, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (
+        (get_test_organization_id(cursor),
             client_id,
             service_id,
             status_value,
@@ -90,13 +97,13 @@ def insert_leg_row(cursor, owner_id, visit_id, position, start_location, destina
     # and with a status that the service would not accept.
     cursor.execute(
         """
-        INSERT INTO visit_trip_legs (
+        INSERT INTO visit_trip_legs (organization_id,
             visit_id, position, start_location, destination, distance_km,
             created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         """,
-        (visit_id, position, start_location, destination, distance_km, owner_id),
+        (get_test_organization_id(cursor), visit_id, position, start_location, destination, distance_km, owner_id),
     )
 
 
@@ -128,7 +135,7 @@ def test_get_visit_trip_success_for_worker(
     # Arrange
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
     save_visit_trip(
-        user_ids["worker"],
+        user_ids.access("worker"),
         visit_id,
         [
             make_leg(Decimal("12.50"), "Home", "Pharmacy"),
@@ -165,7 +172,7 @@ def test_get_visit_trip_admin_reads_any_worker_visit(
     api_client, as_user, visit_trips_api_database, migrated_cursor, user_ids
 ):
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
-    save_visit_trip(user_ids["worker"], visit_id, [make_leg(Decimal("4.00"))])
+    save_visit_trip(user_ids.access("worker"), visit_id, [make_leg(Decimal("4.00"))])
 
     response = read_trip(api_client, as_user, user_ids["admin"], visit_id)
 
@@ -269,7 +276,7 @@ def test_get_visit_trip_total_is_exact_decimal_or_null(
     for distance in distances:
         legs.append(make_leg(distance))
 
-    save_visit_trip(user_ids["worker"], visit_id, legs)
+    save_visit_trip(user_ids.access("worker"), visit_id, legs)
 
     response = read_trip(api_client, as_user, user_ids["worker"], visit_id)
 
@@ -282,7 +289,7 @@ def test_get_visit_trip_unknown_leg_distance_is_null_per_leg(
 ):
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
     save_visit_trip(
-        user_ids["worker"],
+        user_ids.access("worker"),
         visit_id,
         [make_leg(Decimal("2.00")), make_leg(None)],
     )
@@ -302,7 +309,7 @@ def test_get_visit_trip_omits_user_and_audit_fields(
     api_client, as_user, visit_trips_api_database, migrated_cursor, user_ids
 ):
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
-    save_visit_trip(user_ids["worker"], visit_id, [make_leg(Decimal("1.00"))])
+    save_visit_trip(user_ids.access("worker"), visit_id, [make_leg(Decimal("1.00"))])
 
     response = read_trip(api_client, as_user, user_ids["worker"], visit_id)
 
@@ -317,7 +324,7 @@ def test_get_visit_trip_worker_other_worker_visit_and_missing_give_same_404(
     api_client, as_user, visit_trips_api_database, migrated_cursor, user_ids
 ):
     other_visit_id = insert_visit_row(migrated_cursor, user_ids["other_worker"])
-    save_visit_trip(user_ids["other_worker"], other_visit_id, [make_leg(Decimal("9.00"))])
+    save_visit_trip(user_ids.access("other_worker"), other_visit_id, [make_leg(Decimal("9.00"))])
 
     other_response = read_trip(api_client, as_user, user_ids["worker"], other_visit_id)
     missing_response = read_trip(api_client, as_user, user_ids["worker"], 2147483647)
@@ -377,6 +384,7 @@ def test_get_visit_trip_inactive_user(
 ):
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
     inactive_id = insert_user(migrated_cursor, f"inactive.trip.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     with as_user(inactive_id):
         response = api_client.get(trip_url(visit_id))
@@ -406,7 +414,7 @@ def test_get_visit_trip_query_parameters_do_not_widen_worker_access(
     api_client, as_user, visit_trips_api_database, migrated_cursor, user_ids
 ):
     other_visit_id = insert_visit_row(migrated_cursor, user_ids["other_worker"])
-    save_visit_trip(user_ids["other_worker"], other_visit_id, [make_leg(Decimal("1.00"))])
+    save_visit_trip(user_ids.access("other_worker"), other_visit_id, [make_leg(Decimal("1.00"))])
 
     with as_user(user_ids["worker"]):
         response = api_client.get(
@@ -422,7 +430,7 @@ def test_get_visit_trip_follows_current_worker_after_reassignment(
     api_client, as_user, visit_trips_api_database, migrated_cursor, user_ids
 ):
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
-    save_visit_trip(user_ids["worker"], visit_id, [make_leg(Decimal("8.00"))])
+    save_visit_trip(user_ids.access("worker"), visit_id, [make_leg(Decimal("8.00"))])
 
     with as_user(user_ids["admin"]):
         change_response = api_client.patch(
@@ -446,7 +454,7 @@ def test_get_visit_trip_changes_no_rows(
     api_client, as_user, visit_trips_api_database, migrated_cursor, user_ids
 ):
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
-    save_visit_trip(user_ids["worker"], visit_id, [make_leg(Decimal("2.50"))])
+    save_visit_trip(user_ids.access("worker"), visit_id, [make_leg(Decimal("2.50"))])
     rows_before = read_table_rows(migrated_cursor)
 
     read_trip(api_client, as_user, user_ids["worker"], visit_id)
@@ -552,7 +560,8 @@ def snapshot_visit_trip(cursor, visit_id):
 
 def arrange_visit_with_legs(cursor, owner_id):
     visit_id = insert_visit_row(cursor, owner_id)
-    save_visit_trip(owner_id, visit_id, [make_leg(Decimal("4.00"), "Old start", "Old end")])
+    owner_access = make_access(owner_id, get_test_organization_id(cursor))
+    save_visit_trip(owner_access, visit_id, [make_leg(Decimal("4.00"), "Old start", "Old end")])
     return visit_id
 
 
@@ -1048,6 +1057,7 @@ def test_put_trip_inactive_user(
     visit_id = arrange_visit_with_legs(migrated_cursor, user_ids["worker"])
     before = snapshot_visit_trip(migrated_cursor, visit_id)
     inactive_id = insert_user(migrated_cursor, f"inactive.put.trip.{role}@example.com", role, False)
+    insert_membership(migrated_cursor, user_ids.organization_id, inactive_id, role)
 
     response = put_trip(api_client, as_user, inactive_id, visit_id, {"legs": [valid_leg()]})
 
@@ -1062,12 +1072,14 @@ def test_put_trip_rollback_when_leg_insert_fails(
     visit_id = arrange_visit_with_legs(migrated_cursor, user_ids["worker"])
     before = snapshot_visit_trip(migrated_cursor, visit_id)
 
-    def failing_second_leg_insert(cursor, created_by_user_id, leg_visit_id, position, start, end, km):
+    def failing_second_leg_insert(
+        cursor, organization_id, created_by_user_id, leg_visit_id, position, start, end, km
+    ):
         if position == 2:
             raise RuntimeError("Simulated leg failure")
 
         return real_insert_visit_trip_leg(
-            cursor, created_by_user_id, leg_visit_id, position, start, end, km
+            cursor, organization_id, created_by_user_id, leg_visit_id, position, start, end, km
         )
 
     monkeypatch.setattr("carelog.services.visit_trips.insert_visit_trip_leg", failing_second_leg_insert)
@@ -1087,7 +1099,7 @@ def test_put_trip_rollback_when_total_update_fails(
     visit_id = arrange_visit_with_legs(migrated_cursor, user_ids["worker"])
     before = snapshot_visit_trip(migrated_cursor, visit_id)
 
-    def failing_total_update(cursor, updated_by_user_id, leg_visit_id, distance_km):
+    def failing_total_update(cursor, organization_id, updated_by_user_id, leg_visit_id, distance_km):
         raise RuntimeError("Simulated total failure")
 
     monkeypatch.setattr("carelog.services.visit_trips.update_visit_distance", failing_total_update)
@@ -1105,7 +1117,7 @@ def test_put_trip_does_not_change_saved_trips(
     api_client, as_user, visit_trips_api_database, migrated_cursor, user_ids
 ):
     client_id = insert_client(migrated_cursor, user_ids["worker"])
-    add_trip(user_ids["admin"], client_id, "Home", "Pharmacy", Decimal("3.00"))
+    add_trip(user_ids.access("admin"), client_id, "Home", "Pharmacy", Decimal("3.00"))
     visit_id = insert_visit_row(migrated_cursor, user_ids["worker"])
     trips_before = read_trips(migrated_cursor)
 

@@ -19,6 +19,7 @@ from carelog.services.exceptions import (
     InvalidUserRoleError,
     UserNotFoundError,
     AdminRequiredError,
+    OrganizationAccessDeniedError,
     InputValidationError,
     ClientNotFoundError,
     ServiceNotFoundError,
@@ -113,5 +114,6 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(InvalidUserRoleError, forbidden_handler)
     app.add_exception_handler(UserNotFoundError, user_not_found_handler)
     app.add_exception_handler(AdminRequiredError, forbidden_handler)
+    app.add_exception_handler(OrganizationAccessDeniedError, forbidden_handler)
     app.add_exception_handler(InputValidationError, input_validation_handler)
     app.add_exception_handler(RequestValidationError, input_validation_handler)

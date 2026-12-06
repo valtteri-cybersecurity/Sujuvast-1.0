@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def select_visit_expenses(
     cursor: Cursor,
+    organization_id: int,
     visit_id: int,
     owner_user_id: int | None = None
 ) -> list[dict]:
@@ -14,9 +15,10 @@ def select_visit_expenses(
                user_id, created_by_user_id, updated_by_user_id, updated_at
         FROM expenses
         WHERE visit_id = %s
+        AND organization_id = %s
     """
 
-    values = [visit_id]
+    values = [visit_id, organization_id]
 
     # With owner_user_id only that worker's expenses are returned. The
     # owner of the expense decides, not the worker of the visit.

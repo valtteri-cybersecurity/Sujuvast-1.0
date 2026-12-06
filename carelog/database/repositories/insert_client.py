@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def insert_client(
     cursor: Cursor,
+    organization_id: int,
     created_by_user_id: int,
     first_name: str,
     last_name: str,
@@ -16,11 +17,11 @@ def insert_client(
 ) -> int:
     cursor.execute(
         """
-        INSERT INTO clients (first_name, last_name, phone, email, street_address, postal_code, city, distance_from_home_km, created_by_user_id)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO clients (organization_id, first_name, last_name, phone, email, street_address, postal_code, city, distance_from_home_km, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (first_name, last_name, phone, email, street_address, postal_code, city, distance_from_home_km, created_by_user_id)
+        (organization_id, first_name, last_name, phone, email, street_address, postal_code, city, distance_from_home_km, created_by_user_id)
     )
 
     # RETURNING id gives the id that PostgreSQL created for the row.

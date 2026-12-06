@@ -8,9 +8,6 @@ import pytest
 from fastapi import status
 
 from carelog.database import postgres_permissions
-from carelog.database.repositories.lock_user_administration import (
-    USER_ADMINISTRATION_LOCK_KEY,
-)
 from carelog.services.clients import add_client
 from carelog.services.exceptions import (
     AdminRequiredError,
@@ -25,7 +22,14 @@ from carelog.services.users import add_user, deactivate_user, update_user
 from carelog.services.visit_notes import add_visit_note, update_visit_note
 from carelog.services.visit_trips import save_visit_trip
 from carelog.services.visits import add_planned_visit, complete_visit
-from tests.postgres_helpers import assert_postgres_error, insert_user, start_in_thread
+from tests.postgres_helpers import (
+    assert_postgres_error,
+    insert_membership,
+    insert_organization,
+    insert_user,
+    make_access,
+    start_in_thread,
+)
 from tests.test_postgres_permissions import app_database, app_users, get_table_owner
 
 
@@ -76,6 +80,14 @@ def pick_user_ids(user_ids, names):
 
 def read_user_rows(cursor):
     cursor.execute(USER_ROWS_SQL)
+    return cursor.fetchall()
+
+
+def read_memberships(cursor):
+    cursor.execute(
+        "SELECT organization_id, user_id, role, is_active, security_version "
+        "FROM organization_memberships ORDER BY organization_id, user_id"
+    )
     return cursor.fetchall()
 
 
@@ -412,10 +424,14 @@ def test_list_users_openapi_contract(api_client):
 
 COUNT_USERS_SQL = "SELECT COUNT(*) FROM users"
 
+# The role is the role of the membership (SEC-V1-02): joined, so a user
+# without a membership is not found either
 STORED_USER_SQL = """
-    SELECT email, display_name, role, is_active
-    FROM users
-    WHERE id = %s
+    SELECT u.email, u.display_name, m.role, u.is_active
+    FROM users AS u
+    JOIN organization_memberships AS m
+      ON m.user_id = u.id
+    WHERE u.id = %s
 """
 
 
@@ -465,6 +481,14 @@ def test_create_user_success(
         True,
     )
     assert count_password_credentials(migrated_cursor, response.json()["id"]) == 0
+
+    # The account is a member of the organization of the admin, and of no other
+    migrated_cursor.execute(
+        "SELECT organization_id, role, is_active FROM organization_memberships "
+        "WHERE user_id = %s",
+        (response.json()["id"],),
+    )
+    assert migrated_cursor.fetchall() == [(user_ids.organization_id, role, True)]
 
 
 def test_create_user_default_role_is_worker(
@@ -778,10 +802,10 @@ def test_concurrent_duplicate_creation_stores_one_account(
     # lets exactly one of them create the account.
     admin_id = user_ids["admin"]
     first_thread, _, first_outcome = start_in_thread(
-        add_user, admin_id, "race.test@example.com", "Race One"
+        add_user, user_ids.access("admin"), "race.test@example.com", "Race One"
     )
     second_thread, _, second_outcome = start_in_thread(
-        add_user, admin_id, "RACE.TEST@example.com", "Race Two"
+        add_user, user_ids.access("admin"), "RACE.TEST@example.com", "Race Two"
     )
     first_thread.join()
     second_thread.join()
@@ -1113,7 +1137,15 @@ def test_get_user_openapi_contract(api_client):
 
 # UPDATE USER TESTS
 
-ACTIVE_ADMIN_COUNT_SQL = "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active"
+ACTIVE_ADMIN_COUNT_SQL = """
+    SELECT COUNT(*)
+    FROM organization_memberships AS m
+    JOIN users AS u
+      ON u.id = m.user_id
+    WHERE m.role = 'admin'
+      AND m.is_active
+      AND u.is_active
+"""
 
 UPDATED_AT_BEFORE_USER_SQL = "UPDATE users SET updated_at = %s::timestamptz WHERE id = %s"
 
@@ -1131,12 +1163,23 @@ def count_active_admins(cursor):
     return cursor.fetchone()[0]
 
 
-def hold_user_administration_lock(connect_to_test_postgres, database):
-    # A separate connection takes the lock and keeps its transaction open,
-    # so the service calls of the test wait for it. The lock is released
-    # when the holder commits.
+def insert_member(cursor, organization_id, email, role, is_active=True):
+    # A new account with an active membership in the organization
+    user_id = insert_user(cursor, email, role, is_active)
+    insert_membership(cursor, organization_id, user_id, role)
+    return user_id
+
+
+def hold_user_administration_lock(connect_to_test_postgres, database, organization_id):
+    # A separate connection takes the lock of the organization (the row that
+    # lock_organization writes) and keeps its transaction open, so the
+    # service calls of the test wait for it. The lock is released when the
+    # holder commits.
     holder = connect_to_test_postgres(database=database)
-    holder.execute("SELECT pg_advisory_xact_lock(%s)", (USER_ADMINISTRATION_LOCK_KEY,))
+    holder.execute(
+        "UPDATE organizations SET security_version = security_version + 1 WHERE id = %s",
+        (organization_id,),
+    )
     return holder
 
 
@@ -1160,7 +1203,7 @@ def wait_until_lock_waiters(cursor, expected_count, timeout_seconds=10):
 
         time.sleep(0.02)
 
-    pytest.fail("The service calls did not wait for the user administration lock")
+    pytest.fail("The service calls did not wait for the organization lock")
 
 
 @pytest.mark.parametrize(
@@ -1563,7 +1606,9 @@ def test_inactive_admin_does_not_count_as_active_admin(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     admin_id = user_ids["admin"]
-    insert_user(migrated_cursor, "inactive.admin.test@example.com", "admin", False)
+    insert_member(
+        migrated_cursor, user_ids.organization_id, "inactive.admin.test@example.com", "admin", False
+    )
     before = read_user_rows(migrated_cursor)
 
     with as_user(admin_id):
@@ -1593,7 +1638,9 @@ def test_admin_can_demote_self_when_another_active_admin_exists(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     admin_id = user_ids["admin"]
-    second_admin_id = insert_user(migrated_cursor, "second.admin.test@example.com", "admin")
+    second_admin_id = insert_member(
+        migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
+    )
 
     with as_user(admin_id):
         response = patch_user(api_client, admin_id, {"role": "worker"})
@@ -1617,7 +1664,9 @@ def test_admin_can_demote_other_admin_then_is_last(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     admin_id = user_ids["admin"]
-    second_admin_id = insert_user(migrated_cursor, "second.admin.test@example.com", "admin")
+    second_admin_id = insert_member(
+        migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
+    )
 
     with as_user(admin_id):
         demote_other = patch_user(api_client, second_admin_id, {"role": "worker"})
@@ -1642,8 +1691,8 @@ def test_demoting_inactive_admin_is_allowed(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     admin_id = user_ids["admin"]
-    inactive_admin_id = insert_user(
-        migrated_cursor, "inactive.admin.test@example.com", "admin", False
+    inactive_admin_id = insert_member(
+        migrated_cursor, user_ids.organization_id, "inactive.admin.test@example.com", "admin", False
     )
 
     with as_user(admin_id):
@@ -1708,23 +1757,27 @@ def test_concurrent_demotions_leave_one_active_admin(
     # Both demotions wait for the lock held by the test. The lock then lets
     # one of them finish first, so the other sees the change.
     admin_id = user_ids["admin"]
-    second_admin_id = insert_user(migrated_cursor, "second.admin.test@example.com", "admin")
+    second_admin_id = insert_member(
+        migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
+    )
     database = migrated_cursor.connection.info.dbname
-    holder = hold_user_administration_lock(connect_to_test_postgres, database)
+    holder = hold_user_administration_lock(
+        connect_to_test_postgres, database, user_ids.organization_id
+    )
 
     if mode == "each_other":
         first_thread, _, first_outcome = start_in_thread(
-            update_user, admin_id, second_admin_id, {"role": "worker"}
+            update_user, user_ids.access("admin"), second_admin_id, {"role": "worker"}
         )
         second_thread, _, second_outcome = start_in_thread(
-            update_user, second_admin_id, admin_id, {"role": "worker"}
+            update_user, make_access(second_admin_id, user_ids.organization_id), admin_id, {"role": "worker"}
         )
     else:
         first_thread, _, first_outcome = start_in_thread(
-            update_user, admin_id, admin_id, {"role": "worker"}
+            update_user, user_ids.access("admin"), admin_id, {"role": "worker"}
         )
         second_thread, _, second_outcome = start_in_thread(
-            update_user, second_admin_id, second_admin_id, {"role": "worker"}
+            update_user, make_access(second_admin_id, user_ids.organization_id), second_admin_id, {"role": "worker"}
         )
 
     try:
@@ -1761,25 +1814,34 @@ def test_admin_demoted_while_waiting_for_lock_is_rejected(
 ):
     admin_id = user_ids["admin"]
     worker_id = user_ids["worker"]
-    insert_user(migrated_cursor, "second.admin.test@example.com", "admin")
+    insert_member(
+        migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
+    )
     database = migrated_cursor.connection.info.dbname
     users_before = count_users(migrated_cursor)
-    holder = hold_user_administration_lock(connect_to_test_postgres, database)
+    holder = hold_user_administration_lock(
+        connect_to_test_postgres, database, user_ids.organization_id
+    )
 
     if operation == "update":
         waiting_thread, _, outcome = start_in_thread(
-            update_user, admin_id, worker_id, {"display_name": "Waiting Change"}
+            update_user, user_ids.access("admin"), worker_id, {"display_name": "Waiting Change"}
         )
     else:
         waiting_thread, _, outcome = start_in_thread(
-            add_user, admin_id, "waiting.new.test@example.com", "Waiting New"
+            add_user, user_ids.access("admin"), "waiting.new.test@example.com", "Waiting New"
         )
 
     try:
         wait_until_lock_waiters(migrated_cursor, 1)
     finally:
         # The admin is demoted while the call waits, then the lock is released
-        holder.execute("UPDATE users SET role = 'worker' WHERE id = %s", (admin_id,))
+        holder.execute(
+            "UPDATE organization_memberships SET role = 'worker', "
+            "security_version = security_version + 1, fence_version = fence_version + 1 "
+            "WHERE user_id = %s",
+            (admin_id,),
+        )
         holder.commit()
         holder.close()
         waiting_thread.join()
@@ -1958,7 +2020,9 @@ def test_deactivate_other_admin_is_allowed(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     admin_id = user_ids["admin"]
-    second_admin_id = insert_user(migrated_cursor, "second.admin.test@example.com", "admin")
+    second_admin_id = insert_member(
+        migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
+    )
 
     with as_user(admin_id):
         response = deactivate_request(api_client, second_admin_id)
@@ -1979,7 +2043,9 @@ def test_admin_cannot_deactivate_own_account_even_with_other_admins(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     admin_id = user_ids["admin"]
-    insert_user(migrated_cursor, "second.admin.test@example.com", "admin")
+    insert_member(
+        migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
+    )
     before = read_user_keep_columns(migrated_cursor)
 
     with as_user(admin_id):
@@ -2100,28 +2166,30 @@ def test_deactivate_keeps_historical_data_readable(
 ):
     worker_id = user_ids["worker"]
     admin_id = user_ids["admin"]
+    admin_access = user_ids.access("admin")
+    worker_access = user_ids.access("worker")
 
     # The worker's records: a planned and a completed visit with legs, a trip,
     # an expense and a note with edit history
-    client_id = add_client(admin_id, "Hilma", "Testi")
-    service_id = add_service(admin_id, "Kauppa-asiointi", default_hourly_rate=Decimal("30.00"))
+    client_id = add_client(admin_access, "Hilma", "Testi")
+    service_id = add_service(admin_access, "Kauppa-asiointi", default_hourly_rate=Decimal("30.00"))
     planned_visit_id = add_planned_visit(
-        worker_id, client_id, service_id, planned_date=date(2026, 11, 20)
+        worker_access, client_id, service_id, planned_date=date(2026, 11, 20)
     )
     completed_visit_id = add_planned_visit(
-        worker_id, client_id, service_id, planned_date=date(2026, 11, 21)
+        worker_access, client_id, service_id, planned_date=date(2026, 11, 21)
     )
     complete_visit(
-        worker_id, completed_visit_id, completed_date=date(2026, 11, 21), duration_minutes=60
+        worker_access, completed_visit_id, completed_date=date(2026, 11, 21), duration_minutes=60
     )
     legs = [{"start_location": "Koti", "destination": "Kauppa", "distance_km": Decimal("3.20")}]
-    save_visit_trip(worker_id, completed_visit_id, legs)
-    trip_id = add_trip(worker_id, client_id, "Koti", "Kauppa", Decimal("3.20"))
+    save_visit_trip(worker_access, completed_visit_id, legs)
+    trip_id = add_trip(worker_access, client_id, "Koti", "Kauppa", Decimal("3.20"))
     expense_id = add_expense(
-        worker_id, date(2026, 11, 21), Decimal("12.50"), "customer", visit_id=completed_visit_id
+        worker_access, date(2026, 11, 21), Decimal("12.50"), "customer", visit_id=completed_visit_id
     )
-    note_id = add_visit_note(worker_id, completed_visit_id, "Muistiinpano")
-    update_visit_note(admin_id, note_id, "Muutettu muistiinpano")
+    note_id = add_visit_note(worker_access, completed_visit_id, "Muistiinpano")
+    update_visit_note(admin_access, note_id, "Muutettu muistiinpano")
 
     rows_before = read_all_table_rows(migrated_cursor)
 
@@ -2159,9 +2227,11 @@ def test_deactivated_worker_cannot_be_given_a_visit(
 ):
     admin_id = user_ids["admin"]
     worker_id = user_ids["worker"]
-    client_id = add_client(admin_id, "Hilma", "Testi")
-    service_id = add_service(admin_id, "Kauppa-asiointi")
-    visit_id = add_planned_visit(admin_id, client_id, service_id, planned_date=date(2026, 11, 20))
+    client_id = add_client(user_ids.access("admin"), "Hilma", "Testi")
+    service_id = add_service(user_ids.access("admin"), "Kauppa-asiointi")
+    visit_id = add_planned_visit(
+        user_ids.access("admin"), client_id, service_id, planned_date=date(2026, 11, 20)
+    )
 
     with as_user(admin_id):
         deactivate_response = deactivate_request(api_client, worker_id)
@@ -2306,29 +2376,31 @@ def fill_path(template, path_values):
     return path
 
 
-def create_route_fixtures(admin_id, worker_id, migrated_cursor):
+def create_route_fixtures(user_ids, migrated_cursor):
     # The worker's records are made while the worker is still active.
-    client_id = add_client(admin_id, "Hilma", "Testi")
-    service_id = add_service(admin_id, "Kauppa-asiointi", default_hourly_rate=Decimal("30.00"))
+    admin_access = user_ids.access("admin")
+    worker_access = user_ids.access("worker")
+    client_id = add_client(admin_access, "Hilma", "Testi")
+    service_id = add_service(admin_access, "Kauppa-asiointi", default_hourly_rate=Decimal("30.00"))
     planned_visit_id = add_planned_visit(
-        worker_id, client_id, service_id, planned_date=date(2026, 11, 20)
+        worker_access, client_id, service_id, planned_date=date(2026, 11, 20)
     )
     completed_visit_id = add_planned_visit(
-        worker_id, client_id, service_id, planned_date=date(2026, 11, 21)
+        worker_access, client_id, service_id, planned_date=date(2026, 11, 21)
     )
     complete_visit(
-        worker_id, completed_visit_id, completed_date=date(2026, 11, 21), duration_minutes=60
+        worker_access, completed_visit_id, completed_date=date(2026, 11, 21), duration_minutes=60
     )
-    trip_id = add_trip(worker_id, client_id, "Koti", "Kauppa", Decimal("3.20"))
-    delete_trip_id = add_trip(worker_id, client_id, "Koti", "Kirjasto", Decimal("1.10"))
+    trip_id = add_trip(worker_access, client_id, "Koti", "Kauppa", Decimal("3.20"))
+    delete_trip_id = add_trip(worker_access, client_id, "Koti", "Kirjasto", Decimal("1.10"))
     expense_id = add_expense(
-        worker_id, date(2026, 11, 21), Decimal("12.50"), "customer", visit_id=completed_visit_id
+        worker_access, date(2026, 11, 21), Decimal("12.50"), "customer", visit_id=completed_visit_id
     )
-    note_id = add_visit_note(worker_id, completed_visit_id, "Muistiinpano")
+    note_id = add_visit_note(worker_access, completed_visit_id, "Muistiinpano")
 
     return {
-        "admin": admin_id,
-        "worker": worker_id,
+        "admin": user_ids["admin"],
+        "worker": user_ids["worker"],
         "client": client_id,
         "service": service_id,
         "planned_visit": planned_visit_id,
@@ -2343,7 +2415,7 @@ def create_route_fixtures(admin_id, worker_id, migrated_cursor):
 def test_deactivated_user_gets_forbidden_on_every_api_route(
     api_client, as_user, all_services_database, user_ids, migrated_cursor
 ):
-    ids = create_route_fixtures(user_ids["admin"], user_ids["worker"], migrated_cursor)
+    ids = create_route_fixtures(user_ids, migrated_cursor)
 
     with as_user(user_ids["admin"]):
         deactivate_response = deactivate_request(api_client, user_ids["worker"])
@@ -2395,12 +2467,20 @@ def test_deactivate_user_concurrent_admins_deactivating_each_other(
 ):
     # The lock makes one call wait until the other has committed
     admin_id = user_ids["admin"]
-    second_admin_id = insert_user(migrated_cursor, "second.admin.test@example.com", "admin")
+    second_admin_id = insert_member(
+        migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
+    )
     database = migrated_cursor.connection.info.dbname
-    holder = hold_user_administration_lock(connect_to_test_postgres, database)
+    holder = hold_user_administration_lock(
+        connect_to_test_postgres, database, user_ids.organization_id
+    )
 
-    first_thread, _, first_outcome = start_in_thread(deactivate_user, admin_id, second_admin_id)
-    second_thread, _, second_outcome = start_in_thread(deactivate_user, second_admin_id, admin_id)
+    first_thread, _, first_outcome = start_in_thread(
+        deactivate_user, user_ids.access("admin"), second_admin_id
+    )
+    second_thread, _, second_outcome = start_in_thread(
+        deactivate_user, make_access(second_admin_id, user_ids.organization_id), admin_id
+    )
 
     try:
         wait_until_lock_waiters(migrated_cursor, 2)
@@ -2430,15 +2510,19 @@ def test_deactivate_user_races_with_role_demotion_of_other_admin(
 ):
     # One admin deactivates the other while the other demotes the first
     admin_id = user_ids["admin"]
-    second_admin_id = insert_user(migrated_cursor, "second.admin.test@example.com", "admin")
+    second_admin_id = insert_member(
+        migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
+    )
     database = migrated_cursor.connection.info.dbname
-    holder = hold_user_administration_lock(connect_to_test_postgres, database)
+    holder = hold_user_administration_lock(
+        connect_to_test_postgres, database, user_ids.organization_id
+    )
 
     deactivate_thread, _, deactivate_outcome = start_in_thread(
-        deactivate_user, admin_id, second_admin_id
+        deactivate_user, user_ids.access("admin"), second_admin_id
     )
     demote_thread, _, demote_outcome = start_in_thread(
-        update_user, second_admin_id, admin_id, {"role": "worker"}
+        update_user, make_access(second_admin_id, user_ids.organization_id), admin_id, {"role": "worker"}
     )
 
     try:
@@ -2471,10 +2555,16 @@ def test_concurrent_repeated_deactivation_succeeds_for_both_calls(
     admin_id = user_ids["admin"]
     worker_id = user_ids["worker"]
     database = migrated_cursor.connection.info.dbname
-    holder = hold_user_administration_lock(connect_to_test_postgres, database)
+    holder = hold_user_administration_lock(
+        connect_to_test_postgres, database, user_ids.organization_id
+    )
 
-    first_thread, _, first_outcome = start_in_thread(deactivate_user, admin_id, worker_id)
-    second_thread, _, second_outcome = start_in_thread(deactivate_user, admin_id, worker_id)
+    first_thread, _, first_outcome = start_in_thread(
+        deactivate_user, user_ids.access("admin"), worker_id
+    )
+    second_thread, _, second_outcome = start_in_thread(
+        deactivate_user, user_ids.access("admin"), worker_id
+    )
 
     try:
         wait_until_lock_waiters(migrated_cursor, 2)
@@ -2525,3 +2615,222 @@ def test_deactivate_user_with_application_account(
         )
 
     assert count_users(cursor) == 4
+
+
+# ORGANIZATION ISOLATION (SEC-V1-02)
+
+
+@pytest.fixture
+def other_organization(migrated_cursor, user_ids):
+    # A second organization with its own admin and worker
+    organization_id = insert_organization(migrated_cursor, "Other organization")
+    admin_id = insert_member(
+        migrated_cursor, organization_id, "other.org.admin.test@example.com", "admin"
+    )
+    worker_id = insert_member(
+        migrated_cursor, organization_id, "other.org.worker.test@example.com", "worker"
+    )
+
+    return {"id": organization_id, "admin": admin_id, "worker": worker_id}
+
+
+def test_list_users_shows_only_the_members_of_the_organization(
+    api_client, as_user, users_api_database, user_ids, other_organization
+):
+    with as_user(user_ids["admin"]):
+        own_response = api_client.get(USERS_URL)
+
+    with as_user(other_organization["admin"], other_organization["id"]):
+        other_response = api_client.get(USERS_URL)
+
+    assert own_response.status_code == status.HTTP_200_OK
+    assert collect_ids(own_response.json()) == pick_user_ids(
+        user_ids, ["admin", "worker", "other_worker", "inactive"]
+    )
+
+    assert other_response.status_code == status.HTTP_200_OK
+    assert collect_ids(other_response.json()) == [
+        other_organization["admin"],
+        other_organization["worker"],
+    ]
+
+
+def test_users_of_another_organization_are_not_found_and_not_changed(
+    api_client, as_user, users_api_database, user_ids, migrated_cursor, other_organization
+):
+    foreign_id = other_organization["worker"]
+    foreign_admin_id = other_organization["admin"]
+    before = read_user_rows(migrated_cursor)
+    memberships_before = read_memberships(migrated_cursor)
+
+    with as_user(user_ids["admin"]):
+        read_response = api_client.get(user_url(foreign_id))
+        update_response = patch_user(api_client, foreign_id, {"display_name": "Taken Over"})
+        role_response = patch_user(api_client, foreign_admin_id, {"role": "worker"})
+        deactivate_response = deactivate_request(api_client, foreign_id)
+        missing_response = api_client.get(user_url(999999))
+
+    # The same answer as for an account that does not exist
+    assert read_response.status_code == status.HTTP_404_NOT_FOUND
+    assert read_response.json() == NOT_FOUND_BODY
+    assert read_response.text == missing_response.text
+    assert update_response.status_code == status.HTTP_404_NOT_FOUND
+    assert update_response.json() == NOT_FOUND_BODY
+    assert role_response.status_code == status.HTTP_404_NOT_FOUND
+    assert deactivate_response.status_code == status.HTTP_404_NOT_FOUND
+    assert deactivate_response.json() == NOT_FOUND_BODY
+
+    assert read_user_rows(migrated_cursor) == before
+    assert read_memberships(migrated_cursor) == memberships_before
+
+
+def test_admin_cannot_use_the_users_api_of_an_organization_without_membership(
+    api_client, as_user, users_api_database, user_ids, migrated_cursor, other_organization
+):
+    before = read_user_rows(migrated_cursor)
+    memberships_before = read_memberships(migrated_cursor)
+
+    # An admin of the test organization, but the request is for the other one
+    with as_user(user_ids["admin"], other_organization["id"]):
+        list_response = api_client.get(USERS_URL)
+        read_response = api_client.get(user_url(other_organization["worker"]))
+        create_response = post_user(api_client, make_user_body())
+        update_response = patch_user(
+            api_client, other_organization["worker"], {"display_name": "Taken Over"}
+        )
+        deactivate_response = deactivate_request(api_client, other_organization["worker"])
+
+    for response in (
+        list_response,
+        read_response,
+        create_response,
+        update_response,
+        deactivate_response,
+    ):
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.json() == {"detail": "Forbidden"}
+
+    assert read_user_rows(migrated_cursor) == before
+    assert read_memberships(migrated_cursor) == memberships_before
+
+
+def test_worker_of_another_organization_reads_only_their_own_account(
+    api_client, as_user, users_api_database, user_ids, other_organization
+):
+    with as_user(other_organization["worker"], other_organization["id"]):
+        own_response = api_client.get(user_url(other_organization["worker"]))
+        foreign_response = api_client.get(user_url(user_ids["worker"]))
+
+    assert own_response.status_code == status.HTTP_200_OK
+    assert own_response.json()["id"] == other_organization["worker"]
+    assert foreign_response.status_code == status.HTTP_404_NOT_FOUND
+    assert foreign_response.json() == NOT_FOUND_BODY
+
+
+def test_role_belongs_to_the_membership_of_the_organization(
+    api_client, as_user, users_api_database, user_ids, migrated_cursor, other_organization
+):
+    # The worker of the test organization is also an admin of the other one.
+    # Changing the role in one organization does not change the other.
+    worker_id = user_ids["worker"]
+    insert_membership(migrated_cursor, other_organization["id"], worker_id, "admin")
+
+    with as_user(user_ids["admin"]):
+        response = patch_user(api_client, worker_id, {"role": "admin"})
+
+    assert response.status_code == status.HTTP_204_NO_CONTENT
+
+    migrated_cursor.execute(
+        "SELECT organization_id, role FROM organization_memberships "
+        "WHERE user_id = %s ORDER BY organization_id",
+        (worker_id,),
+    )
+    assert migrated_cursor.fetchall() == [
+        (user_ids.organization_id, "admin"),
+        (other_organization["id"], "admin"),
+    ]
+
+    with as_user(user_ids["admin"]):
+        back_response = patch_user(api_client, worker_id, {"role": "worker"})
+
+    assert back_response.status_code == status.HTTP_204_NO_CONTENT
+
+    migrated_cursor.execute(
+        "SELECT organization_id, role FROM organization_memberships "
+        "WHERE user_id = %s ORDER BY organization_id",
+        (worker_id,),
+    )
+    assert migrated_cursor.fetchall() == [
+        (user_ids.organization_id, "worker"),
+        (other_organization["id"], "admin"),
+    ]
+
+
+def test_shared_account_data_cannot_be_changed_by_one_organization(
+    api_client, as_user, users_api_database, user_ids, migrated_cursor, other_organization
+):
+    # The email and the name of an account are shared by all of its
+    # organizations, so an admin of one of them cannot rewrite them.
+    worker_id = user_ids["worker"]
+    insert_membership(migrated_cursor, other_organization["id"], worker_id, "worker")
+    before = read_user_rows(migrated_cursor)
+
+    with as_user(user_ids["admin"]):
+        response = patch_user(api_client, worker_id, {"display_name": "Rewritten"})
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert response.json() == {"detail": "Forbidden"}
+    assert read_user_rows(migrated_cursor) == before
+
+
+def test_deactivation_ends_only_the_membership_of_the_organization(
+    api_client, as_user, users_api_database, user_ids, migrated_cursor, other_organization
+):
+    worker_id = user_ids["worker"]
+    insert_membership(migrated_cursor, other_organization["id"], worker_id, "worker")
+
+    with as_user(user_ids["admin"]):
+        response = deactivate_request(api_client, worker_id)
+
+    assert response.status_code == status.HTTP_204_NO_CONTENT
+
+    # The account stays active for the other organization
+    assert read_is_active(migrated_cursor, worker_id) is True
+
+    migrated_cursor.execute(
+        "SELECT organization_id, is_active FROM organization_memberships "
+        "WHERE user_id = %s ORDER BY organization_id",
+        (worker_id,),
+    )
+    assert migrated_cursor.fetchall() == [
+        (user_ids.organization_id, False),
+        (other_organization["id"], True),
+    ]
+
+    # The membership is gone, so the worker cannot act in the test organization
+    with as_user(worker_id):
+        refused = api_client.get(user_url(worker_id))
+
+    assert refused.status_code == status.HTTP_403_FORBIDDEN
+    assert refused.json() == {"detail": "Forbidden"}
+
+    with as_user(worker_id, other_organization["id"]):
+        allowed = api_client.get(user_url(worker_id))
+
+    assert allowed.status_code == status.HTTP_200_OK
+
+
+def test_last_active_admin_rule_is_per_organization(
+    api_client, as_user, users_api_database, user_ids, migrated_cursor, other_organization
+):
+    # The admin of the other organization does not count in this one
+    admin_id = user_ids["admin"]
+    insert_membership(migrated_cursor, other_organization["id"], admin_id, "admin")
+    before = read_memberships(migrated_cursor)
+
+    with as_user(admin_id):
+        response = patch_user(api_client, admin_id, {"role": "worker"})
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": "Invalid input"}
+    assert read_memberships(migrated_cursor) == before

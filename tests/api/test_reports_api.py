@@ -10,7 +10,10 @@ from carelog.database.repositories.select_visit_report_rows import (
 )
 from carelog.services.expenses import add_expense, update_expense
 from carelog.services.visit_trips import save_visit_trip
-from tests.postgres_helpers import insert_client
+from tests.postgres_helpers import (
+    insert_client,
+    get_test_organization_id,
+)
 
 
 REPORT_URL = "/api/v1/reports/work-hours"
@@ -128,8 +131,8 @@ def get_report(api_client, params):
 
 def insert_named_service(cursor, name, user_id):
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        (name, user_id),
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (get_test_organization_id(cursor), name, user_id),
     )
     return cursor.fetchone()[0]
 
@@ -164,15 +167,15 @@ def insert_report_visit(
 
     cursor.execute(
         """
-        INSERT INTO visits (
+        INSERT INTO visits (organization_id,
             client_id, service_id, user_id, created_by_user_id, status,
             planned_week, planned_date, planned_at, started_at, completed_date,
             planned_duration_minutes, duration_minutes, distance_km, price
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (
+        (get_test_organization_id(cursor),
             client_id,
             service_id,
             worker_id,
@@ -1047,10 +1050,10 @@ def get_mileage(api_client, params):
     return api_client.get(MILEAGE_URL, params=params)
 
 
-def save_one_leg(worker_id, visit_id, distance_km):
+def save_one_leg(access, visit_id, distance_km):
     # One leg of the given distance, saved with the service of the app
     return save_visit_trip(
-        worker_id,
+        access,
         visit_id,
         [{"start_location": "Home", "destination": "Client", "distance_km": distance_km}],
     )
@@ -1071,7 +1074,7 @@ def insert_mileage_scenario(cursor, user_ids):
         cursor, worker_id, home_help, "completed", completed_date=date(2026, 3, 5),
     )
     save_visit_trip(
-        worker_id,
+        user_ids.access("worker"),
         legs_visit_id,
         [
             {"start_location": "Home", "destination": "Client A", "distance_km": Decimal("10.10")},
@@ -1103,7 +1106,7 @@ def insert_mileage_scenario(cursor, user_ids):
     planned_visit_id = insert_report_visit(
         cursor, worker_id, home_help, "planned", planned_date=date(2026, 3, 10),
     )
-    save_one_leg(worker_id, planned_visit_id, Decimal("5.00"))
+    save_one_leg(user_ids.access("worker"), planned_visit_id, Decimal("5.00"))
     insert_report_visit(
         cursor, worker_id, home_help, "cancelled",
         planned_date=date(2026, 3, 12), distance_km=Decimal("7.00"),
@@ -1119,7 +1122,7 @@ def insert_mileage_scenario(cursor, user_ids):
     bert_visit_id = insert_report_visit(
         cursor, other_id, home_help, "completed", completed_date=date(2026, 3, 23),
     )
-    save_one_leg(other_id, bert_visit_id, Decimal("3.33"))
+    save_one_leg(user_ids.access("other_worker"), bert_visit_id, Decimal("3.33"))
 
     return {"home_help": home_help, "shopping": shopping}
 
@@ -1700,9 +1703,9 @@ def insert_expense_row(cursor, owner_id, expense_date, amount, category):
     # Written directly, so dates in the future or far away can be used.
     # The service rejects future dates.
     cursor.execute(
-        "INSERT INTO expenses (user_id, created_by_user_id, expense_date, amount, category) "
-        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-        (owner_id, owner_id, expense_date, amount, category),
+        "INSERT INTO expenses (organization_id, user_id, created_by_user_id, expense_date, amount, category) "
+        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+        (get_test_organization_id(cursor), owner_id, owner_id, expense_date, amount, category),
     )
     return cursor.fetchone()[0]
 
@@ -1721,32 +1724,32 @@ def insert_expense_scenario(cursor, user_ids):
     legs_visit_id = insert_report_visit(
         cursor, worker_id, home_help, "completed", completed_date=date(2026, 3, 4),
     )
-    save_one_leg(worker_id, legs_visit_id, Decimal("12.00"))
+    save_one_leg(user_ids.access("worker"), legs_visit_id, Decimal("12.00"))
     cancelled_visit_id = insert_report_visit(
         cursor, worker_id, home_help, "cancelled", planned_date=date(2026, 3, 9),
     )
 
     add_expense(
-        worker_id, date(2026, 3, 5), Decimal("10.10"), "company",
+        user_ids.access("worker"), date(2026, 3, 5), Decimal("10.10"), "company",
         description="Secret parking note",
     )
-    add_expense(worker_id, date(2026, 3, 6), Decimal("0.20"), "company")
-    add_expense(worker_id, date(2026, 3, 7), Decimal("0.10"), "company")
-    add_expense(worker_id, date(2026, 3, 8), Decimal("40.00"), "customer", visit_id=legs_visit_id)
-    add_expense(worker_id, date(2026, 3, 9), Decimal("12.50"), "customer", visit_id=cancelled_visit_id)
-    add_expense(worker_id, date(2026, 3, 31), Decimal("0.01"), "company")
-    add_expense(worker_id, date(2026, 3, 1), Decimal("1.00"), "company")
+    add_expense(user_ids.access("worker"), date(2026, 3, 6), Decimal("0.20"), "company")
+    add_expense(user_ids.access("worker"), date(2026, 3, 7), Decimal("0.10"), "company")
+    add_expense(user_ids.access("worker"), date(2026, 3, 8), Decimal("40.00"), "customer", visit_id=legs_visit_id)
+    add_expense(user_ids.access("worker"), date(2026, 3, 9), Decimal("12.50"), "customer", visit_id=cancelled_visit_id)
+    add_expense(user_ids.access("worker"), date(2026, 3, 31), Decimal("0.01"), "company")
+    add_expense(user_ids.access("worker"), date(2026, 3, 1), Decimal("1.00"), "company")
 
     # Outside the period
-    add_expense(worker_id, date(2026, 2, 28), Decimal("99.00"), "company")
-    add_expense(worker_id, date(2026, 4, 1), Decimal("99.00"), "company")
+    add_expense(user_ids.access("worker"), date(2026, 2, 28), Decimal("99.00"), "company")
+    add_expense(user_ids.access("worker"), date(2026, 4, 1), Decimal("99.00"), "company")
 
     # The admin books Bert's expense on Anna's visit: Bert owns it, Anna does not
     add_expense(
-        admin_id, date(2026, 3, 15), Decimal("5.00"), "customer",
+        user_ids.access("admin"), date(2026, 3, 15), Decimal("5.00"), "customer",
         visit_id=legs_visit_id, user_id=other_id,
     )
-    add_expense(other_id, date(2026, 3, 20), Decimal("7.00"), "company")
+    add_expense(user_ids.access("other_worker"), date(2026, 3, 20), Decimal("7.00"), "company")
 
     return {"home_help": home_help}
 
@@ -1909,9 +1912,9 @@ def test_expense_report_total_beyond_single_amount_limit_is_exact(
     worker_id = user_ids["worker"]
 
     for index in range(3):
-        add_expense(worker_id, date(2026, 3, 10), Decimal("99999999.99"), "company")
+        add_expense(user_ids.access("worker"), date(2026, 3, 10), Decimal("99999999.99"), "company")
 
-    add_expense(worker_id, date(2026, 3, 10), Decimal("0.03"), "company")
+    add_expense(user_ids.access("worker"), date(2026, 3, 10), Decimal("0.03"), "company")
 
     with as_user(user_ids["admin"]):
         response = get_expense_report(api_client, PERIOD)
@@ -1954,13 +1957,13 @@ def test_expense_report_correction_counts_new_values_only(
     api_client, as_user, reports_api_database, user_ids, migrated_cursor
 ):
     worker_id = user_ids["worker"]
-    expense_id = add_expense(worker_id, date(2026, 3, 12), Decimal("25.00"), "company")
-    update_expense(user_ids["admin"], expense_id, {"amount": Decimal("30.00")})
+    expense_id = add_expense(user_ids.access("worker"), date(2026, 3, 12), Decimal("25.00"), "company")
+    update_expense(user_ids.access("admin"), expense_id, {"amount": Decimal("30.00")})
 
     with as_user(user_ids["admin"]):
         corrected = get_expense_report(api_client, PERIOD)
 
-    update_expense(user_ids["admin"], expense_id, {"expense_date": date(2026, 4, 2)})
+    update_expense(user_ids.access("admin"), expense_id, {"expense_date": date(2026, 4, 2)})
 
     with as_user(user_ids["admin"]):
         moved_out = get_expense_report(api_client, PERIOD)

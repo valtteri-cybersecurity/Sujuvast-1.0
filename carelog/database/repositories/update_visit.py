@@ -14,6 +14,7 @@ ALLOWED_FIELDS = (
 
 def update_visit_record(
     cursor: Cursor,
+    organization_id: int,
     updated_by_user_id: int,
     visit_id: int,
     changes: dict
@@ -26,10 +27,10 @@ def update_visit_record(
         """
         SELECT status
         FROM visits
-        WHERE id = %s
+        WHERE id = %s AND organization_id = %s
         FOR UPDATE
         """,
-        (visit_id,)
+        (visit_id, organization_id)
     )
 
     result = cursor.fetchone()
@@ -62,9 +63,10 @@ def update_visit_record(
 
     sql = "UPDATE visits SET "
     sql += ", ".join(updates)
-    sql += " WHERE id = %s AND status = 'planned'"
+    sql += " WHERE id = %s AND organization_id = %s AND status = 'planned'"
 
     values.append(visit_id)
+    values.append(organization_id)
 
     cursor.execute(sql, tuple(values))
 

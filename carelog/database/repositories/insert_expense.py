@@ -6,6 +6,7 @@ from psycopg import Cursor
 
 def insert_expense(
     cursor: Cursor,
+    organization_id: int,
     user_id: int,
     created_by_user_id: int,
     expense_date: date,
@@ -20,6 +21,7 @@ def insert_expense(
 
     sql = """
         INSERT INTO expenses (
+            organization_id,
             visit_id,
             expense_date,
             amount,
@@ -28,13 +30,13 @@ def insert_expense(
             user_id,
             created_by_user_id
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id
     """
 
     cursor.execute(
         sql,
-        (visit_id, expense_date, amount, category, description, user_id, created_by_user_id)
+        (organization_id, visit_id, expense_date, amount, category, description, user_id, created_by_user_id)
     )
 
     # RETURNING id gives the id that PostgreSQL created for the row.

@@ -9,9 +9,11 @@ from carelog.reporting.models import ReportPeriod, ReportRequest
 from carelog.reporting.periods import historical_periods, make_period
 from carelog.services import reporting_source
 from carelog.services.reports import sum_expense_rows, sum_visit_rows
+from tests.postgres_helpers import make_access
 
 
 NOW = datetime(2024, 3, 31, 12, tzinfo=timezone.utc)
+ORGANIZATION_ID = 7
 
 
 @pytest.mark.parametrize(
@@ -134,29 +136,37 @@ def install_source(monkeypatch, role="worker", visits=None, expenses=None, failu
     cursor = connection.cursor.return_value
     calls = []
 
-    def get_actor(actual_cursor, actor_id):
+    def get_actor(actual_cursor, access):
         calls.append("authorize")
         assert actual_cursor is cursor
         if failure is not None:
             raise failure
-        return {"id": actor_id, "role": role, "is_active": True}
+        return {
+            "id": access.user_id,
+            "role": role,
+            "is_active": True,
+            "organization_id": access.organization_id,
+            "membership_id": 1,
+        }
 
-    def load_visits(actual_cursor, start, end, owner, summary_only=False):
+    def load_visits(actual_cursor, organization_id, start, end, owner, summary_only=False):
         assert summary_only is True
         calls.append("visits")
         assert actual_cursor is cursor
+        assert organization_id == ORGANIZATION_ID
         assert (start, end) == (date(2024, 2, 1), date(2024, 2, 29))
         return visits
 
-    def load_expenses(actual_cursor, start, end, owner, summary_only=False):
+    def load_expenses(actual_cursor, organization_id, start, end, owner, summary_only=False):
         assert summary_only is True
         calls.append("expenses")
         assert actual_cursor is cursor
+        assert organization_id == ORGANIZATION_ID
         assert (start, end) == (date(2024, 2, 1), date(2024, 2, 29))
         return expenses
 
     monkeypatch.setattr(reporting_source, "get_postgres_connection", Mock(return_value=connection))
-    monkeypatch.setattr(reporting_source, "get_active_user", get_actor)
+    monkeypatch.setattr(reporting_source, "authorize_read", get_actor)
     visit_mock = Mock(side_effect=load_visits)
     expense_mock = Mock(side_effect=load_expenses)
     monkeypatch.setattr(reporting_source, "select_visit_report_rows", visit_mock)
@@ -168,15 +178,22 @@ def request():
     return ReportRequest(42, ReportPeriod(date(2024, 2, 1), date(2024, 2, 29), False))
 
 
+def make_source():
+    return reporting_source.PostgresReportDataSource(make_access(42, ORGANIZATION_ID))
+
+
 @pytest.mark.parametrize("role,owner", [("admin", None), ("worker", 42)])
 def test_source_authorizes_and_uses_same_read_snapshot(monkeypatch, role, owner):
     connection, calls, visits, expenses = install_source(monkeypatch, role)
-    result = ReportEngine(reporting_source.PostgresReportDataSource()).generate(request())
+    result = ReportEngine(make_source()).generate(request())
     cursor = connection.cursor.return_value
     cursor.execute.assert_called_once_with("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
     assert calls == ["authorize", "visits", "expenses"]
-    assert visits.call_args.args[3] == owner
-    assert expenses.call_args.args[3] == owner
+    # The organization of the access is the first value after the cursor
+    assert visits.call_args.args[1] == ORGANIZATION_ID
+    assert expenses.call_args.args[1] == ORGANIZATION_ID
+    assert visits.call_args.args[4] == owner
+    assert expenses.call_args.args[4] == owner
     assert result.completed_visit_count == 0
     assert result.total_amount == Decimal("0.00")
     assert result.distance_km == Decimal("0.00")
@@ -187,18 +204,36 @@ def test_source_authorizes_and_uses_same_read_snapshot(monkeypatch, role, owner)
 def test_unauthorized_user_never_reads_data(monkeypatch):
     connection, calls, visits, expenses = install_source(monkeypatch, failure=PermissionError("denied"))
     with pytest.raises(PermissionError):
-        ReportEngine(reporting_source.PostgresReportDataSource()).generate(request())
+        ReportEngine(make_source()).generate(request())
     assert calls == ["authorize"]
     visits.assert_not_called()
     expenses.assert_not_called()
     connection.close.assert_called_once()
 
 
+def test_source_refuses_requests_of_another_actor_than_the_access(monkeypatch):
+    # The actor of a request must be the user of the access value, so a
+    # request cannot ask for the reports of somebody else.
+    connection, calls, visits, expenses = install_source(monkeypatch, "admin")
+    source = reporting_source.PostgresReportDataSource(make_access(43, ORGANIZATION_ID))
+    with pytest.raises(ValueError):
+        ReportEngine(source).generate(request())
+    assert calls == []
+    visits.assert_not_called()
+    expenses.assert_not_called()
+
+
+@pytest.mark.parametrize("access", [None, 42, "42", object()])
+def test_source_refuses_invalid_access(access):
+    with pytest.raises(ValueError):
+        reporting_source.PostgresReportDataSource(access)
+
+
 def test_source_failure_is_not_converted_to_empty_result(monkeypatch):
     connection, calls, visits, expenses = install_source(monkeypatch)
     expenses.side_effect = RuntimeError("unavailable")
     with pytest.raises(RuntimeError):
-        ReportEngine(reporting_source.PostgresReportDataSource()).generate(request())
+        ReportEngine(make_source()).generate(request())
     connection.close.assert_called_once()
 
 
@@ -207,7 +242,7 @@ def test_totals_match_existing_aggregates_and_are_deterministic(monkeypatch):
     expenses = [{"category": "company", "expense_count": 2, "total_amount": Decimal("0.10")},
                 {"category": "customer", "expense_count": 1, "total_amount": Decimal("0.20")}]
     install_source(monkeypatch, visits=visits, expenses=expenses)
-    engine = ReportEngine(reporting_source.PostgresReportDataSource())
+    engine = ReportEngine(make_source())
     result = engine.generate(request())
     assert result == engine.generate(request())
     expected_visits = sum_visit_rows(visits)
@@ -242,7 +277,7 @@ def test_engine_rejects_invalid_source_result():
 
 def test_multiple_reports_share_one_authorized_snapshot(monkeypatch):
     connection, calls, visits, expenses = install_source(monkeypatch)
-    results = ReportEngine(reporting_source.PostgresReportDataSource()).generate_many(
+    results = ReportEngine(make_source()).generate_many(
         (request(), request())
     )
     assert len(results) == 2

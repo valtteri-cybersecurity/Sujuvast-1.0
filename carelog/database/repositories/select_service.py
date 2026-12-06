@@ -1,14 +1,19 @@
 from psycopg import Cursor
 
 
-def select_service(cursor: Cursor, service_id: int) -> dict | None:
+def select_service(
+    cursor: Cursor,
+    organization_id: int,
+    service_id: int
+) -> dict | None:
     sql = """
         SELECT *
         FROM services
         WHERE id = %s
+        AND organization_id = %s
     """
 
-    cursor.execute(sql, (service_id,))
+    cursor.execute(sql, (service_id, organization_id))
 
     result = cursor.fetchone()
 

@@ -28,6 +28,14 @@ from trusted values: its own deployment scope, the field and record that the
 user is authorized to access, the expected revision and the DEK id of the
 protected database row. None of these may be chosen by the request body.
 
+Organizations (SEC-V1-02). Every business row has a permanent
+organization_id (migration 22), and the authorization layer gives the
+organization of the operation (carelog/services/authorization.py). Version 1
+does not bind it. Business-field encryption (SEC-V1-05) must add a new AAD
+version that binds the organization id, taken from the authorized actor and
+never from the request, so a ciphertext cannot be moved to another
+organization. Version 1 bytes are never changed.
+
 The AAD contains only identifiers and codes. Never add names, contact details
 or other personal data to it.
 """

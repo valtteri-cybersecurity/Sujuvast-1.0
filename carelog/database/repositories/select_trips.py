@@ -1,17 +1,22 @@
 from psycopg import Cursor
 
 
-def select_trips(cursor: Cursor, client_id: int) -> list[dict]:
+def select_trips(
+    cursor: Cursor,
+    organization_id: int,
+    client_id: int
+) -> list[dict]:
 
     sql = """
         SELECT id, client_id, start_location, destination, distance_km,
                created_by_user_id, updated_by_user_id, updated_at
         FROM trips
         WHERE client_id = %s
+        AND organization_id = %s
         ORDER BY start_location, destination, id
     """
 
-    cursor.execute(sql, (client_id,))
+    cursor.execute(sql, (client_id, organization_id))
 
     results = cursor.fetchall()
     trips = []

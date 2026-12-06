@@ -1,16 +1,17 @@
 from psycopg import Cursor
 
 
-def select_services(cursor: Cursor) -> list[dict]:
+def select_services(cursor: Cursor, organization_id: int) -> list[dict]:
 
     sql = """
         SELECT id, name, description, default_hourly_rate,
                created_by_user_id, updated_by_user_id, updated_at
         FROM services
+        WHERE organization_id = %s
         ORDER BY name, id
     """
 
-    cursor.execute(sql)
+    cursor.execute(sql, (organization_id,))
 
     results = cursor.fetchall()
     services = []

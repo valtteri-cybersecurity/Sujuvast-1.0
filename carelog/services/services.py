@@ -9,22 +9,23 @@ from carelog.database.repositories.update_service import (
     update_service_record,
 )
 from carelog.services.price_validation import validate_price
-from carelog.services.user_validation import get_active_user, is_admin, validate_user_id
+from carelog.services.authorization import authorize_read, authorize_write, validate_access
+from carelog.services.user_validation import is_admin
 from carelog.services.text_validation import reject_null_character
 from carelog.services.exceptions import InputValidationError, AdminRequiredError
 
 
 def add_service(
-    actor_user_id: int,
+    access,
     name: str,
     description: str | None = None,
     default_hourly_rate: Decimal | int | float | None = None
 ) -> int:
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Name validation
 
@@ -73,7 +74,7 @@ def add_service(
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can create services")
@@ -81,7 +82,8 @@ def add_service(
 
         service_id = insert_service(
             cursor,
-            actor_user_id,
+            actor["organization_id"],
+            actor["id"],
             name,
             description,
             default_hourly_rate
@@ -104,16 +106,16 @@ def add_service(
             connection.close()
 
 
-def get_service(actor_user_id: int, service_id: int) -> dict | None:
+def get_service(access, service_id: int) -> dict | None:
 
     # Services and their prices are shared: every active admin and
     # worker may read them. The actor is validated before the database
     # is opened, and checked in the database before any service data is
     # read.
 
-    # Actor validation
+    # Access validation
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Service ID validation
 
@@ -134,9 +136,9 @@ def get_service(actor_user_id: int, service_id: int) -> dict | None:
 
         # Authorization, with the same cursor as the read below
 
-        get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
 
-        service = select_service(cursor, service_id)
+        service = select_service(cursor, actor["organization_id"], service_id)
 
         return service
 
@@ -149,13 +151,13 @@ def get_service(actor_user_id: int, service_id: int) -> dict | None:
 
 
 
-def get_services(actor_user_id: int) -> list[dict]:
+def get_services(access) -> list[dict]:
 
     # Services are shared: every active admin and worker may read them.
 
-    # Actor validation
+    # Access validation
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     connection = None
     cursor = None
@@ -166,9 +168,9 @@ def get_services(actor_user_id: int) -> list[dict]:
 
         # Authorization, with the same cursor as the read below
 
-        get_active_user(cursor, actor_user_id)
+        actor = authorize_read(cursor, access)
 
-        services = select_services(cursor)
+        services = select_services(cursor, actor["organization_id"])
 
         return services
 
@@ -181,12 +183,12 @@ def get_services(actor_user_id: int) -> list[dict]:
 
 
 
-def update_service(actor_user_id: int, service_id: int, changes: dict) -> bool:
+def update_service(access, service_id: int, changes: dict) -> bool:
 
-    # Actor validation. The user is checked in the database below, in the
-    # same transaction as the rest of the operation.
+    # Access validation. The user and the organization are checked in the
+    # database below, in the same transaction as the rest of the operation.
 
-    validate_user_id(actor_user_id)
+    validate_access(access)
 
     # Service ID validation
 
@@ -269,14 +271,15 @@ def update_service(actor_user_id: int, service_id: int, changes: dict) -> bool:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        actor = get_active_user(cursor, actor_user_id)
+        actor = authorize_write(cursor, access)
 
         if "default_hourly_rate" in validated_changes and not is_admin(actor):
             raise AdminRequiredError("Only an admin can change the hourly rate")
 
         updated = update_service_record(
             cursor,
-            actor_user_id,
+            actor["organization_id"],
+            actor["id"],
             service_id,
             validated_changes
         )

@@ -1,15 +1,16 @@
 from psycopg import Cursor
 
 
-def select_clients(cursor: Cursor) -> list[dict]:
+def select_clients(cursor: Cursor, organization_id: int) -> list[dict]:
     sql = """
         SELECT *
         FROM clients
-        WHERE archived_at IS NULL
+        WHERE organization_id = %s
+        AND archived_at IS NULL
         ORDER BY last_name, first_name, id
     """
 
-    cursor.execute(sql)
+    cursor.execute(sql, (organization_id,))
 
     results = cursor.fetchall()
     clients = []

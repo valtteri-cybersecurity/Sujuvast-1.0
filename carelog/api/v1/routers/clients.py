@@ -12,7 +12,8 @@ from carelog.api.errors import (
     ForbiddenResponse,
     InvalidInputResponse,
 )
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
+from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.clients import (
     ClientResponse,
     ClientCreate,
@@ -24,8 +25,8 @@ from carelog.api.v1.schemas.clients import (
 router = APIRouter()
 
 @router.get("/clients", response_model=list[ClientResponse])
-def list_clients(actor_user_id: int = Depends(get_current_user_id)):
-    clients = get_clients(actor_user_id)
+def list_clients(access: OrganizationAccess = Depends(get_current_access)):
+    clients = get_clients(access)
     return clients
 
 @router.post(
@@ -34,9 +35,9 @@ def list_clients(actor_user_id: int = Depends(get_current_user_id)):
     status_code=status.HTTP_201_CREATED,
     responses={422: {"model": InvalidInputResponse, "description": "Invalid input"}},
 )
-def create_client(client: ClientCreate, actor_user_id: int = Depends(get_current_user_id)):
+def create_client(client: ClientCreate, access: OrganizationAccess = Depends(get_current_access)):
     client_data = client.model_dump()
-    client_id = add_client(actor_user_id=actor_user_id, **client_data)
+    client_id = add_client(access=access, **client_data)
     return {"id": client_id}
 
 
@@ -53,10 +54,10 @@ def create_client(client: ClientCreate, actor_user_id: int = Depends(get_current
 )
 def get_client_by_id(
     client_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     client = get_client(
-        actor_user_id=actor_user_id,
+        access=access,
         client_id=client_id,
     )
 
@@ -94,7 +95,7 @@ def get_client_by_id(
 def update_client_by_id(
     changes: ClientUpdate,
     client_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Only the fields the request actually gives are updated: a missing
     # field keeps its value, an explicit null clears an optional field
@@ -103,7 +104,7 @@ def update_client_by_id(
     update_data = changes.model_dump(exclude_unset=True)
 
     updated = update_client(
-        actor_user_id=actor_user_id,
+        access=access,
         client_id=client_id,
         changes=update_data,
     )
@@ -141,14 +142,14 @@ def update_client_by_id(
 )
 def archive_client_by_id(
     client_id: int = Path(gt=0, le=2147483647),
-    actor_user_id: int = Depends(get_current_user_id),
+    access: OrganizationAccess = Depends(get_current_access),
 ):
     # Soft delete: the client row and its related records stay in the
     # database, and the client remains readable by ID but is hidden
     # from the client listing.
 
     archived = archive_client(
-        actor_user_id=actor_user_id,
+        access=access,
         client_id=client_id,
     )
 

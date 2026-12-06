@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def update_visit_note_record(
     cursor: Cursor,
+    organization_id: int,
     updated_by_user_id: int,
     note_id: int,
     content: str,
@@ -22,10 +23,12 @@ def update_visit_note_record(
         FROM visit_notes AS n
         JOIN visits AS v
           ON v.id = n.visit_id
+         AND v.organization_id = n.organization_id
         WHERE n.id = %s
+        AND n.organization_id = %s
     """
 
-    values = [note_id]
+    values = [note_id, organization_id]
 
     if owner_user_id is not None:
         sql += " AND v.user_id = %s"
@@ -55,8 +58,9 @@ def update_visit_note_record(
         UPDATE visit_notes
         SET content = %s
         WHERE id = %s
+        AND organization_id = %s
     """
 
-    cursor.execute(sql, (content, note_id))
+    cursor.execute(sql, (content, note_id, organization_id))
 
     return True

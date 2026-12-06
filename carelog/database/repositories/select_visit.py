@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def select_visit(
     cursor: Cursor,
+    organization_id: int,
     visit_id: int,
     for_update: bool = False,
     owner_user_id: int | None = None
@@ -32,9 +33,10 @@ def select_visit(
             updated_by_user_id
         FROM visits
         WHERE id = %s
+        AND organization_id = %s
     """
 
-    values = [visit_id]
+    values = [visit_id, organization_id]
 
     # With owner_user_id only a visit of that worker is found. Another
     # worker's visit gives None, as a missing visit does.

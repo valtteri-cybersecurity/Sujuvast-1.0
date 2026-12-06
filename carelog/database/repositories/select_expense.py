@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def select_expense(
     cursor: Cursor,
+    organization_id: int,
     expense_id: int,
     owner_user_id: int | None = None
 ) -> dict | None:
@@ -11,9 +12,10 @@ def select_expense(
                user_id, created_by_user_id, updated_by_user_id, updated_at
         FROM expenses
         WHERE id = %s
+        AND organization_id = %s
     """
 
-    values = [expense_id]
+    values = [expense_id, organization_id]
 
     # With owner_user_id only an expense of that worker is found.
     # Another worker's expense gives None, as a missing expense does.

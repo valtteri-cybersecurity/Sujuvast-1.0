@@ -9,7 +9,12 @@ from carelog.services.services import (
     update_service,
 )
 from carelog.services.exceptions import AdminRequiredError, InputValidationError
-from tests.postgres_helpers import fake_active_user, insert_user
+from tests.postgres_helpers import (
+    insert_membership,
+    insert_user,
+    make_access,
+    patch_authorization,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -29,53 +34,53 @@ def block_real_database(monkeypatch):
 
 def test_add_service_rejects_empty_name():
     with pytest.raises(ValueError):
-        add_service(1, "")
+        add_service(make_access(1, 1), "")
 
 
 def test_add_service_rejects_spaces_name():
     with pytest.raises(ValueError):
-        add_service(1, "   ")
+        add_service(make_access(1, 1), "   ")
 
 
 def test_add_service_rejects_invalid_name_type():
     with pytest.raises(ValueError):
-        add_service(1, 123)
+        add_service(make_access(1, 1), 123)
 
 
 def test_add_service_rejects_long_name():
     with pytest.raises(ValueError):
-        add_service(1, "A" * 151)
+        add_service(make_access(1, 1), "A" * 151)
 
 
 def test_add_service_rejects_invalid_description():
     with pytest.raises(ValueError):
-        add_service(1, "Kaupassa käynti", description=123)
+        add_service(make_access(1, 1), "Kaupassa käynti", description=123)
 
 
 def test_add_service_rejects_negative_rate():
     with pytest.raises(ValueError):
-        add_service(1, "Kaupassa käynti", default_hourly_rate=-10)
+        add_service(make_access(1, 1), "Kaupassa käynti", default_hourly_rate=-10)
 
 
 def test_add_service_rejects_boolean_rate():
     with pytest.raises(ValueError):
-        add_service(1, "Kaupassa käynti", default_hourly_rate=True)
+        add_service(make_access(1, 1), "Kaupassa käynti", default_hourly_rate=True)
 
 
 def test_add_service_rejects_infinite_rate():
     with pytest.raises(ValueError):
-        add_service(1, "Kaupassa käynti", default_hourly_rate=float("inf"))
+        add_service(make_access(1, 1), "Kaupassa käynti", default_hourly_rate=float("inf"))
 
 
 def test_add_service_rejects_nan_rate():
     with pytest.raises(ValueError):
-        add_service(1, "Kaupassa käynti", default_hourly_rate=float("nan"))
+        add_service(make_access(1, 1), "Kaupassa käynti", default_hourly_rate=float("nan"))
 
 
 def test_add_service_rejects_too_many_decimals():
     with pytest.raises(ValueError):
         add_service(
-            1,
+            make_access(1, 1),
             "Kaupassa käynti",
             default_hourly_rate=Decimal("35.555")
         )
@@ -84,7 +89,7 @@ def test_add_service_rejects_too_many_decimals():
 def test_add_service_rejects_rate_over_limit():
     with pytest.raises(ValueError):
         add_service(
-            1,
+            make_access(1, 1),
             "Kaupassa käynti",
             default_hourly_rate=Decimal("100000000.00")
         )
@@ -110,7 +115,7 @@ def test_add_service_saves_to_database(
     )
 
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "  Kaupassa käynti  ",
         "  Asiointiapu  ",
         Decimal("35.50")
@@ -153,7 +158,7 @@ def test_add_service_saves_null_values(
         get_test_connection
     )
 
-    service_id = add_service(user_ids["admin"], "Ulkoilu")
+    service_id = add_service(user_ids.access("admin"), "Ulkoilu")
 
     cursor.execute(
         """
@@ -183,14 +188,15 @@ def test_add_service_rolls_back_on_error(
 
     def insert_then_fail(
         cursor,
+        organization_id,
         created_by_user_id,
         name,
         description,
         default_hourly_rate
     ):
         cursor.execute(
-            "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s)",
-            (name, created_by_user_id)
+            "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s)",
+            (organization_id, name, created_by_user_id)
         )
 
         raise RuntimeError("Simulated insert failure")
@@ -206,7 +212,7 @@ def test_add_service_rolls_back_on_error(
     )
 
     with pytest.raises(RuntimeError):
-        add_service(user_ids["admin"], "Ulkoilu")
+        add_service(user_ids.access("admin"), "Ulkoilu")
 
     cursor.execute(
         "SELECT COUNT(*) FROM services WHERE name = %s",
@@ -240,10 +246,10 @@ def test_add_service_rejects_worker(
         get_test_connection
     )
 
-    for worker_id in (user_ids["worker"], user_ids["other_worker"]):
+    for worker_name in ("worker", "other_worker"):
         with pytest.raises(PermissionError, match="Only an admin can create services"):
             add_service(
-                worker_id,
+                user_ids.access(worker_name),
                 "Ulkoilu",
                 "Asiointiapu",
                 Decimal("35.50")
@@ -261,27 +267,27 @@ def test_add_service_rejects_worker(
 
 def test_get_service_rejects_invalid_id_type():
     with pytest.raises(ValueError):
-        get_service(1, "123")
+        get_service(make_access(1, 1), "123")
 
 
 def test_get_service_rejects_none_id():
     with pytest.raises(ValueError):
-        get_service(1, None)
+        get_service(make_access(1, 1), None)
 
 
 def test_get_service_rejects_boolean_id():
     with pytest.raises(ValueError):
-        get_service(1, True)
+        get_service(make_access(1, 1), True)
 
 
 def test_get_service_rejects_zero_id():
     with pytest.raises(ValueError):
-        get_service(1, 0)
+        get_service(make_access(1, 1), 0)
 
 
 def test_get_service_rejects_negative_id():
     with pytest.raises(ValueError):
-        get_service(1, -1)
+        get_service(make_access(1, 1), -1)
 
 
 def test_get_service_returns_service(
@@ -305,20 +311,20 @@ def test_get_service_returns_service(
 
     cursor.execute(
         """
-        INSERT INTO services (
+        INSERT INTO services (organization_id,
             name,
             description,
             default_hourly_rate, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        ("Kaupassa käynti", "Asiointiapu", Decimal("35.50"), user_ids["worker"])
+        (user_ids.organization_id, "Kaupassa käynti", "Asiointiapu", Decimal("35.50"), user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
-    service = get_service(user_ids["worker"], service_id)
+    service = get_service(user_ids.access("worker"), service_id)
 
     assert isinstance(service, dict)
     assert service["id"] == service_id
@@ -346,7 +352,7 @@ def test_get_service_returns_none_if_not_found(
         get_test_connection
     )
 
-    service = get_service(user_ids["worker"], 999999)
+    service = get_service(user_ids.access("worker"), 999999)
 
     assert service is None
 
@@ -376,7 +382,7 @@ def test_get_service_closes_connection_on_error(monkeypatch):
     def get_test_connection():
         return connection
 
-    def select_then_fail(cursor, service_id):
+    def select_then_fail(cursor, organization_id, service_id):
         raise RuntimeError("Simulated select failure")
 
     monkeypatch.setattr(
@@ -384,10 +390,7 @@ def test_get_service_closes_connection_on_error(monkeypatch):
         get_test_connection
     )
 
-    monkeypatch.setattr(
-        "carelog.services.services.get_active_user",
-        fake_active_user
-    )
+    patch_authorization(monkeypatch, "carelog.services.services")
 
     monkeypatch.setattr(
         "carelog.services.services.select_service",
@@ -395,7 +398,7 @@ def test_get_service_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated select failure"):
-        get_service(1, 1)
+        get_service(make_access(1, 1), 1)
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -424,7 +427,7 @@ def test_get_services_returns_empty_list(
         get_test_connection
     )
 
-    services = get_services(user_ids["worker"])
+    services = get_services(user_ids.access("worker"))
 
     assert services == []
 
@@ -450,41 +453,41 @@ def test_get_services_returns_sorted_services(
 
     cursor.execute(
         """
-        INSERT INTO services (
+        INSERT INTO services (organization_id,
             name,
             description,
             default_hourly_rate, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s)
         """,
-        ("Ulkoilu", None, None, user_ids["worker"])
+        (user_ids.organization_id, "Ulkoilu", None, None, user_ids["worker"])
     )
 
     cursor.execute(
         """
-        INSERT INTO services (
+        INSERT INTO services (organization_id,
             name,
             description,
             default_hourly_rate, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s)
         """,
-        ("Apteekkiasiointi", "Lääkkeiden nouto", Decimal("35.00"), user_ids["worker"])
+        (user_ids.organization_id, "Apteekkiasiointi", "Lääkkeiden nouto", Decimal("35.00"), user_ids["worker"])
     )
 
     cursor.execute(
         """
-        INSERT INTO services (
+        INSERT INTO services (organization_id,
             name,
             description,
             default_hourly_rate, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s)
         """,
-        ("Kaupassa käynti", "Asiointiapu", Decimal("40.00"), user_ids["worker"])
+        (user_ids.organization_id, "Kaupassa käynti", "Asiointiapu", Decimal("40.00"), user_ids["worker"])
     )
 
-    services = get_services(user_ids["worker"])
+    services = get_services(user_ids.access("worker"))
 
     assert len(services) == 3
 
@@ -525,7 +528,7 @@ def test_get_services_closes_connection_on_error(monkeypatch):
     def get_test_connection():
         return connection
 
-    def select_then_fail(cursor):
+    def select_then_fail(cursor, organization_id):
         raise RuntimeError("Simulated select failure")
 
     monkeypatch.setattr(
@@ -533,10 +536,7 @@ def test_get_services_closes_connection_on_error(monkeypatch):
         get_test_connection
     )
 
-    monkeypatch.setattr(
-        "carelog.services.services.get_active_user",
-        fake_active_user
-    )
+    patch_authorization(monkeypatch, "carelog.services.services")
 
     monkeypatch.setattr(
         "carelog.services.services.select_services",
@@ -544,7 +544,7 @@ def test_get_services_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated select failure"):
-        get_services(1)
+        get_services(make_access(1, 1))
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -556,37 +556,37 @@ def test_get_services_closes_connection_on_error(monkeypatch):
 
 def test_update_service_rejects_invalid_id():
     with pytest.raises(ValueError):
-        update_service(1, "123", {"name": "Ulkoilu"})
+        update_service(make_access(1, 1), "123", {"name": "Ulkoilu"})
 
 
 def test_update_service_rejects_boolean_id():
     with pytest.raises(ValueError):
-        update_service(1, True, {"name": "Ulkoilu"})
+        update_service(make_access(1, 1), True, {"name": "Ulkoilu"})
 
 
 def test_update_service_rejects_empty_changes():
     with pytest.raises(ValueError):
-        update_service(1, 1, {})
+        update_service(make_access(1, 1), 1, {})
 
 
 def test_update_service_rejects_invalid_field():
     with pytest.raises(ValueError):
-        update_service(1, 1, {"id": 5})
+        update_service(make_access(1, 1), 1, {"id": 5})
 
 
 def test_update_service_rejects_empty_name():
     with pytest.raises(ValueError):
-        update_service(1, 1, {"name": "   "})
+        update_service(make_access(1, 1), 1, {"name": "   "})
 
 
 def test_update_service_rejects_invalid_description():
     with pytest.raises(ValueError):
-        update_service(1, 1, {"description": 123})
+        update_service(make_access(1, 1), 1, {"description": 123})
 
 
 def test_update_service_rejects_negative_rate():
     with pytest.raises(ValueError):
-        update_service(1, 1, {"default_hourly_rate": -10})
+        update_service(make_access(1, 1), 1, {"default_hourly_rate": -10})
 
 
 def test_update_service_changes_name_and_rate(
@@ -610,29 +610,29 @@ def test_update_service_changes_name_and_rate(
 
     cursor.execute(
         """
-        INSERT INTO services (
+        INSERT INTO services (organization_id,
             name,
             description,
             default_hourly_rate, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        ("Kaupassa käynti", "Asiointiapu", Decimal("35.50"), user_ids["worker"])
+        (user_ids.organization_id, "Kaupassa käynti", "Asiointiapu", Decimal("35.50"), user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
-    original = get_service(user_ids["worker"], service_id)
+    original = get_service(user_ids.access("worker"), service_id)
     with pytest.raises(PermissionError, match="Only an admin can change the hourly rate"):
         update_service(
-            user_ids["worker"], service_id,
+            user_ids.access("worker"), service_id,
             {"name": "Apteekkiasiointi", "default_hourly_rate": Decimal("40.25")},
         )
-    assert get_service(user_ids["worker"], service_id) == original
+    assert get_service(user_ids.access("worker"), service_id) == original
 
     updated = update_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         service_id,
         {
             "name": "  Apteekkiasiointi  ",
@@ -680,26 +680,26 @@ def test_update_service_clears_description_and_rate(
 
     cursor.execute(
         """
-        INSERT INTO services (
+        INSERT INTO services (organization_id,
             name,
             description,
             default_hourly_rate, created_by_user_id
         )
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        ("Kaupassa käynti", "Asiointiapu", Decimal("35.50"), user_ids["worker"])
+        (user_ids.organization_id, "Kaupassa käynti", "Asiointiapu", Decimal("35.50"), user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
-    original = get_service(user_ids["worker"], service_id)
+    original = get_service(user_ids.access("worker"), service_id)
     with pytest.raises(PermissionError, match="Only an admin can change the hourly rate"):
-        update_service(user_ids["worker"], service_id, {"default_hourly_rate": None})
-    assert get_service(user_ids["worker"], service_id) == original
+        update_service(user_ids.access("worker"), service_id, {"default_hourly_rate": None})
+    assert get_service(user_ids.access("worker"), service_id) == original
 
     updated = update_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         service_id,
         {
             "description": None,
@@ -741,7 +741,7 @@ def test_update_service_returns_false_if_not_found(
     )
 
     updated = update_service(
-        user_ids["worker"],
+        user_ids.access("worker"),
         999999,
         {"name": "Ulkoilu"}
     )
@@ -763,7 +763,7 @@ def test_update_service_rolls_back_on_error(
     def get_test_connection():
         return connect_to_test_postgres(database=database)
 
-    def update_then_fail(cursor, updated_by_user_id, service_id, changes):
+    def update_then_fail(cursor, organization_id, updated_by_user_id, service_id, changes):
         cursor.execute(
             """
             UPDATE services
@@ -786,14 +786,14 @@ def test_update_service_rolls_back_on_error(
     )
 
     cursor.execute(
-        "INSERT INTO services (name, created_by_user_id) VALUES (%s, %s) RETURNING id",
-        ("Kaupassa käynti", user_ids["worker"])
+        "INSERT INTO services (organization_id, name, created_by_user_id) VALUES (%s, %s, %s) RETURNING id",
+        (user_ids.organization_id, "Kaupassa käynti", user_ids["worker"])
     )
 
     service_id = cursor.fetchone()[0]
 
     with pytest.raises(RuntimeError, match="Simulated update failure"):
-        update_service(user_ids["worker"], service_id, {"name": "Ulkoilu"})
+        update_service(user_ids.access("worker"), service_id, {"name": "Ulkoilu"})
 
     cursor.execute(
         "SELECT name FROM services WHERE id = %s",
@@ -832,9 +832,9 @@ def test_update_service_closes_connection_on_error(monkeypatch):
         return connection
 
     # The fake cursor cannot run the user check, so it is replaced
-    monkeypatch.setattr("carelog.services.services.get_active_user", fake_active_user)
+    patch_authorization(monkeypatch, "carelog.services.services")
 
-    def update_then_fail(cursor, updated_by_user_id, service_id, changes):
+    def update_then_fail(cursor, organization_id, updated_by_user_id, service_id, changes):
         raise RuntimeError("Simulated update failure")
 
     monkeypatch.setattr(
@@ -848,7 +848,7 @@ def test_update_service_closes_connection_on_error(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="Simulated update failure"):
-        update_service(1, 1, {"name": "Ulkoilu"})
+        update_service(make_access(1, 1), 1, {"name": "Ulkoilu"})
 
     assert connection.test_cursor.closed is True
     assert connection.closed is True
@@ -879,7 +879,7 @@ def test_update_service_rejects_invalid_changes_as_input_validation_error(
     # InputValidationError, which the API layer maps to 422 without a
     # generic ValueError handler.
     with pytest.raises(InputValidationError):
-        update_service(1, 1, changes)
+        update_service(make_access(1, 1), 1, changes)
 
 
 def test_update_service_rate_change_requires_admin_error(
@@ -903,11 +903,11 @@ def test_update_service_rate_change_requires_admin_error(
 
     cursor.execute(
         """
-        INSERT INTO services (name, default_hourly_rate, created_by_user_id)
-        VALUES ('Kaupassa käynti', %s, %s)
+        INSERT INTO services (organization_id, name, default_hourly_rate, created_by_user_id)
+        VALUES (%s, 'Kaupassa käynti', %s, %s)
         RETURNING id
         """,
-        (Decimal("35.50"), user_ids["admin"])
+        (user_ids.organization_id, Decimal("35.50"), user_ids["admin"])
     )
     service_id = cursor.fetchone()[0]
 
@@ -918,14 +918,14 @@ def test_update_service_rate_change_requires_admin_error(
         AdminRequiredError, match="Only an admin can change the hourly rate"
     ):
         update_service(
-            user_ids["worker"], service_id, {"default_hourly_rate": None}
+            user_ids.access("worker"), service_id, {"default_hourly_rate": None}
         )
 
     with pytest.raises(
         AdminRequiredError, match="Only an admin can change the hourly rate"
     ):
         update_service(
-            user_ids["worker"],
+            user_ids.access("worker"),
             service_id,
             {"name": "Apteekkiasiointi", "default_hourly_rate": Decimal("40.25")}
         )
@@ -946,14 +946,16 @@ def test_update_service_rate_change_requires_admin_error(
 # USER TRACKING TESTS
 
 
-def test_service_writes_reject_invalid_actor_id():
-    # The user check itself is tested in test_user_validation.py
-    for actor_user_id in (None, True, "1", 0):
+def test_service_writes_reject_invalid_access():
+    # Only an OrganizationAccess is accepted: a bare user id (the old
+    # contract) is refused like any other value. The membership check
+    # itself is tested in test_organization_authorization.py
+    for invalid_access in (None, True, "1", 0, 1):
         with pytest.raises(ValueError):
-            add_service(actor_user_id, "Ulkoilu")
+            add_service(invalid_access, "Ulkoilu")
 
         with pytest.raises(ValueError):
-            update_service(actor_user_id, 1, {"name": "Ulkoilu"})
+            update_service(invalid_access, 1, {"name": "Ulkoilu"})
 
 
 def test_service_saves_creator_and_latest_editor(
@@ -981,18 +983,19 @@ def test_service_saves_creator_and_latest_editor(
     # second admin keeps the creator and the latest editor distinct
     # users, as the worker creator did before.
     creator_id = insert_user(cursor, "creator.admin.test@example.com", "admin")
+    insert_membership(cursor, user_ids.organization_id, creator_id, "admin")
 
-    service_id = add_service(creator_id, "Ulkoilu")
+    service_id = add_service(make_access(creator_id, user_ids.organization_id), "Ulkoilu")
 
-    service = get_service(user_ids["worker"], service_id)
+    service = get_service(user_ids.access("worker"), service_id)
     assert service["created_by_user_id"] == creator_id
     assert service["updated_by_user_id"] is None
     created_updated_at = service["updated_at"]
 
-    assert update_service(admin_id, service_id, {"default_hourly_rate": Decimal("32.00")})
+    assert update_service(user_ids.access("admin"), service_id, {"default_hourly_rate": Decimal("32.00")})
 
     # get_services() returns the same user columns as get_service()
-    service = get_services(user_ids["worker"])[0]
+    service = get_services(user_ids.access("worker"))[0]
     assert service["created_by_user_id"] == creator_id
     assert service["updated_by_user_id"] == admin_id
     assert service["updated_at"] >= created_updated_at
@@ -1017,14 +1020,14 @@ def test_service_writes_reject_missing_and_inactive_users(
         get_test_connection
     )
 
-    service_id = add_service(user_ids["admin"], "Ulkoilu")
+    service_id = add_service(user_ids.access("admin"), "Ulkoilu")
     missing_id = user_ids["admin"] + user_ids["worker"] + 1000
 
     with pytest.raises(ValueError, match="User not found"):
-        add_service(missing_id, "Kauppa-asiointi")
+        add_service(make_access(missing_id, user_ids.organization_id), "Kauppa-asiointi")
 
     with pytest.raises(PermissionError):
-        update_service(user_ids["inactive"], service_id, {"name": "Kauppa-asiointi"})
+        update_service(user_ids.access("inactive"), service_id, {"name": "Kauppa-asiointi"})
 
     # Nothing was saved
     cursor.execute("SELECT id, name, updated_by_user_id FROM services")

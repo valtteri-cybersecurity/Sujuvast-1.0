@@ -4,13 +4,15 @@ from fastapi import status
 from fastapi.testclient import TestClient
 
 from carelog.api.main import app
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
 
 from carelog.services.exceptions import (
     UserNotFoundError,
     InactiveUserError,
     InvalidUserRoleError,
+    OrganizationAccessDeniedError,
 )
+from tests.postgres_helpers import make_access
 
 
 client = TestClient(
@@ -22,13 +24,13 @@ client = TestClient(
 @pytest.fixture
 def override_dependency(monkeypatch):
 
-    def override_current_user_id():
-        return 1
+    def override_current_access():
+        return make_access(1, 1)
 
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_current_user_id,
-        override_current_user_id
+        get_current_access,
+        override_current_access
     )
 
 
@@ -50,6 +52,11 @@ def override_dependency(monkeypatch):
             status.HTTP_403_FORBIDDEN,
             "Forbidden"
         ),
+        (
+            OrganizationAccessDeniedError,
+            status.HTTP_403_FORBIDDEN,
+            "Forbidden"
+        ),
     ]
 )
 def test_registered_exception_handlers(
@@ -60,7 +67,7 @@ def test_registered_exception_handlers(
     expected_detail
 ):
 
-    def failing_service(actor_user_id):
+    def failing_service(access):
         raise exception_type("Sensitive internal error")
 
     monkeypatch.setattr(
@@ -90,7 +97,7 @@ def test_unexpected_exception(
     exception_type
 ):
 
-    def failing_service(actor_user_id):
+    def failing_service(access):
         raise exception_type("Sensitive internal error")
 
     monkeypatch.setattr(

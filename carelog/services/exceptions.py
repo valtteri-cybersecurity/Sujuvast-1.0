@@ -69,3 +69,11 @@ class LastActiveAdminError(InputValidationError):
 # Raised when an admin tries to deactivate their own account.
 class SelfDeactivationError(InputValidationError):
     pass
+
+
+# Raised when the caller may not act in the selected organization: no active
+# membership, an inactive organization, or a session that is no longer valid
+# in the transaction (SEC-V1-02). The message never tells which of these it
+# was, so it does not reveal whether an organization exists.
+class OrganizationAccessDeniedError(PermissionError):
+    pass

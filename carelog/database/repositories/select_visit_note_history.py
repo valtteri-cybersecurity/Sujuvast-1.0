@@ -3,6 +3,7 @@ from psycopg import Cursor
 
 def select_visit_note_history(
     cursor: Cursor,
+    organization_id: int,
     note_id: int,
     owner_user_id: int | None = None
 ) -> list[dict]:
@@ -15,12 +16,15 @@ def select_visit_note_history(
         FROM visit_note_history AS h
         JOIN visit_notes AS n
           ON n.id = h.note_id
+         AND n.organization_id = h.organization_id
         JOIN visits AS v
           ON v.id = n.visit_id
+         AND v.organization_id = n.organization_id
         WHERE h.note_id = %s
+        AND h.organization_id = %s
     """
 
-    values = [note_id]
+    values = [note_id, organization_id]
 
     if owner_user_id is not None:
         sql += " AND v.user_id = %s"

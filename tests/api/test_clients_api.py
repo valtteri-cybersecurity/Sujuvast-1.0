@@ -5,7 +5,12 @@ import pytest
 from fastapi import status
 
 from carelog.services.clients import add_client, archive_client
-from tests.postgres_helpers import insert_service, insert_user
+from tests.postgres_helpers import (
+    insert_membership,
+    insert_organization,
+    insert_service,
+    insert_user,
+)
 
 
 CLIENTS_URL = "/api/v1/clients"
@@ -40,7 +45,7 @@ def test_list_clients_success(
     # Arrange
 
     client_id = add_client(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Matti",
         "Virtanen",
     )
@@ -219,7 +224,7 @@ def test_create_client_as_admin(
 @pytest.fixture
 def unchanged_clients(clients_api_database, migrated_cursor, user_ids):
     # A pre-existing row also makes unintended updates and deletes visible.
-    client_id = add_client(user_ids["admin"], "Existing", "Client")
+    client_id = add_client(user_ids.access("admin"), "Existing", "Client")
     query = "SELECT * FROM clients ORDER BY id"
     before = migrated_cursor.execute(query).fetchall()
     yield client_id
@@ -368,13 +373,21 @@ def test_create_client_requires_authentication(
 def inactive_users(migrated_cursor, user_ids):
     # The standard test users include one inactive worker. An inactive
     # admin is added here, so both inactive roles can be tested.
+    inactive_admin_id = insert_user(
+        migrated_cursor,
+        "inactive.admin.test@example.com",
+        "admin",
+        False
+    )
+    insert_membership(
+        migrated_cursor,
+        user_ids.organization_id,
+        inactive_admin_id,
+        "admin"
+    )
+
     return {
-        "admin": insert_user(
-            migrated_cursor,
-            "inactive.admin.test@example.com",
-            "admin",
-            False
-        ),
+        "admin": inactive_admin_id,
         "worker": user_ids["inactive"]
     }
 
@@ -392,7 +405,7 @@ def test_get_client_success(
 ):
     # Arrange
 
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     # Act
 
@@ -429,7 +442,7 @@ def test_get_client_with_values(
     role
 ):
     client_id = add_client(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Matti",
         "Virtanen",
         phone="040-1234567",
@@ -471,9 +484,9 @@ def test_get_client_archived_remains_readable(
     # An archived client stays readable by ID but is hidden from the
     # client listing.
 
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
-    assert archive_client(user_ids["admin"], client_id)
+    assert archive_client(user_ids.access("admin"), client_id)
 
     with as_user(user_ids["worker"]):
         response = api_client.get(f"{CLIENTS_URL}/{client_id}")
@@ -501,6 +514,66 @@ def test_get_client_not_found(
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
     assert response.json() == {"detail": "Client not found"}
+
+
+def test_clients_of_another_organization_are_not_visible(
+    api_client,
+    as_user,
+    clients_api_database,
+    user_ids,
+    migrated_cursor
+):
+    # The admin of organization B sees nothing of organization A, and a
+    # client of A looks like a missing client. The organization comes from
+    # the access value, never from the request.
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
+
+    other_admin_id = insert_user(migrated_cursor, "other.org.admin.test@example.com", "admin")
+    other_organization_id = insert_organization(migrated_cursor, "Other organization")
+    insert_membership(migrated_cursor, other_organization_id, other_admin_id, "admin")
+
+    with as_user(other_admin_id, other_organization_id):
+        list_response = api_client.get(CLIENTS_URL)
+        get_response = api_client.get(f"{CLIENTS_URL}/{client_id}")
+        patch_response = api_client.patch(
+            f"{CLIENTS_URL}/{client_id}",
+            json={"city": "Tampere"}
+        )
+        spoofed_response = api_client.get(
+            CLIENTS_URL,
+            params={"organization_id": user_ids.organization_id}
+        )
+
+    assert list_response.status_code == status.HTTP_200_OK
+    assert list_response.json() == []
+    assert get_response.status_code == status.HTTP_404_NOT_FOUND
+    assert get_response.json() == {"detail": "Client not found"}
+    assert patch_response.status_code == status.HTTP_404_NOT_FOUND
+    assert spoofed_response.status_code == status.HTTP_200_OK
+    assert spoofed_response.json() == []
+
+    migrated_cursor.execute("SELECT city FROM clients WHERE id = %s", (client_id,))
+
+    assert migrated_cursor.fetchone() == (None,)
+
+
+def test_user_who_is_not_a_member_of_the_organization_is_forbidden(
+    api_client,
+    as_user,
+    clients_api_database,
+    user_ids,
+    migrated_cursor
+):
+    # Selecting an organization is no proof of membership
+    other_admin_id = insert_user(migrated_cursor, "other.org.admin.test@example.com", "admin")
+    other_organization_id = insert_organization(migrated_cursor, "Other organization")
+    insert_membership(migrated_cursor, other_organization_id, other_admin_id, "admin")
+
+    with as_user(other_admin_id, user_ids.organization_id):
+        response = api_client.get(CLIENTS_URL)
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert response.json() == {"detail": "Forbidden"}
 
 
 @pytest.mark.parametrize(
@@ -539,7 +612,7 @@ def test_get_client_unknown_user(
     user_ids,
     client_exists
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
     unknown_user_id = max(user_ids.values()) + 1000
 
     if client_exists:
@@ -587,7 +660,7 @@ def test_get_client_inactive_user(
     role,
     client_exists
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     if client_exists:
         requested_id = client_id
@@ -611,7 +684,7 @@ def test_get_client_actor_id_cannot_be_overridden(
     inactive_users,
     role
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     with as_user(inactive_users[role]):
         response = api_client.get(
@@ -675,7 +748,7 @@ def test_update_client_name(
     # Arrange
 
     client_id = add_client(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Matti",
         "Virtanen",
         phone="040-1234567",
@@ -727,7 +800,7 @@ def test_update_client_multiple_fields(
     user_ids,
     migrated_cursor
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     with as_user(user_ids["admin"]):
         response = api_client.patch(
@@ -766,7 +839,7 @@ def test_update_client_clears_optional_fields(
     migrated_cursor
 ):
     client_id = add_client(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Matti",
         "Virtanen",
         phone="040-1234567",
@@ -990,9 +1063,9 @@ def test_update_client_archived_client_not_found(
     user_ids
 ):
     # An archived client may not be updated anymore.
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
-    assert archive_client(user_ids["admin"], client_id)
+    assert archive_client(user_ids.access("admin"), client_id)
 
     with as_user(user_ids["admin"]):
         response = api_client.patch(
@@ -1012,7 +1085,7 @@ def test_update_client_unknown_user(
     user_ids,
     client_exists
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
     unknown_user_id = max(user_ids.values()) + 1000
 
     if client_exists:
@@ -1066,7 +1139,7 @@ def test_update_client_inactive_user(
     role,
     client_exists
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     if client_exists:
         requested_id = client_id
@@ -1111,13 +1184,19 @@ def test_update_client_records_latest_editor(
     user_ids,
     migrated_cursor
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     # A second active admin keeps the creator and the latest editor
     # distinct users.
     editor_admin_id = insert_user(
         migrated_cursor,
         "editor.admin.test@example.com",
+        "admin"
+    )
+    insert_membership(
+        migrated_cursor,
+        user_ids.organization_id,
+        editor_admin_id,
         "admin"
     )
 
@@ -1245,7 +1324,7 @@ def test_archive_client_success(
     # Arrange
 
     client_id = add_client(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Matti",
         "Virtanen",
         phone="040-1234567",
@@ -1256,11 +1335,11 @@ def test_archive_client_success(
     service_id = insert_service(migrated_cursor, user_ids["worker"])
     migrated_cursor.execute(
         """
-        INSERT INTO visits (client_id, service_id, user_id, created_by_user_id)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO visits (organization_id, client_id, service_id, user_id, created_by_user_id)
+        VALUES (%s, %s, %s, %s, %s)
         RETURNING id
         """,
-        (client_id, service_id, user_ids["worker"], user_ids["worker"])
+        (user_ids.organization_id, client_id, service_id, user_ids["worker"], user_ids["worker"])
     )
     visit_id = migrated_cursor.fetchone()[0]
 
@@ -1340,7 +1419,7 @@ def test_archive_client_rejects_rearchive(
     user_ids
 ):
     # An already archived client is not found for archiving again.
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     with as_user(user_ids["admin"]):
         first = api_client.post(f"{CLIENTS_URL}/{client_id}/archive")
@@ -1405,7 +1484,7 @@ def test_archive_client_unknown_user(
     user_ids,
     client_exists
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
     unknown_user_id = max(user_ids.values()) + 1000
 
     if client_exists:
@@ -1453,7 +1532,7 @@ def test_archive_client_inactive_user(
     role,
     client_exists
 ):
-    client_id = add_client(user_ids["admin"], "Matti", "Virtanen")
+    client_id = add_client(user_ids.access("admin"), "Matti", "Virtanen")
 
     if client_exists:
         requested_id = client_id

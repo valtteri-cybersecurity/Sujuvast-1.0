@@ -1,19 +1,28 @@
 import pytest
 
 from carelog.services import user_validation
+from carelog.services.authorization import authorize_read
 from carelog.services.user_validation import (
     check_worker_access,
+    get_active_member,
     get_active_user,
     get_owner_filter,
     is_admin,
     resolve_owner_id,
     validate_user_id,
 )
-from tests.postgres_helpers import insert_client
+from tests.postgres_helpers import (
+    insert_client,
+    insert_membership,
+    insert_organization,
+    insert_user,
+)
 
 
-ADMIN = {"id": 1, "role": "admin", "is_active": True}
-WORKER = {"id": 2, "role": "worker", "is_active": True}
+# The actors come from authorize_read() or authorize_write(): they carry
+# the organization of the access
+ADMIN = {"id": 1, "role": "admin", "is_active": True, "organization_id": 1, "membership_id": 1}
+WORKER = {"id": 2, "role": "worker", "is_active": True, "organization_id": 1, "membership_id": 2}
 
 
 @pytest.mark.parametrize("user_id", [None, True, False, "1", 1.0, 0, -1])
@@ -105,19 +114,55 @@ def test_resolve_owner_id_worker_cannot_choose_another_worker():
 
 
 def test_resolve_owner_id_admin_chooses_active_worker(migrated_cursor, user_ids):
-    admin = get_active_user(migrated_cursor, user_ids["admin"])
+    admin = authorize_read(migrated_cursor, user_ids.access("admin"))
 
     assert resolve_owner_id(migrated_cursor, admin, user_ids["worker"]) == user_ids["worker"]
 
 
 def test_resolve_owner_id_admin_cannot_choose_inactive_or_missing_user(migrated_cursor, user_ids):
-    admin = get_active_user(migrated_cursor, user_ids["admin"])
+    admin = authorize_read(migrated_cursor, user_ids.access("admin"))
 
     with pytest.raises(PermissionError, match="not active"):
         resolve_owner_id(migrated_cursor, admin, user_ids["inactive"])
 
     with pytest.raises(ValueError, match="User not found"):
         resolve_owner_id(migrated_cursor, admin, 999999)
+
+
+def test_resolve_owner_id_admin_cannot_choose_user_of_another_organization(migrated_cursor, user_ids):
+    # A user who is no member of the organization of the actor looks like
+    # a user that does not exist, also if the user is active elsewhere.
+    cursor = migrated_cursor
+    admin = authorize_read(cursor, user_ids.access("admin"))
+
+    outsider_id = insert_user(cursor, "outsider.worker.test@example.com", "worker")
+    other_organization_id = insert_organization(cursor, "Other organization")
+    insert_membership(cursor, other_organization_id, outsider_id, "worker")
+
+    with pytest.raises(ValueError, match="User not found"):
+        resolve_owner_id(cursor, admin, outsider_id)
+
+
+def test_resolve_owner_id_admin_cannot_choose_member_with_inactive_membership(migrated_cursor, user_ids):
+    cursor = migrated_cursor
+    admin = authorize_read(cursor, user_ids.access("admin"))
+
+    cursor.execute(
+        "UPDATE organization_memberships SET is_active = FALSE "
+        "WHERE organization_id = %s AND user_id = %s",
+        (user_ids.organization_id, user_ids["worker"]),
+    )
+
+    with pytest.raises(PermissionError, match="not active"):
+        resolve_owner_id(cursor, admin, user_ids["worker"])
+
+
+def test_get_active_member_returns_the_member_with_the_membership_role(migrated_cursor, user_ids):
+    member = get_active_member(migrated_cursor, user_ids.organization_id, user_ids["worker"])
+
+    assert member["id"] == user_ids["worker"]
+    assert member["role"] == "worker"
+    assert member["is_active"] is True
 
 
 def test_get_active_user_returns_user_from_database(migrated_cursor, user_ids):

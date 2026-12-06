@@ -5,9 +5,9 @@ from fastapi import status
 from fastapi.testclient import TestClient
 
 from carelog.api.main import app
-from carelog.api.dependencies import get_current_user_id
+from carelog.api.dependencies import get_current_access
 from carelog.services.services import add_service
-from tests.postgres_helpers import insert_user
+from tests.postgres_helpers import insert_membership, insert_user, make_access
 
 
 client = TestClient(app)
@@ -44,13 +44,21 @@ def api_database(
 def inactive_users(migrated_cursor, user_ids):
     # The standard test users include one inactive worker. An inactive
     # admin is added here, so both inactive roles can be tested.
+    inactive_admin_id = insert_user(
+        migrated_cursor,
+        "inactive.admin.test@example.com",
+        "admin",
+        False
+    )
+    insert_membership(
+        migrated_cursor,
+        user_ids.organization_id,
+        inactive_admin_id,
+        "admin"
+    )
+
     return {
-        "admin": insert_user(
-            migrated_cursor,
-            "inactive.admin.test@example.com",
-            "admin",
-            False
-        ),
+        "admin": inactive_admin_id,
         "worker": user_ids["inactive"]
     }
 
@@ -65,19 +73,19 @@ def test_list_services_success(
     # Arrange
 
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Kotisiivous",
         "Kodin siivous",
         Decimal("35.50")
     )
 
-    def override_current_user_id():
-        return user_ids[role]
+    def override_current_access():
+        return make_access(user_ids[role], user_ids.organization_id)
 
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_current_user_id,
-        override_current_user_id
+        get_current_access,
+        override_current_access
     )
 
     # Act
@@ -103,13 +111,13 @@ def test_list_services_empty(
     user_ids,
     monkeypatch
 ):
-    def override_current_user_id():
-        return user_ids["admin"]
+    def override_current_access():
+        return make_access(user_ids["admin"], user_ids.organization_id)
 
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_current_user_id,
-        override_current_user_id
+        get_current_access,
+        override_current_access
     )
 
     response = client.get(SERVICES_URL)
@@ -124,19 +132,19 @@ def test_list_services_nullable_fields(
     monkeypatch
 ):
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Asiointiapu",
         None,
         None
     )
 
-    def override_current_user_id():
-        return user_ids["admin"]
+    def override_current_access():
+        return make_access(user_ids["admin"], user_ids.organization_id)
 
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_current_user_id,
-        override_current_user_id
+        get_current_access,
+        override_current_access
     )
 
     response = client.get(SERVICES_URL)
@@ -160,17 +168,17 @@ def test_list_services_order(
 ):
     actor_user_id = user_ids["admin"]
 
-    add_service(actor_user_id, "Siivous")
-    add_service(actor_user_id, "Asiointiapu")
-    add_service(actor_user_id, "Kotiapu")
+    add_service(user_ids.access("admin"), "Siivous")
+    add_service(user_ids.access("admin"), "Asiointiapu")
+    add_service(user_ids.access("admin"), "Kotiapu")
 
-    def override_current_user_id():
-        return actor_user_id
+    def override_current_access():
+        return make_access(actor_user_id, user_ids.organization_id)
 
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_current_user_id,
-        override_current_user_id
+        get_current_access,
+        override_current_access
     )
 
     response = client.get(SERVICES_URL)
@@ -196,13 +204,13 @@ def test_list_services_unknown_user(
 ):
     unknown_user_id = max(user_ids.values()) + 1
 
-    def override_current_user_id():
-        return unknown_user_id
+    def override_current_access():
+        return make_access(unknown_user_id, user_ids.organization_id)
 
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_current_user_id,
-        override_current_user_id
+        get_current_access,
+        override_current_access
     )
 
     response = client.get(SERVICES_URL)
@@ -219,13 +227,13 @@ def test_list_services_inactive_user(
     user_ids,
     monkeypatch
 ):
-    def override_current_user_id():
-        return user_ids["inactive"]
+    def override_current_access():
+        return make_access(user_ids["inactive"], user_ids.organization_id)
 
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_current_user_id,
-        override_current_user_id
+        get_current_access,
+        override_current_access
     )
 
     response = client.get(SERVICES_URL)
@@ -263,13 +271,13 @@ def test_list_services_actor_id_cannot_be_overridden(
     user_ids,
     monkeypatch
 ):
-    def override_current_user_id():
-        return user_ids["inactive"]
+    def override_current_access():
+        return make_access(user_ids["inactive"], user_ids.organization_id)
 
     monkeypatch.setitem(
         app.dependency_overrides,
-        get_current_user_id,
-        override_current_user_id
+        get_current_access,
+        override_current_access
     )
 
     response = client.get(
@@ -295,7 +303,7 @@ def test_get_service_success(
     # Arrange
 
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Kotisiivous",
         "Kodin siivous",
         Decimal("35.50")
@@ -333,7 +341,7 @@ def test_get_service_nullable_fields(
     user_ids,
     role
 ):
-    service_id = add_service(user_ids["admin"], "Asiointiapu")
+    service_id = add_service(user_ids.access("admin"), "Asiointiapu")
 
     with as_user(user_ids[role]):
         response = api_client.get(f"{SERVICES_URL}/{service_id}")
@@ -398,7 +406,7 @@ def test_get_service_unknown_user(
     user_ids,
     service_exists
 ):
-    service_id = add_service(user_ids["admin"], "Kotisiivous")
+    service_id = add_service(user_ids.access("admin"), "Kotisiivous")
     unknown_user_id = max(user_ids.values()) + 1000
 
     if service_exists:
@@ -446,7 +454,7 @@ def test_get_service_inactive_user(
     role,
     service_exists
 ):
-    service_id = add_service(user_ids["admin"], "Kotisiivous")
+    service_id = add_service(user_ids.access("admin"), "Kotisiivous")
 
     if service_exists:
         requested_id = service_id
@@ -470,7 +478,7 @@ def test_get_service_actor_id_cannot_be_overridden(
     inactive_users,
     role
 ):
-    service_id = add_service(user_ids["admin"], "Kotisiivous")
+    service_id = add_service(user_ids.access("admin"), "Kotisiivous")
 
     with as_user(inactive_users[role]):
         response = api_client.get(
@@ -531,7 +539,7 @@ def unchanged_services(api_database, migrated_cursor, user_ids):
     # A pre-existing row also makes unintended updates visible: the
     # whole services table must be identical after the test.
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Kaupassa käynti",
         "Asiointiapu",
         Decimal("35.50")
@@ -557,7 +565,7 @@ def test_update_service_name(
     # Arrange
 
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Kaupassa käynti",
         "Asiointiapu",
         Decimal("35.50")
@@ -602,7 +610,7 @@ def test_update_service_worker_updates_description(
     migrated_cursor
 ):
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Kaupassa käynti",
         "Asiointiapu",
         Decimal("35.50")
@@ -640,7 +648,7 @@ def test_update_service_admin_changes_rate(
     migrated_cursor
 ):
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Kaupassa käynti",
         "Asiointiapu",
         Decimal("35.50")
@@ -678,7 +686,7 @@ def test_update_service_admin_clears_optional_fields(
     migrated_cursor
 ):
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Kaupassa käynti",
         "Asiointiapu",
         Decimal("35.50")
@@ -882,7 +890,7 @@ def test_update_service_unknown_user(
     user_ids,
     service_exists
 ):
-    service_id = add_service(user_ids["admin"], "Kotisiivous")
+    service_id = add_service(user_ids.access("admin"), "Kotisiivous")
     unknown_user_id = max(user_ids.values()) + 1000
 
     if service_exists:
@@ -933,7 +941,7 @@ def test_update_service_inactive_user(
     role,
     service_exists
 ):
-    service_id = add_service(user_ids["admin"], "Kotisiivous")
+    service_id = add_service(user_ids.access("admin"), "Kotisiivous")
 
     if service_exists:
         requested_id = service_id
@@ -979,7 +987,7 @@ def test_update_service_records_latest_editor(
     migrated_cursor
 ):
     service_id = add_service(
-        user_ids["admin"],
+        user_ids.access("admin"),
         "Kaupassa käynti",
         "Asiointiapu",
         Decimal("35.50")

@@ -100,7 +100,7 @@ def group_visits_by_day(week_start: date, visits: list[dict]) -> tuple:
 
 
 def get_week_plan(
-    actor_user_id: int,
+    access,
     week_start: date,
     user_id: int | None = None
 ) -> dict:
@@ -121,7 +121,7 @@ def get_week_plan(
 
     # The visits come already in order, and the order is kept inside
     # each day.
-    visits = get_week_visits(actor_user_id, week_start, user_id)
+    visits = get_week_visits(access, week_start, user_id)
     days, unscheduled = group_visits_by_day(week_start, visits)
 
     return {
@@ -186,7 +186,7 @@ def count_visits(visits: list[dict]) -> dict:
 
 
 def get_week_summary(
-    actor_user_id: int,
+    access,
     week_start: date,
     user_id: int | None = None
 ) -> dict:
@@ -207,7 +207,7 @@ def get_week_summary(
     # week and completed visits in the week they were done, and leaves
     # cancelled visits out. Each visit comes only once.
 
-    visits = get_week_visits(actor_user_id, week_start, user_id)
+    visits = get_week_visits(access, week_start, user_id)
 
     result = {"week_start": week_start, "week_end": week_end}
     result.update(count_visits(visits))
@@ -255,7 +255,7 @@ def summarize_workers(visits: list[dict]) -> list[dict]:
     return workers
 
 
-def get_week_report(actor_user_id: int, week_start: date) -> dict:
+def get_week_report(access, week_start: date) -> dict:
 
     # The counts of get_week_summary() with cancelled visits and the
     # distribution by day, priority and worker. Everything comes from one
@@ -269,7 +269,7 @@ def get_week_report(actor_user_id: int, week_start: date) -> dict:
     if week_start.weekday() != 0:
         raise ValueError("Week start must be a Monday")
 
-    visits = get_week_visits(actor_user_id, week_start, include_cancelled=True)
+    visits = get_week_visits(access, week_start, include_cancelled=True)
 
     active_visits = []
 
@@ -312,7 +312,7 @@ def get_week_report(actor_user_id: int, week_start: date) -> dict:
 
 
 def get_overdue_planned_visits(
-    actor_user_id: int,
+    access,
     reference_date: date | None = None,
     user_id: int | None = None
 ) -> list[dict]:
@@ -332,7 +332,7 @@ def get_overdue_planned_visits(
 
     overdue_visits = []
 
-    visits = get_planned_visits(actor_user_id, user_id)
+    visits = get_planned_visits(access, user_id)
 
     for visit in visits:
 
