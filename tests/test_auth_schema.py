@@ -46,6 +46,14 @@ def insert_session_row(cursor, user_id, digest=None):
     if digest is None:
         digest = token_bytes(32)
 
+    # Since migration 21 a session needs generation 1 of its user in the
+    # ledger. The row is added only if the test did not add it already.
+    cursor.execute(
+        "INSERT INTO account_auth_state (user_id, auth_generation) "
+        "SELECT %s, 1 WHERE NOT EXISTS ("
+        "SELECT 1 FROM account_auth_state WHERE user_id = %s AND auth_generation = 1)",
+        (user_id, user_id),
+    )
     cursor.execute(
         "INSERT INTO sessions (user_id, token_digest, auth_generation, "
         "assurance_level, expires_at) VALUES (%s, %s, 1, 'aal1', %s) RETURNING id",

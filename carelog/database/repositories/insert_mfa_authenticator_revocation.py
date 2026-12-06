@@ -9,7 +9,7 @@ def insert_mfa_authenticator_revocation(
     user_id: int
 ) -> int | None:
 
-    # Used by the "auth" database capability.
+    # Used by the "auth_state" database capability.
     # ONE statement revokes an ACTIVATED authenticator of the user by adding
     # a marker row. A revocation can never be undone: no runtime account can
     # update or delete the marker. The unique constraint makes a second

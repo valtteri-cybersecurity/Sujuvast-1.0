@@ -8,7 +8,7 @@ def select_active_mfa_authenticator_state(
     user_id: int
 ) -> dict | None:
 
-    # Used by the "auth" database capability.
+    # Used by the "auth" and "auth_state" database capabilities.
     # Reads the id and the version of the active authenticator of the user:
     # the newest activated one that has no revocation marker. No secret column
     # is read: this capability has no privilege on the seed envelope.

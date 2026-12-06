@@ -726,10 +726,12 @@ def test_auth_role_cannot_update_or_delete_the_generation_ledger(auth_environmen
             "DELETE FROM account_auth_state WHERE user_id = %s",
             (user_id,),
         )
-        # Generation 1 exists, so a lower generation cannot be added either
+        # Since SEC-V1-01 the auth role cannot append any generation; the
+        # accounts that can are limited by the constraints of migration 21
+        # (tests/test_auth_generation_integrity.py)
         assert_postgres_error(
             cursor,
-            psycopg.errors.UniqueViolation,
+            psycopg.errors.InsufficientPrivilege,
             "INSERT INTO account_auth_state (user_id, auth_generation) VALUES (%s, 1)",
             (user_id,),
         )

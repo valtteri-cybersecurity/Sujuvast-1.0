@@ -11,7 +11,7 @@ def update_password_credential(
     verifier_format: str
 ) -> bool:
 
-    # Used by the "auth" database capability.
+    # Used by the "credential" database capability.
     # Compare-and-set on the version: returns False if the credential does
     # not exist or was changed by someone else after it was read.
     execute_auth_statement(

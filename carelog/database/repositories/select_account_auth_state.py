@@ -5,7 +5,8 @@ from carelog.database.repositories.auth_statement import execute_auth_statement
 
 def select_account_auth_state(cursor: Cursor, user_id: int) -> dict | None:
 
-    # Used by the "auth" and "identity" database capabilities.
+    # Used by the "auth", "auth_state", "credential" and "identity"
+    # database capabilities.
     # account_auth_state is an append-only ledger, so the current
     # generation of the account is the highest generation of its rows.
     # Returns None if the account has no authorization state.

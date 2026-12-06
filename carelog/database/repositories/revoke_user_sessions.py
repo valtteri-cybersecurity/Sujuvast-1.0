@@ -5,7 +5,7 @@ from carelog.database.repositories.auth_statement import execute_auth_statement
 
 def revoke_user_sessions(cursor: Cursor, user_id: int) -> int:
 
-    # Used by the "auth" database capability.
+    # Used by the "auth_state" database capability.
     # Adds a revocation marker for every unexpired session of the account
     # that has none yet. An expired session never validates and may be
     # removed by the cleanup at the same moment, so it gets no marker. Returns the number of sessions revoked by this call. A

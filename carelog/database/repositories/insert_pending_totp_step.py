@@ -15,7 +15,7 @@ def insert_pending_totp_step(
     now: datetime
 ) -> int | None:
 
-    # Used by the "auth" database capability.
+    # Used by the "auth_state" database capability.
     # ONE statement records the TOTP time step that confirms a PENDING
     # enrollment: the authenticator belongs to the user, its enrollment has
     # not expired, it has neither an activation nor a revocation marker, the

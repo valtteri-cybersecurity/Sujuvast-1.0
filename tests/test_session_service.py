@@ -133,6 +133,7 @@ class Environment:
         app_user,
         auth_role,
         connect_to_test_postgres,
+        connect_as_state,
     ):
         self.cursor = cursor
         self.database = database
@@ -141,6 +142,8 @@ class Environment:
         self.app_user = app_user
         self.auth_role = auth_role
         self.connect_to_test_postgres = connect_to_test_postgres
+        # The "auth_state" account appends generations (SEC-V1-01)
+        self.connect_as_state = connect_as_state
 
 
 class ConnectionTracker:
@@ -195,6 +198,7 @@ def env(migrated_cursor, app_database, runtime_roles, connect_to_test_postgres):
 
     owner, create_role = runtime_roles
     auth_role, connect_as_auth = create_role("auth")
+    state_role, connect_as_state = create_role("auth_state")
 
     database = cursor.connection.info.dbname
     return Environment(
@@ -205,6 +209,7 @@ def env(migrated_cursor, app_database, runtime_roles, connect_to_test_postgres):
         app_user,
         auth_role,
         connect_to_test_postgres,
+        connect_as_state,
     )
 
 
@@ -727,7 +732,7 @@ def test_concurrent_issue_and_revoke_all_leaves_no_valid_session(env, clock):
         return issuer
 
     def revoker():
-        return service.revoke_all_sessions(user_id, env.connect_as_auth, WIDE_POLICY)
+        return service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY)
 
     workers = []
     for _ in range(4):
@@ -769,7 +774,8 @@ def test_concurrent_issue_and_generation_bump_stops_every_older_session(env, clo
         return issuer
 
     def bumper():
-        connection = env.connect_as_auth()
+        # Since SEC-V1-01 only "auth_state" (and "credential") append generations
+        connection = env.connect_as_state()
         try:
             with connection.cursor() as cursor:
                 generation = advance_auth_generation(cursor, user_id, 1)
@@ -1264,7 +1270,7 @@ def test_revoke_all_marks_every_session_and_appends_one_generation(env, clock):
         tokens_a.append(issue_token(env, result_for(env.cursor, user_a), clock, WIDE_POLICY))
     token_b = issue_token(env, result_for(env.cursor, user_b), clock, WIDE_POLICY)
 
-    count = service.revoke_all_sessions(user_a, env.connect_as_auth, WIDE_POLICY)
+    count = service.revoke_all_sessions(user_a, env.connect_as_state, WIDE_POLICY)
 
     assert count == 3
     assert ledger_rows(env.cursor, user_a) == [1, 2]
@@ -1276,10 +1282,10 @@ def test_revoke_all_marks_every_session_and_appends_one_generation(env, clock):
 def test_second_revoke_all_returns_zero_but_still_appends_a_generation(env, clock):
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     issue_token(env, result_for(env.cursor, user_id), clock, WIDE_POLICY)
-    assert service.revoke_all_sessions(user_id, env.connect_as_auth, WIDE_POLICY) == 1
+    assert service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY) == 1
 
     # Documented behaviour: every call appends a generation, also an idempotent one
-    assert service.revoke_all_sessions(user_id, env.connect_as_auth, WIDE_POLICY) == 0
+    assert service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY) == 0
     assert ledger_rows(env.cursor, user_id) == [1, 2, 3]
 
 
@@ -1294,7 +1300,7 @@ def test_revoke_all_rejects_bad_user_id_without_connection(env, bad_id):
 
 
 def test_revoke_all_for_unknown_user_returns_zero_and_writes_nothing(env):
-    assert service.revoke_all_sessions(987654, env.connect_as_auth, POLICY) == 0
+    assert service.revoke_all_sessions(987654, env.connect_as_state, POLICY) == 0
 
     env.cursor.execute("SELECT COUNT(*) FROM account_auth_state WHERE user_id = %s", (987654,))
     assert env.cursor.fetchone()[0] == 0
@@ -1307,7 +1313,7 @@ def test_concurrent_revoke_all_never_loses_or_duplicates_a_generation(env, clock
 
     def make_revoker():
         def revoker():
-            return service.revoke_all_sessions(user_id, env.connect_as_auth, WIDE_POLICY)
+            return service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY)
 
         return revoker
 
@@ -1397,7 +1403,10 @@ def test_other_runtime_roles_are_denied_the_session_statements(env, clock, runti
     assert session_count(env.cursor, user_id) == 0
 
 
-@pytest.mark.parametrize("capability", ["identity", "auth_maintenance", "mfa", "application"])
+@pytest.mark.parametrize(
+    "capability",
+    ["identity", "auth_maintenance", "mfa", "auth_state", "credential", "application"],
+)
 def test_wrong_role_in_the_service_fails_closed(env, clock, runtime_roles, capability):
     owner, create_role = runtime_roles
     if capability == "application":
@@ -1417,41 +1426,59 @@ def test_wrong_role_in_the_service_fails_closed(env, clock, runtime_roles, capab
     assert validate_error.value.code == service.UNAVAILABLE_DATABASE
 
 
-# H. SEC-14 OPEN FINDINGS (explicit, visible)
+# H. SEC-14 FINDINGS, CLOSED IN THE DATABASE BY MIGRATION 21 (SEC-V1-01)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="SEC-14 open: the auth role can append a ledger row at the BIGINT maximum",
-)
+def drop_generation_constraints(cursor):
+    # Simulates a database without the constraints of migration 21 (for
+    # example a restored older backup), so the checks of the service, the
+    # second line of defence, can still be tested. The database of each test
+    # is a disposable copy, so nothing else is affected.
+    cursor.execute(
+        "ALTER TABLE sessions DROP CONSTRAINT fk_sessions_user_generation"
+    )
+    cursor.execute(
+        "ALTER TABLE mfa_challenges DROP CONSTRAINT fk_mfa_challenges_user_generation"
+    )
+    cursor.execute(
+        "ALTER TABLE account_auth_state "
+        "DROP CONSTRAINT fk_account_auth_state_previous_generation"
+    )
+    cursor.execute(
+        "ALTER TABLE account_auth_state "
+        "DROP CONSTRAINT chk_account_auth_state_safe_generation"
+    )
+
+
 def test_auth_role_cannot_append_generation_at_bigint_maximum(env):
-    # Any database error is the secure outcome; only "no error" is the open finding
+    # Any database error is the secure outcome. Since SEC-V1-01 the session
+    # issuing account has no INSERT on the ledger at all; the CHECK and the
+    # chain of migration 21 also stop every account that has it (see
+    # tests/test_auth_generation_integrity.py).
     user_id = seed_user(env.cursor, EMAIL)
 
     connection = env.connect_as_auth()
     connection.autocommit = True
     with connection, connection.cursor() as cursor:
-        with pytest.raises(psycopg.Error):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
             cursor.execute(
                 "INSERT INTO account_auth_state (user_id, auth_generation) "
                 "VALUES (%s, 9223372036854775807)",
                 (user_id,),
             )
 
+    assert ledger_rows(env.cursor, user_id) == [1]
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="SEC-14 open: the auth role can insert a session with a future generation",
-)
+
 def test_auth_role_cannot_insert_session_with_future_generation(env, clock):
+    # The auth account may insert sessions, so here the composite foreign key
+    # of migration 21 is what refuses the row, not a missing privilege.
     user_id = seed_user_with_credential(env.cursor, EMAIL)
 
     connection = env.connect_as_auth()
     connection.autocommit = True
     with connection, connection.cursor() as cursor:
-        with pytest.raises(psycopg.Error):
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
             cursor.execute(
                 "INSERT INTO sessions (user_id, token_digest, auth_generation, "
                 "assurance_level, expires_at) VALUES (%s, %s, 2, 'aal2', %s)",
@@ -1462,8 +1489,11 @@ def test_auth_role_cannot_insert_session_with_future_generation(env, clock):
                 ),
             )
 
+    assert session_count(env.cursor, user_id) == 0
+
 
 def test_session_with_unsafe_generation_is_integrity_error_service_mitigation(env, clock):
+    drop_generation_constraints(env.cursor)
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     token = generate_token()
     over = service.MAX_SAFE_GENERATION + 1
@@ -1480,11 +1510,11 @@ def test_session_with_unsafe_generation_is_integrity_error_service_mitigation(en
 
 
 def test_session_inserted_with_future_generation_does_not_validate_now(env, clock):
+    # Without the foreign key of migration 21 (a database that lacks it), the
+    # service still refuses the row while the generation is not current.
+    drop_generation_constraints(env.cursor)
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     token = generate_token()
-    # Known open finding (SEC-14): this row is accepted by the database. Nothing
-    # ties the session generation to an existing ledger row. Once a legitimate
-    # bump makes generation 2 the current one, this session WOULD validate.
     insert_session_row(
         env.cursor,
         user_id,
@@ -1499,6 +1529,7 @@ def test_session_inserted_with_future_generation_does_not_validate_now(env, cloc
 
 def test_generation_at_the_safe_maximum_is_an_integrity_error(env, clock):
     # Regression of the corrected boundary: the limit is ">=", as documented
+    drop_generation_constraints(env.cursor)
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     token = generate_token()
     maximum = service.MAX_SAFE_GENERATION
@@ -1523,10 +1554,34 @@ def test_generation_at_the_safe_maximum_is_an_integrity_error(env, clock):
     assert tracker.connections == []
 
 
+def test_revoke_all_just_below_the_safe_limit_still_writes_the_markers(env, clock):
+    # Generation MAX_SAFE_GENERATION - 1 is allowed, but its next generation
+    # is not (CHECK of migration 21). Revoke all must not try to append it,
+    # or the CHECK would roll back the revocation markers too.
+    user_id = seed_user_with_credential(env.cursor, EMAIL)
+    token = issue_token(env, result_for(env.cursor, user_id), clock, WIDE_POLICY)
+    drop_generation_constraints(env.cursor)
+    below = service.MAX_SAFE_GENERATION - 1
+    env.cursor.execute(
+        "INSERT INTO account_auth_state (user_id, auth_generation) VALUES (%s, %s)",
+        (user_id, below),
+    )
+    env.cursor.execute(
+        "ALTER TABLE account_auth_state ADD CONSTRAINT "
+        "chk_account_auth_state_safe_generation "
+        "CHECK (auth_generation < 4611686018427387904)"
+    )
+
+    assert service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY) == 1
+    assert validate(env, token, clock, WIDE_POLICY).reason == service.REASON_REVOKED
+    assert ledger_rows(env.cursor, user_id) == [1, below]
+
+
 def test_generation_above_the_safe_maximum_stops_issue_and_keeps_revocation(env, clock):
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     old_result = result_for(env.cursor, user_id)
     token = issue_token(env, old_result, clock, WIDE_POLICY)
+    drop_generation_constraints(env.cursor)
     over = service.MAX_SAFE_GENERATION + 1
     env.cursor.execute(
         "INSERT INTO account_auth_state (user_id, auth_generation) VALUES (%s, %s)",
@@ -1543,7 +1598,7 @@ def test_generation_above_the_safe_maximum_stops_issue_and_keeps_revocation(env,
     assert tracker.connections == []
     assert session_count(env.cursor, user_id) == 1
 
-    count = service.revoke_all_sessions(user_id, env.connect_as_auth, WIDE_POLICY)
+    count = service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY)
     assert count == 1
     assert validate(env, token, clock, WIDE_POLICY).reason == service.REASON_REVOKED
     assert ledger_rows(env.cursor, user_id) == [1, over]
@@ -1697,7 +1752,7 @@ def test_revoke_all_counts_only_unexpired_sessions(env, clock):
         active.append(issue_token(env, result_for(env.cursor, user_id), clock, WIDE_POLICY))
     insert_expired_session(env, user_id, generate_token(), clock)
 
-    count = service.revoke_all_sessions(user_id, env.connect_as_auth, WIDE_POLICY)
+    count = service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY)
 
     assert count == 2
     assert marker_count(env.cursor, user_id) == 2
@@ -1716,7 +1771,7 @@ def test_expired_session_deleted_during_revoke_all_does_not_raise(env, clock, ru
         insert_expired_session(env, user_id, generate_token(), clock)
 
     def revoker():
-        return service.revoke_all_sessions(user_id, env.connect_as_auth, WIDE_POLICY)
+        return service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY)
 
     def cleaner():
         connection = connect_as_maintenance()

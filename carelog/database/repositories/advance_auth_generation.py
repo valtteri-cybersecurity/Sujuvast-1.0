@@ -9,7 +9,7 @@ def advance_auth_generation(
     expected_generation: int
 ) -> int | None:
 
-    # Used by the "auth" database capability.
+    # Used by the "auth_state" and "credential" database capabilities.
     # Compare-and-set on an append-only ledger: a new row with the next
     # generation is added only if the current generation (the highest one)
     # still has the expected value. The unique constraint on

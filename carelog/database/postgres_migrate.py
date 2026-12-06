@@ -24,6 +24,7 @@ from carelog.database.postgres_migrations import (
     v018_auth_integrity,
     v019_rate_limiting,
     v020_multi_factor_authentication,
+    v021_authentication_integrity,
 )
 from carelog.database.postgres_migrations.v017_authentication import AUTH_TABLES
 from carelog.database.postgres_migrations.v018_auth_integrity import (
@@ -61,6 +62,7 @@ MIGRATIONS = [
     (18, AUTH_INTEGRITY_TABLES, v018_auth_integrity.upgrade),
     (19, RATE_LIMIT_TABLES, v019_rate_limiting.upgrade),
     (20, MFA_TABLES, v020_multi_factor_authentication.upgrade),
+    (21, None, v021_authentication_integrity.upgrade),
 ]
 
 
@@ -392,6 +394,24 @@ EXPECTED_V018_DROPPED_COLUMNS = {
     "one_time_tokens": ["consumed_at"],
 }
 
+# Columns that v021 adds to the end of existing tables. The "default" of a
+# generated column is its generation expression.
+EXPECTED_V021_COLUMNS = {
+    "account_auth_state": [
+        (
+            "previous_generation",
+            "bigint",
+            "YES",
+            "NULLIF((auth_generation - 1), 0)",
+        ),
+    ],
+}
+
+# The only generated (GENERATED ALWAYS ... STORED) columns: table, column.
+EXPECTED_GENERATED_COLUMNS = (
+    ("account_auth_state", "previous_generation"),
+)
+
 # Indexes that a later migration drops: version that drops the index,
 # and (table, index name). Once the version is applied, the index is no
 # longer expected.
@@ -537,6 +557,15 @@ EXPECTED_INDEXES = {
 # A foreign key from a column to users.id, created by migration v014.
 USER_REFERENCE = ("users", "id", "RESTRICT", "RESTRICT")
 
+# A composite foreign key to a row of the generation ledger (v021).
+GENERATION_REFERENCE = (
+    ("user_id", "auth_generation"),
+    "account_auth_state",
+    ("user_id", "auth_generation"),
+    "RESTRICT",
+    "RESTRICT",
+)
+
 # Foreign keys: version that creates the foreign key, column, referenced
 # table, referenced column, DELETE, UPDATE.
 EXPECTED_FOREIGN_KEYS = {
@@ -581,6 +610,15 @@ EXPECTED_FOREIGN_KEYS = {
     ],
     "account_auth_state": [
         (17, "user_id") + USER_REFERENCE,
+        # v021: generation g > 1 needs generation g - 1 of the same user
+        (
+            21,
+            ("user_id", "previous_generation"),
+            "account_auth_state",
+            ("user_id", "auth_generation"),
+            "RESTRICT",
+            "RESTRICT",
+        ),
     ],
     "password_credentials": [
         (17, "user_id") + USER_REFERENCE,
@@ -590,6 +628,8 @@ EXPECTED_FOREIGN_KEYS = {
     ],
     "sessions": [
         (17, "user_id") + USER_REFERENCE,
+        # v021: a session needs an existing generation of the same user
+        (21,) + GENERATION_REFERENCE,
     ],
     "one_time_tokens": [
         (17, "user_id") + USER_REFERENCE,
@@ -603,6 +643,8 @@ EXPECTED_FOREIGN_KEYS = {
     ],
     "mfa_challenges": [
         (20, "user_id") + USER_REFERENCE,
+        # v021: a challenge needs an existing generation of the same user
+        (21,) + GENERATION_REFERENCE,
     ],
     # The marker rows are removed together with their challenge, authenticator,
     # recovery set or recovery code.
@@ -868,6 +910,12 @@ EXPECTED_CHECKS = {
             "chk_mfa_recovery_codes_digest",
         ): "octet_length(code_digest) = 32",
     },
+    21: {
+        (
+            "account_auth_state",
+            "chk_account_auth_state_safe_generation",
+        ): "auth_generation < '4611686018427387904'::bigint",
+    },
 }
 
 
@@ -965,7 +1013,8 @@ def _validate_table_columns(cursor, table, applied_versions):
                format_type(a.atttypid, a.atttypmod),
                a.attnotnull,
                pg_get_expr(d.adbin, d.adrelid),
-               a.attidentity
+               a.attidentity,
+               a.attgenerated
         FROM pg_attribute AS a
         LEFT JOIN pg_attrdef AS d
           ON d.adrelid = a.attrelid
@@ -979,7 +1028,7 @@ def _validate_table_columns(cursor, table, applied_versions):
     columns = []
 
     for column in cursor.fetchall():
-        name, column_type, not_null, default, identity = column
+        name, column_type, not_null, default, identity, generated = column
 
         if not_null:
             nullable = "NO"
@@ -994,6 +1043,16 @@ def _validate_table_columns(cursor, table, applied_versions):
             expected_identity = "d"
 
         if identity != expected_identity:
+            raise RuntimeError(f"Invalid column settings: {table}.{name}")
+
+        # 's' is GENERATED ALWAYS ... STORED. Only the listed columns may be
+        # generated, and they must be.
+        expected_generated = ""
+
+        if (table, name) in EXPECTED_GENERATED_COLUMNS:
+            expected_generated = "s"
+
+        if generated != expected_generated:
             raise RuntimeError(f"Invalid column settings: {table}.{name}")
 
     expected_columns = EXPECTED_COLUMNS[table]
@@ -1055,8 +1114,14 @@ def _validate_table_columns(cursor, table, applied_versions):
 
         expected_columns = remaining_columns
 
+    if 21 in applied_versions and table in EXPECTED_V021_COLUMNS:
+        expected_columns = expected_columns + EXPECTED_V021_COLUMNS[table]
+
     if columns != expected_columns:
-        raise RuntimeError(f"Invalid columns in table: {table}")
+        raise RuntimeError(
+            f"Invalid columns in table: {table} "
+            f"(expected={expected_columns!r}, actual={columns!r})"
+        )
 
 
 def _validate_table_primary_key(cursor, table):
@@ -1135,30 +1200,47 @@ def _validate_table_indexes(cursor, table, applied_versions):
 
 
 def _validate_table_foreign_keys(cursor, table, applied_versions):
-    # contype 'f' is a foreign key. Every CareLog foreign key has one column.
+    # contype 'f' is a foreign key. Most CareLog foreign keys have one column.
+    # A composite key (v021) is written as a tuple of column names in
+    # EXPECTED_FOREIGN_KEYS, in the order of the key.
     cursor.execute("""
-        SELECT a.attname,
+        SELECT ARRAY(
+                   SELECT a.attname
+                   FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, position)
+                   JOIN pg_attribute AS a
+                     ON a.attrelid = c.conrelid
+                    AND a.attnum = k.attnum
+                   ORDER BY k.position
+               ),
                n.nspname,
                r.relname,
-               ra.attname,
+               ARRAY(
+                   SELECT ra.attname
+                   FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, position)
+                   JOIN pg_attribute AS ra
+                     ON ra.attrelid = c.confrelid
+                    AND ra.attnum = k.attnum
+                   ORDER BY k.position
+               ),
                c.confdeltype,
                c.confupdtype,
                c.convalidated,
-               cardinality(c.conkey)
+               c.condeferrable,
+               -- Every internal trigger of the key must be enabled ('O'),
+               -- or the key is not enforced (DISABLE TRIGGER ALL)
+               NOT EXISTS (
+                   SELECT 1
+                   FROM pg_trigger AS t
+                   WHERE t.tgconstraint = c.oid
+                     AND t.tgenabled <> 'O'
+               )
         FROM pg_constraint AS c
-        JOIN pg_attribute AS a
-          ON a.attrelid = c.conrelid
-         AND a.attnum = c.conkey[1]
         JOIN pg_class AS r
           ON r.oid = c.confrelid
         JOIN pg_namespace AS n
           ON n.oid = r.relnamespace
-        JOIN pg_attribute AS ra
-          ON ra.attrelid = c.confrelid
-         AND ra.attnum = c.confkey[1]
         WHERE c.conrelid = %s::regclass
           AND c.contype = 'f'
-        ORDER BY a.attname
     """, (table,))
 
     foreign_key_rows = cursor.fetchall()
@@ -1167,34 +1249,37 @@ def _validate_table_foreign_keys(cursor, table, applied_versions):
 
     for row in foreign_key_rows:
         (
-            column,
+            columns,
             schema,
             reference_table,
-            reference_column,
+            reference_columns,
             delete_rule,
             update_rule,
             validated,
-            column_count,
+            deferrable,
+            enforced,
         ) = row
 
         if schema != "public":
             raise RuntimeError(f"Foreign key references another schema: {table}")
 
-        if not validated or column_count != 1:
+        if not validated or len(columns) != len(reference_columns):
+            raise RuntimeError(f"Invalid foreign keys in table: {table}")
+
+        if deferrable or not enforced:
             raise RuntimeError(f"Invalid foreign keys in table: {table}")
 
         foreign_key = (
-            column,
+            _foreign_key_columns(columns),
             reference_table,
-            reference_column,
+            _foreign_key_columns(reference_columns),
             FOREIGN_KEY_RULES[delete_rule],
             FOREIGN_KEY_RULES[update_rule],
         )
 
         foreign_keys.append(foreign_key)
 
-    # Only the foreign keys of applied migrations, sorted by the column
-    # name like the query above.
+    # Only the foreign keys of applied migrations.
     expected_foreign_keys = []
 
     for version, column, reference_table, reference_column, delete_rule, update_rule in (
@@ -1205,10 +1290,33 @@ def _validate_table_foreign_keys(cursor, table, applied_versions):
                 (column, reference_table, reference_column, delete_rule, update_rule)
             )
 
-    expected_foreign_keys.sort()
+    foreign_keys.sort(key=_foreign_key_sort_key)
+    expected_foreign_keys.sort(key=_foreign_key_sort_key)
 
     if foreign_keys != expected_foreign_keys:
         raise RuntimeError(f"Invalid foreign keys in table: {table}")
+
+
+def _foreign_key_columns(names):
+    # One column is a plain name, several columns are a tuple of names.
+    if len(names) == 1:
+        return names[0]
+
+    return tuple(names)
+
+
+def _foreign_key_sort_key(foreign_key):
+    # Plain names and tuples cannot be compared with each other, so the sort
+    # uses the text of every part.
+    parts = []
+
+    for part in foreign_key:
+        if isinstance(part, tuple):
+            parts.append(",".join(part))
+        else:
+            parts.append(part)
+
+    return tuple(parts)
 
 
 def _validate_table_triggers(cursor, table, applied_versions):

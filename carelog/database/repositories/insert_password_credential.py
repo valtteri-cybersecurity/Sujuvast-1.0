@@ -10,7 +10,7 @@ def insert_password_credential(
     verifier_format: str
 ) -> int:
 
-    # Used by the "auth" database capability.
+    # Used by the "credential" database capability.
     # The verifier is a secret: it is never logged or returned in errors.
     execute_auth_statement(
         cursor,
