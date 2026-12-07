@@ -11,8 +11,8 @@ exceptions or dependencies behave.
 """
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 
+from carelog.api.http_security import send_refusal
 from carelog.config.errors import ConfigurationError
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.config.runtime_mode import is_production_mode
@@ -52,11 +52,11 @@ class StartupGateMiddleware:
         # The lifespan scope must always pass, because it runs the check.
         if scope["type"] == "http":
             if not request_may_proceed(scope["app"]):
-                response = JSONResponse(
-                    status_code=503,
-                    content={"detail": SERVICE_UNAVAILABLE_DETAIL},
+                # The refusal carries the same security headers as every
+                # other response.
+                await send_refusal(
+                    scope, receive, send, 503, SERVICE_UNAVAILABLE_DETAIL
                 )
-                await response(scope, receive, send)
                 return
 
         await self.app(scope, receive, send)

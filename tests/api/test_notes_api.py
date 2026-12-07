@@ -365,10 +365,6 @@ def test_get_visit_notes_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_get_visit_notes_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_service_call(monkeypatch)
 
     response = api_client.get(notes_url(1))
@@ -643,13 +639,9 @@ def test_get_note_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_get_note_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     monkeypatch.setattr("carelog.api.v1.routers.notes.find_visit_note", unexpected_service_call)
 
     response = api_client.get(note_url(1))
@@ -1020,13 +1012,9 @@ def test_get_client_notes_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_get_client_notes_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     monkeypatch.setattr("carelog.api.v1.routers.notes.get_client_notes", unexpected_service_call)
 
     response = api_client.get(client_notes_url(1))
@@ -1518,13 +1506,9 @@ def test_patch_note_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_patch_note_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     monkeypatch.setattr("carelog.api.v1.routers.notes.update_visit_note", unexpected_service_call)
 
     response = api_client.patch(note_url(1), json=valid_note_body("Changed"))
@@ -1956,11 +1940,6 @@ def test_post_note_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_post_note_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 

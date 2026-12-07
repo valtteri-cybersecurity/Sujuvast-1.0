@@ -1,252 +1,287 @@
+import asyncio
+import json
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+
 import pytest
 
-from fastapi import HTTPException, status
+from fastapi import status
 
-from carelog.api.dependencies import get_current_access, get_current_user_id
-from carelog.services.authorization import OrganizationAccess
+from carelog.api.dependencies import get_current_access
+from carelog.api.main import app
+from carelog.api.security_runtime import RUNTIME_ATTRIBUTE
+from carelog.api.security_runtime import SecurityRuntime
+from carelog.services.exceptions import InputValidationError
+from carelog.security.rate_limit_policy import DEVELOPMENT_PASSWORD_LOGIN_POLICY
+from carelog.security.mfa_policy import DEVELOPMENT_MFA_VERIFY_POLICY
+from carelog.security.rate_limiter import DistributedRateLimiter
+from carelog.security.rate_limiter import RateLimitPseudonymizer
+from carelog.security.security_context import _CONTEXT_KEY
+from carelog.security.security_context import SecurityContext
+from carelog.security.security_context import SecurityContextOutcome
+from carelog.security.session_policy import DEVELOPMENT_POLICY
+from carelog.security.session_service import REASON_NOT_FOUND
+from carelog.security.session_service import REASON_VALID
+from carelog.security.session_service import SessionUnavailableError
+from tests.security.test_rate_limiter_unit import FakeStore
+
+CLIENTS_URL = "/api/v1/clients"
+SESSION_COOKIE = "__Host-carelog_session=" + "A" * 43
+USER_ID = 5
+ORGANIZATION_ID = 3
 
 
-def test_get_current_user_id_refuses_when_mode_is_unset(monkeypatch):
-    # A missing CARELOG_ENV never means development.
-    monkeypatch.delenv("CARELOG_ENV", raising=False)
-    settings = {
-        "CARELOG_ENV": "development",
-        "CARELOG_DEV_USER_ID": "1",
-    }
+def unused_connect():
+    raise AssertionError("no database access expected")
 
-    def fake_dotenv_values(path):
-        return settings
 
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        fake_dotenv_values
+def read_clock():
+    return datetime.now(timezone.utc)
+
+
+def make_limiter(policy):
+    return DistributedRateLimiter(
+        store=FakeStore(),
+        policy=policy,
+        pseudonymizer=RateLimitPseudonymizer(key=b"k" * 32),
     )
 
-    with pytest.raises(HTTPException) as exc:
 
-        get_current_user_id()
-
-    assert exc.value.status_code == status.HTTP_401_UNAUTHORIZED
-    assert exc.value.detail == "Authentication required"
-
-
-@pytest.mark.parametrize("user_id", ["1", "5", "100"])
-def test_get_current_user_id_success(monkeypatch, user_id):
-    monkeypatch.setenv("CARELOG_ENV", "development")
-
-    settings = {
-        "CARELOG_ENV": "development",
-        "CARELOG_DEV_USER_ID": user_id,
-    }
-
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: settings
+def make_runtime():
+    return SecurityRuntime(
+        directory_connect=unused_connect,
+        auth_connect=unused_connect,
+        state_connect=unused_connect,
+        mfa_connect=unused_connect,
+        login_limiter=make_limiter(DEVELOPMENT_PASSWORD_LOGIN_POLICY),
+        mfa_limiter=make_limiter(DEVELOPMENT_MFA_VERIFY_POLICY),
+        key_provider=object(),
+        scope_id=bytes(range(1, 17)),
+        session_policy=DEVELOPMENT_POLICY,
+        clock=read_clock,
     )
 
-    result = get_current_user_id()
 
-    assert result == int(user_id)
-    assert type(result) is int
-
-
-@pytest.mark.parametrize(
-    "environment",
-    [
-        None,
-        "",
-        "production",
-        "testing",
-        "Development",
-    ]
-)
-def test_get_current_user_id_invalid_environment(
-    monkeypatch,
-    environment
-):
-    monkeypatch.setenv("CARELOG_ENV", "development")
-    settings = {
-        "CARELOG_ENV": environment,
-        "CARELOG_DEV_USER_ID": "1",
-    }
-
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: settings
+def make_context():
+    now = datetime.now(timezone.utc)
+    return SecurityContext(
+        _CONTEXT_KEY, USER_ID, 1, 1, "aal2", now, now + timedelta(hours=1)
     )
 
-    with pytest.raises(HTTPException) as exc:
 
-        get_current_user_id()
-
-    assert exc.value.status_code == status.HTTP_401_UNAUTHORIZED
-    assert exc.value.detail == "Authentication required"
-
-
-@pytest.mark.parametrize(
-    "user_id",
-    [
-        None,
-        "",
-        "0",
-        "-1",
-        "abc",
-        "1.5",
-        " 1 ",
-    ]
-)
-def test_get_current_user_id_invalid_id(
-    monkeypatch,
-    user_id
-):
-    monkeypatch.setenv("CARELOG_ENV", "development")
-    settings = {
-        "CARELOG_ENV": "development",
-        "CARELOG_DEV_USER_ID": user_id,
-    }
-
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: settings
-    )
-
-    with pytest.raises(HTTPException) as exc:
-
-        get_current_user_id()
-
-    assert exc.value.status_code == (
-        status.HTTP_500_INTERNAL_SERVER_ERROR
-    )
-
-    assert exc.value.detail == "Internal server error"
+def restore_runtime(previous):
+    # None means that there was no runtime before the test. Starlette's State
+    # raises KeyError when a missing attribute is deleted, so the dictionary
+    # of the state is used to remove it.
+    if previous is None:
+        app.state._state.pop(RUNTIME_ATTRIBUTE, None)
+    else:
+        setattr(app.state, RUNTIME_ATTRIBUTE, previous)
 
 
-# GET CURRENT ACCESS TESTS (SEC-V1-02)
+@pytest.fixture
+def runtime():
+    previous = getattr(app.state, RUNTIME_ATTRIBUTE, None)
+    value = make_runtime()
+    setattr(app.state, RUNTIME_ATTRIBUTE, value)
+    try:
+        yield value
+    finally:
+        restore_runtime(previous)
 
 
-def make_access_settings(user_id="5", organization_id="3"):
-    return {
-        "CARELOG_ENV": "development",
-        "CARELOG_DEV_USER_ID": user_id,
-        "CARELOG_DEV_ORGANIZATION_ID": organization_id,
-    }
+@pytest.fixture
+def no_runtime():
+    previous = getattr(app.state, RUNTIME_ATTRIBUTE, None)
+    app.state._state.pop(RUNTIME_ATTRIBUTE, None)
+    try:
+        yield
+    finally:
+        restore_runtime(previous)
 
 
-def use_settings(monkeypatch, settings, calls=None):
-    def fake_dotenv_values(path):
-        if calls is not None:
-            calls.append(path)
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fake_dotenv_values)
-
-
-@pytest.mark.parametrize(
-    "user_id, organization_id",
-    [("1", "1"), ("5", "3"), ("100", "42")],
-)
-def test_get_current_access_success(monkeypatch, user_id, organization_id):
-    monkeypatch.setenv("CARELOG_ENV", "development")
-    use_settings(monkeypatch, make_access_settings(user_id, organization_id))
-
-    access = get_current_access()
-
-    assert type(access) is OrganizationAccess
-    assert access.user_id == int(user_id)
-    assert access.organization_id == int(organization_id)
-    assert type(access.user_id) is int
-    assert type(access.organization_id) is int
-
-
-@pytest.mark.parametrize(
-    "organization_id",
-    [
-        None,
-        "",
-        "0",
-        "-1",
-        "abc",
-        "1.5",
-        " 1 ",
-    ]
-)
-def test_get_current_access_invalid_organization_id(monkeypatch, organization_id):
-    monkeypatch.setenv("CARELOG_ENV", "development")
-    use_settings(monkeypatch, make_access_settings("5", organization_id))
-
-    with pytest.raises(HTTPException) as exc:
-        get_current_access()
-
-    assert exc.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-    assert exc.value.detail == "Internal server error"
-
-
-def test_get_current_access_missing_organization_id(monkeypatch):
-    monkeypatch.setenv("CARELOG_ENV", "development")
-    settings = {
-        "CARELOG_ENV": "development",
-        "CARELOG_DEV_USER_ID": "5",
-    }
-    use_settings(monkeypatch, settings)
-
-    with pytest.raises(HTTPException) as exc:
-        get_current_access()
-
-    assert exc.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-    assert exc.value.detail == "Internal server error"
-
-
-@pytest.mark.parametrize("user_id", [None, "", "0", "-1", "abc"])
-def test_get_current_access_invalid_user_id(monkeypatch, user_id):
-    # The user is read as for get_current_user_id()
-    monkeypatch.setenv("CARELOG_ENV", "development")
-    use_settings(monkeypatch, make_access_settings(user_id, "3"))
-
-    with pytest.raises(HTTPException) as exc:
-        get_current_access()
-
-    assert exc.value.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-
-
-@pytest.mark.parametrize("mode", ["production", "testing", "Development", ""])
-def test_get_current_access_refuses_outside_development_mode(monkeypatch, mode):
-    # The mode comes from the process environment. The .env file is not
-    # even read, and its values never turn another mode into development.
-    monkeypatch.setenv("CARELOG_ENV", mode)
+@pytest.fixture
+def valid_session(monkeypatch):
+    # The session service is replaced: only the dependency is tested here.
     calls = []
-    use_settings(monkeypatch, make_access_settings(), calls)
 
-    with pytest.raises(HTTPException) as exc:
-        get_current_access()
+    def fake_establish(token, auth_connect, policy, clock, required_assurance):
+        calls.append((token, required_assurance))
+        return SecurityContextOutcome(REASON_VALID, make_context())
 
-    assert exc.value.status_code == status.HTTP_401_UNAUTHORIZED
-    assert exc.value.detail == "Authentication required"
-    assert calls == []
-
-
-def test_get_current_access_refuses_when_mode_is_unset(monkeypatch):
-    monkeypatch.delenv("CARELOG_ENV", raising=False)
-    calls = []
-    use_settings(monkeypatch, make_access_settings(), calls)
-
-    with pytest.raises(HTTPException) as exc:
-        get_current_access()
-
-    assert exc.value.status_code == status.HTTP_401_UNAUTHORIZED
-    assert exc.value.detail == "Authentication required"
-    assert calls == []
+    monkeypatch.setattr("carelog.api.dependencies.establish_security_context", fake_establish)
+    return calls
 
 
-def test_get_current_access_refuses_when_dotenv_is_not_development(monkeypatch):
-    # The process runs in development mode, but the .env file does not
-    # name it
-    monkeypatch.setenv("CARELOG_ENV", "development")
-    settings = make_access_settings()
-    settings["CARELOG_ENV"] = "production"
-    use_settings(monkeypatch, settings)
+@pytest.fixture
+def seen_access(monkeypatch):
+    accesses = []
 
-    with pytest.raises(HTTPException) as exc:
-        get_current_access()
+    def list_clients(access):
+        accesses.append(access)
+        return []
 
-    assert exc.value.status_code == status.HTTP_401_UNAUTHORIZED
-    assert exc.value.detail == "Authentication required"
+    monkeypatch.setattr("carelog.api.v1.routers.clients.get_clients", list_clients)
+    return accesses
+
+
+def headers_for(organization="3"):
+    return {"Cookie": SESSION_COOKIE, "X-Organization-Id": organization}
+
+
+def test_access_is_built_from_the_session_and_the_header(
+    api_client, runtime, valid_session, seen_access
+):
+    response = api_client.get(CLIENTS_URL, headers=headers_for("3"))
+
+    assert response.status_code == status.HTTP_200_OK
+    assert len(seen_access) == 1
+    assert seen_access[0].user_id == USER_ID
+    assert seen_access[0].organization_id == ORGANIZATION_ID
+    assert type(seen_access[0].principal) is SecurityContext
+    # The token of the cookie and the policy minimum reach the service
+    assert valid_session == [("A" * 43, "aal2")]
+
+
+def test_request_without_a_cookie_is_unauthenticated(api_client, runtime, seen_access):
+    response = api_client.get(CLIENTS_URL, headers={"X-Organization-Id": "3"})
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert response.json() == {"detail": "Authentication required"}
+    assert response.headers["cache-control"] == "no-store"
+    assert seen_access == []
+
+
+def test_request_without_a_cookie_needs_no_runtime(api_client, seen_access):
+    # Without a runtime and without a session the answer is still a plain 401
+    response = api_client.get(CLIENTS_URL, headers={"X-Organization-Id": "3"})
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert response.json() == {"detail": "Authentication required"}
+
+
+def test_token_outside_the_cookie_is_ignored(api_client, runtime, valid_session, seen_access):
+    token = "A" * 43
+    response = api_client.get(
+        CLIENTS_URL,
+        params={"session": token, "token": token},
+        headers={
+            "Authorization": "Bearer " + token,
+            "X-Organization-Id": "3",
+            "X-Session-Token": token,
+        },
+    )
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert valid_session == []
+    assert seen_access == []
+
+
+def test_refused_session_is_unauthenticated(api_client, runtime, monkeypatch, seen_access):
+    def fake_establish(token, auth_connect, policy, clock, required_assurance):
+        return SecurityContextOutcome(REASON_NOT_FOUND, None)
+
+    monkeypatch.setattr("carelog.api.dependencies.establish_security_context", fake_establish)
+
+    response = api_client.get(CLIENTS_URL, headers=headers_for())
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert response.json() == {"detail": "Authentication required"}
+    assert seen_access == []
+
+
+def test_session_service_failure_is_a_503(api_client, runtime, monkeypatch, seen_access):
+    def failing_establish(token, auth_connect, policy, clock, required_assurance):
+        raise SessionUnavailableError("database")
+
+    monkeypatch.setattr("carelog.api.dependencies.establish_security_context", failing_establish)
+
+    response = api_client.get(CLIENTS_URL, headers=headers_for())
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert response.json() == {"detail": "Service unavailable"}
+    assert seen_access == []
+
+
+def test_missing_runtime_with_a_cookie_is_a_503(api_client, no_runtime, seen_access):
+    # The mode is not set up for a runtime: the loader fails closed
+
+    response = api_client.get(CLIENTS_URL, headers=headers_for())
+
+    assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+    assert response.json() == {"detail": "Service unavailable"}
+    assert seen_access == []
+
+
+@pytest.mark.parametrize(
+    "organization",
+    ["", "0", "-1", "abc", "1.5", " 1 ", "12345678901", "+1"],
+)
+def test_invalid_organization_header_is_refused(
+    api_client, runtime, valid_session, seen_access, organization
+):
+    response = api_client.get(CLIENTS_URL, headers=headers_for(organization))
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": "Invalid input"}
+    assert seen_access == []
+
+
+class FakeHeaders:
+    # Only what the dependency uses: the values of a header by name
+    def __init__(self, values):
+        self.values = values
+
+    def getlist(self, name):
+        return list(self.values.get(name, []))
+
+
+class FakeRequest:
+    def __init__(self, headers):
+        self.headers = FakeHeaders(headers)
+
+
+def test_fullwidth_digit_in_the_organization_header_is_refused():
+    # The test client cannot send a non-ASCII header value, so the dependency
+    # gets a request whose header holds it. str.isdecimal() is True for it and
+    # int() would accept it, so only the ASCII check stops it.
+    request = FakeRequest({"x-organization-id": ["１"]})
+    assert "１".isdecimal()
+
+    with pytest.raises(InputValidationError) as caught:
+        get_current_access(request, make_context())
+
+    # The registered handler answers this error with the generic 422
+    handler = app.exception_handlers[InputValidationError]
+    response = asyncio.run(handler(request, caught.value))
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert json.loads(response.body) == {"detail": "Invalid input"}
+
+
+def test_missing_organization_header_is_refused(
+    api_client, runtime, valid_session, seen_access
+):
+    response = api_client.get(CLIENTS_URL, headers={"Cookie": SESSION_COOKIE})
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": "Invalid input"}
+    assert seen_access == []
+
+
+def test_identity_headers_and_parameters_have_no_effect(
+    api_client, runtime, valid_session, seen_access
+):
+    response = api_client.get(
+        CLIENTS_URL,
+        params={"user_id": "99", "actor_user_id": "99"},
+        headers={
+            "Cookie": SESSION_COOKIE,
+            "X-Organization-Id": "3",
+            "X-Actor-User-Id": "99",
+            "X-User-Role": "admin",
+        },
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert seen_access[0].user_id == USER_ID

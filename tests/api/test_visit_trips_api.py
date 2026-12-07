@@ -366,10 +366,6 @@ def test_get_visit_trip_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_get_visit_trip_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_service_call(monkeypatch)
 
     response = api_client.get(trip_url(1))
@@ -1035,13 +1031,9 @@ def test_put_trip_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_put_trip_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     monkeypatch.setattr("carelog.api.v1.routers.visits.save_visit_trip", unexpected_service_call)
 
     response = api_client.put(trip_url(1), json={"legs": [valid_leg()]})

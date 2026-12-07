@@ -126,6 +126,13 @@ PRODUCTION_ALLOWED_NAMES = (
     SSLMODE_SETTING,
     SSLROOTCERT_SETTING,
     CONNECT_TIMEOUT_SETTING,
+    # HTTP settings (SEC-V1-03). They hold no secret.
+    "CARELOG_ALLOWED_HOSTS",
+    "CARELOG_ALLOWED_ORIGINS",
+    "CARELOG_TRUSTED_PROXY_CIDRS",
+    "CARELOG_MAX_BODY_BYTES",
+    "CARELOG_REQUEST_TIMEOUT_SECONDS",
+    "CARELOG_THREADPOOL_SIZE",
 )
 # In production a variable whose name has one of these words is refused, with
 # or without the CARELOG_ prefix.

@@ -50,6 +50,7 @@ for the later logging only (never with an identifier) and never go to a client.
 import unicodedata
 from collections.abc import Callable
 
+# AuthenticationUnavailableError is also imported by the API from this module.
 from carelog.security.password_authentication import AuthenticationUnavailableError
 from carelog.security.password_authentication import PasswordAuthenticationOutcome
 from carelog.security.password_authentication import authenticate_password

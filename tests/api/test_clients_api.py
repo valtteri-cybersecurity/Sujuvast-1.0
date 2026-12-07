@@ -122,11 +122,6 @@ def test_list_clients_unauthenticated(
     monkeypatch,
 ) -> None:
 
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: {},
-    )
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
@@ -362,7 +357,6 @@ def test_create_client_rejects_unauthorized_actor(
 def test_create_client_requires_authentication(
     api_client, monkeypatch, unchanged_clients,
 ):
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", lambda path: {})
     response = api_client.post(CLIENTS_URL, json={"first_name": "Aino", "last_name": "Laine"})
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
@@ -629,11 +623,6 @@ def test_get_client_unknown_user(
 
 
 def test_get_client_unauthenticated(api_client, monkeypatch):
-
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: {}
-    )
 
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
@@ -1106,11 +1095,6 @@ def test_update_client_unknown_user(
 
 def test_update_client_unauthenticated(api_client, monkeypatch):
 
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: {}
-    )
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
@@ -1501,11 +1485,6 @@ def test_archive_client_unknown_user(
 
 
 def test_archive_client_unauthenticated(api_client, monkeypatch):
-
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: {}
-    )
 
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")

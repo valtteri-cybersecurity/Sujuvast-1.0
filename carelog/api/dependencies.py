@@ -1,102 +1,90 @@
-from fastapi import HTTPException, status
-from dotenv import dotenv_values
+"""Authentication dependencies of the API (SEC-V1-03).
 
-from carelog.config.errors import ConfigurationError
-from carelog.config.runtime_mode import MODE_DEVELOPMENT
-from carelog.config.runtime_mode import get_runtime_mode
-from carelog.services.authorization import DevelopmentPrincipal
+The identity of a request comes only from a server side session that the
+session cookie names. Nothing about the identity, a role or an organization is
+read from a header, the body or the query. The runtime mode, the .env file and
+CARELOG_DEV_* variables play no part here.
+"""
+
+from fastapi import Depends, Request
+
+from carelog.api.auth_errors import AuthenticationRequiredError
+from carelog.api.security_runtime import SecurityRuntime
+from carelog.api.security_runtime import get_security_runtime
+from carelog.api.session_transport import read_session_token
+from carelog.api.session_transport import verify_csrf
+from carelog.api.session_transport import verify_origin
+from carelog.security.security_context import SecurityContext
+from carelog.security.security_context import establish_security_context
 from carelog.services.authorization import OrganizationAccess
+from carelog.services.exceptions import InputValidationError
+
+ORGANIZATION_HEADER = "x-organization-id"
+MAX_ORGANIZATION_ID_LENGTH = 10
 
 
-def get_current_user_id() -> int:
-    # The runtime mode comes from the process environment. The .env file
-    # can never turn production into development, and it is not read at all
-    # unless the process runs in development mode.
-    runtime_mode = None
-    try:
-        runtime_mode = get_runtime_mode()
-    except ConfigurationError:
-        runtime_mode = None
-
-    if runtime_mode != MODE_DEVELOPMENT:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required"
-        )
-
-    settings = dotenv_values(".env")
-    environment = settings.get("CARELOG_ENV")
-
-    if environment != "development":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required"
-        )
-
-    user_id = settings.get("CARELOG_DEV_USER_ID")
-
-    if not user_id or not user_id.isdecimal():
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
-        )
-    try:
-        user_id = int(user_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
-        )
-
-    if user_id <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
-        )
-
-    return user_id
+def require_csrf(
+    request: Request,
+    runtime: SecurityRuntime = Depends(get_security_runtime),
+) -> None:
+    # For the unsafe methods of the authentication endpoints: the Origin
+    # header must be allowed and the CSRF cookie must equal the CSRF header.
+    verify_origin(request, runtime.allowed_origins)
+    verify_csrf(request)
 
 
+def get_security_context(request: Request) -> SecurityContext:
+    # A synchronous dependency: it runs in the threadpool, so the blocking
+    # database call never runs on the event loop.
+    #
+    # The cookie is read first. A request without a session is a plain 401 and
+    # needs no runtime. The runtime is looked up only for a request that has a
+    # token, and an unavailable runtime or database is a 503, never a success.
+    token = read_session_token(request)
+    if token is None:
+        raise AuthenticationRequiredError()
 
-def get_current_access() -> OrganizationAccess:
-    # The development API only (SEC-V1-02): the user of get_current_user_id()
-    # in the organization CARELOG_DEV_ORGANIZATION_ID of the .env file. The
-    # organization is only a selection: every service checks the active
-    # membership in the database. Outside development mode the request is
-    # refused before any value is read.
-    user_id = get_current_user_id()
+    runtime = get_security_runtime(request)
+    outcome = establish_security_context(
+        token,
+        runtime.auth_connect,
+        runtime.session_policy,
+        runtime.clock,
+        required_assurance=runtime.session_policy.minimum_issue_assurance,
+    )
 
-    settings = dotenv_values(".env")
-    organization_id = settings.get("CARELOG_DEV_ORGANIZATION_ID")
+    if outcome.context is None:
+        # The reason is internal. Every refusal looks the same.
+        raise AuthenticationRequiredError()
+    return outcome.context
 
-    valid = True
-    if not organization_id:
-        valid = False
-    elif not organization_id.isascii() or not organization_id.isdecimal():
-        valid = False
-    elif len(organization_id) > 10:
-        valid = False
 
-    if not valid:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
-        )
+def get_current_access(
+    request: Request,
+    context: SecurityContext = Depends(get_security_context),
+) -> OrganizationAccess:
+    # The header only SELECTS an organization. It proves nothing: the service
+    # layer checks the active membership of the user inside its own
+    # transaction (authorize_read and authorize_write).
+    values = request.headers.getlist(ORGANIZATION_HEADER)
+    if len(values) != 1:
+        raise InputValidationError("Invalid input")
 
-    organization_id = int(organization_id)
+    organization_id = _parse_organization_id(values[0])
+    return OrganizationAccess(context, organization_id)
 
-    if organization_id <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
-        )
 
-    try:
-        principal = DevelopmentPrincipal(user_id)
-    except PermissionError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required"
-        ) from None
+def _parse_organization_id(text: str) -> int:
+    if len(text) == 0:
+        raise InputValidationError("Invalid input")
+    if len(text) > MAX_ORGANIZATION_ID_LENGTH:
+        raise InputValidationError("Invalid input")
+    if not text.isascii():
+        raise InputValidationError("Invalid input")
+    if not text.isdecimal():
+        raise InputValidationError("Invalid input")
 
-    return OrganizationAccess(principal, organization_id)
+    organization_id = int(text)
+    if organization_id < 1:
+        raise InputValidationError("Invalid input")
+    return organization_id

@@ -244,11 +244,6 @@ def test_list_services_inactive_user(
 
 def test_list_services_unauthenticated(monkeypatch):
 
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: {}
-    )
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
@@ -423,11 +418,6 @@ def test_get_service_unknown_user(
 
 
 def test_get_service_unauthenticated(api_client, monkeypatch):
-
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: {}
-    )
 
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
@@ -910,11 +900,6 @@ def test_update_service_unknown_user(
 
 
 def test_update_service_unauthenticated(api_client, monkeypatch):
-
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        lambda path: {}
-    )
 
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")

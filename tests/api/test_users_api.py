@@ -7,6 +7,7 @@ import pytest
 
 from fastapi import status
 
+from carelog.api.route_protection import PUBLIC_ROUTES
 from carelog.database import postgres_permissions
 from carelog.services.clients import add_client
 from carelog.services.exceptions import (
@@ -278,13 +279,9 @@ def test_list_users_unknown_user(api_client, as_user, users_api_database, user_i
 
 
 def test_list_users_unauthenticated(api_client, users_api_database, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr("carelog.api.v1.routers.users.get_users", unexpected_service_call)
 
     response = api_client.get(USERS_URL)
@@ -294,17 +291,11 @@ def test_list_users_unauthenticated(api_client, users_api_database, monkeypatch)
 
 
 def test_list_users_outside_development_environment(api_client, user_ids, monkeypatch):
-    # The admin ID is configured, but the environment is not development
-    def production_settings(path):
-        return {
-            "CARELOG_ENV": "production",
-            "CARELOG_DEV_USER_ID": str(user_ids["admin"]),
-        }
-
+    # A configured development user id never authenticates a request
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", production_settings)
+    monkeypatch.setenv("CARELOG_DEV_USER_ID", str(user_ids["admin"]))
     monkeypatch.setattr("carelog.api.v1.routers.users.get_users", unexpected_service_call)
 
     response = api_client.get(USERS_URL)
@@ -550,13 +541,9 @@ def test_create_user_unknown_user(
 
 
 def test_create_user_unauthenticated(api_client, users_api_database, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr("carelog.api.v1.routers.users.add_user", unexpected_service_call)
 
     response = post_user(api_client, make_user_body())
@@ -990,13 +977,9 @@ def test_get_user_unknown_actor(api_client, as_user, users_api_database, user_id
 
 
 def test_get_user_unauthenticated(api_client, users_api_database, user_ids, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr("carelog.api.v1.routers.users.get_user", unexpected_service_call)
 
     response = api_client.get(user_url(user_ids["worker"]))
@@ -1006,16 +989,10 @@ def test_get_user_unauthenticated(api_client, users_api_database, user_ids, monk
 
 
 def test_get_user_outside_development_environment(api_client, user_ids, monkeypatch):
-    def production_settings(path):
-        return {
-            "CARELOG_ENV": "production",
-            "CARELOG_DEV_USER_ID": str(user_ids["admin"]),
-        }
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", production_settings)
+    monkeypatch.setenv("CARELOG_DEV_USER_ID", str(user_ids["admin"]))
     monkeypatch.setattr("carelog.api.v1.routers.users.get_user", unexpected_service_call)
 
     response = api_client.get(user_url(user_ids["worker"]))
@@ -1314,13 +1291,9 @@ def test_update_user_unknown_actor(
 
 
 def test_update_user_unauthenticated(api_client, users_api_database, user_ids, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr("carelog.api.v1.routers.users.update_user", unexpected_service_call)
 
     response = patch_user(api_client, user_ids["worker"], {"display_name": "Changed"})
@@ -1330,16 +1303,10 @@ def test_update_user_unauthenticated(api_client, users_api_database, user_ids, m
 
 
 def test_update_user_outside_development_environment(api_client, user_ids, monkeypatch):
-    def production_settings(path):
-        return {
-            "CARELOG_ENV": "production",
-            "CARELOG_DEV_USER_ID": str(user_ids["admin"]),
-        }
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", production_settings)
+    monkeypatch.setenv("CARELOG_DEV_USER_ID", str(user_ids["admin"]))
     monkeypatch.setattr("carelog.api.v1.routers.users.update_user", unexpected_service_call)
 
     response = patch_user(api_client, user_ids["worker"], {"display_name": "Changed"})
@@ -1900,6 +1867,7 @@ def test_update_user_openapi_contract(api_client):
 RECORD_SERVICE_MODULES = (
     "carelog.services.clients",
     "carelog.services.expenses",
+    "carelog.services.organizations",
     "carelog.services.services",
     "carelog.services.trips",
     "carelog.services.visit_notes",
@@ -1940,6 +1908,16 @@ USER_KEEP_COLUMNS_SQL = """
 USER_UPDATED_AT_SQL = "SELECT updated_at FROM users WHERE id = %s"
 
 HTTP_METHODS = ("get", "post", "patch", "put", "delete")
+
+# Authentication routes that need a session but no organization: they use
+# get_security_context and not get_current_access, so the as_user override
+# does not reach them. They are outside the organization route inventory.
+# Together with PUBLIC_ROUTES this is the only exemption: a new route that is
+# in neither list must be added to build_route_samples.
+SESSION_ONLY_ROUTES = (
+    ("get", "/api/v1/auth/session"),
+    ("post", "/api/v1/auth/logout-all"),
+)
 
 
 def deactivate_request(api_client, user_id):
@@ -2100,13 +2078,9 @@ def test_deactivate_user_unknown_actor(
 
 
 def test_deactivate_user_unauthenticated(api_client, users_api_database, user_ids, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr("carelog.api.v1.routers.users.deactivate_user", unexpected_service_call)
 
     response = deactivate_request(api_client, user_ids["worker"])
@@ -2116,16 +2090,10 @@ def test_deactivate_user_unauthenticated(api_client, users_api_database, user_id
 
 
 def test_deactivate_user_outside_development_environment(api_client, user_ids, monkeypatch):
-    def production_settings(path):
-        return {
-            "CARELOG_ENV": "production",
-            "CARELOG_DEV_USER_ID": str(user_ids["admin"]),
-        }
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", production_settings)
+    monkeypatch.setenv("CARELOG_DEV_USER_ID", str(user_ids["admin"]))
     monkeypatch.setattr("carelog.api.v1.routers.users.deactivate_user", unexpected_service_call)
 
     response = deactivate_request(api_client, user_ids["worker"])
@@ -2316,6 +2284,7 @@ def build_route_samples(ids):
     year_month = {"start_date": "2026-11-01", "end_date": "2026-11-30"}
 
     return {
+        ("get", "/api/v1/organization"): ({}, {}, None),
         ("get", "/api/v1/expenses"): ({}, {}, None),
         ("post", "/api/v1/expenses"): ({}, {}, {"expense_date": "2026-11-18", "amount": "5.00", "category": "company"}),
         ("get", "/api/v1/expenses/{expense_id}"): ({"expense_id": expense_id}, {}, None),
@@ -2425,9 +2394,18 @@ def test_deactivated_user_gets_forbidden_on_every_api_route(
     document = api_client.get("/openapi.json").json()
     samples = build_route_samples(ids)
 
-    # Every route of the application must be listed; health is the only
-    # route outside /api/v1 and it is not protected.
+    # The reviewed exemptions: the public routes of PUBLIC_ROUTES under
+    # /api/v1 and the session-only routes. Method names are lower case here,
+    # as in the OpenAPI document.
+    exempt_operations = list(SESSION_ONLY_ROUTES)
+    for public_method, public_path in PUBLIC_ROUTES:
+        if public_path.startswith("/api/v1/"):
+            exempt_operations.append((public_method.lower(), public_path))
+
+    # Every other route of the application must have a sample; health and
+    # ready are the only routes outside /api/v1 and they are not protected.
     operations = []
+    exempt_found = []
     unprotected_paths = []
 
     for path, item in document["paths"].items():
@@ -2437,9 +2415,14 @@ def test_deactivated_user_gets_forbidden_on_every_api_route(
 
         for method in item:
             if method in HTTP_METHODS:
-                operations.append((method, path))
+                if (method, path) in exempt_operations:
+                    exempt_found.append((method, path))
+                else:
+                    operations.append((method, path))
 
     assert sorted(unprotected_paths) == ["/health", "/ready"]
+    # Every exemption is a real route, so a stale entry cannot hide a gap.
+    assert sorted(exempt_found) == sorted(exempt_operations)
     assert sorted(operations) == sorted(samples)
 
     failures = []

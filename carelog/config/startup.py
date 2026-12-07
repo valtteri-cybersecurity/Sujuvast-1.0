@@ -6,6 +6,11 @@ production and staging it refuses to start unless every check passes:
 
     - the database settings are valid and use verified TLS
     - no development identity variable is present
+    - the HTTP settings are valid: allowed hosts and allowed origins are set
+      (no "*") and the trusted proxy networks, if any, are valid
+    - the variable FORWARDED_ALLOW_IPS is absent. uvicorn must be started with
+      --no-proxy-headers and --no-server-header, so that only
+      CARELOG_TRUSTED_PROXY_CIDRS decides which proxy is trusted
     - no migration, maintenance or admin secret is present
     - no static AWS credential is present. A workload must get its credentials
       from the platform role when it makes a call, never from a configured key
@@ -25,8 +30,15 @@ import os
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from carelog.api.client_source import TRUSTED_PROXY_VARIABLE
+from carelog.api.client_source import parse_trusted_proxy_networks
+from carelog.api.session_transport import ALLOWED_ORIGINS_VARIABLE
+from carelog.api.session_transport import all_origins_are_https
+from carelog.api.session_transport import parse_allowed_origins
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import StartupSecurityError
+from carelog.config.http_settings import ALLOWED_HOSTS_VARIABLE
+from carelog.config.http_settings import parse_allowed_hosts
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.config.runtime_mode import has_all_lambda_variables
 from carelog.config.runtime_mode import is_production_mode
@@ -40,10 +52,15 @@ BLOCKER_DEV_IDENTITY = "dev-identity-present"
 BLOCKER_ROLE_SECRETS = "role-secrets-present"
 BLOCKER_STATIC_AWS = "static-aws-credentials-present"
 BLOCKER_DATABASE_SETTINGS = "database-settings-invalid"
+BLOCKER_HTTP_SETTINGS = "http-settings-invalid"
+BLOCKER_PROXY_HEADERS = "proxy-headers-untrusted"
 BLOCKER_KEY_PROVIDER_MISSING = "key-provider-missing"
 BLOCKER_KEY_PROVIDER_NOT_APPROVED = "key-provider-not-approved"
 
 DEV_IDENTITY_PREFIX = "CARELOG_DEV_"
+# uvicorn reads this variable to trust the proxy headers of some peers and then
+# rewrites the client address and the scheme before the application runs.
+FORWARDED_ALLOW_IPS_VARIABLE = "FORWARDED_ALLOW_IPS"
 AWS_ACCESS_KEY_VARIABLE = "AWS_ACCESS_KEY_ID"
 AWS_SECRET_KEY_VARIABLE = "AWS_SECRET_ACCESS_KEY"
 AWS_SESSION_TOKEN_VARIABLE = "AWS_SESSION_TOKEN"
@@ -109,6 +126,10 @@ def check_production_startup(
         blockers.append(BLOCKER_STATIC_AWS)
     if not _database_settings_are_valid(environ, approved_root_fingerprints):
         blockers.append(BLOCKER_DATABASE_SETTINGS)
+    if not _http_settings_are_valid(environ):
+        blockers.append(BLOCKER_HTTP_SETTINGS)
+    if FORWARDED_ALLOW_IPS_VARIABLE in environ:
+        blockers.append(BLOCKER_PROXY_HEADERS)
 
     if key_provider is None:
         blockers.append(BLOCKER_KEY_PROVIDER_MISSING)
@@ -189,6 +210,32 @@ def _database_settings_are_valid(
     except Exception:
         # Any failure means that the settings cannot be trusted. The error is
         # not kept, so that it cannot carry a setting value.
+        is_valid = False
+    return is_valid
+
+
+def _http_settings_are_valid(environ: Mapping[str, str]) -> bool:
+    """Tell whether the HTTP settings of production are usable.
+
+    The allowed hosts and the allowed origins must be present, non-empty and
+    valid ("*" is invalid), and every origin must use https. The trusted proxy
+    networks may be empty, but not
+    invalid. Nothing is resolved or contacted, and no value is returned.
+    """
+    is_valid = True
+    try:
+        hosts = parse_allowed_hosts(environ.get(ALLOWED_HOSTS_VARIABLE))
+        if len(hosts) == 0:
+            is_valid = False
+        origins = parse_allowed_origins(environ.get(ALLOWED_ORIGINS_VARIABLE))
+        if len(origins) == 0:
+            is_valid = False
+        # Production and staging accept https origins only.
+        if not all_origins_are_https(origins):
+            is_valid = False
+        parse_trusted_proxy_networks(environ.get(TRUSTED_PROXY_VARIABLE))
+    except Exception:
+        # The error could describe a setting value, so it is dropped.
         is_valid = False
     return is_valid
 

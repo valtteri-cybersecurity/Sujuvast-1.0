@@ -847,13 +847,9 @@ def test_work_hours_inactive_user(
 
 
 def test_work_hours_unauthenticated(api_client, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr(
         "carelog.api.v1.routers.reports.get_work_hours_report",
         unexpected_service_call,
@@ -1533,13 +1529,9 @@ def test_mileage_inactive_user(
 
 
 def test_mileage_unauthenticated(api_client, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr(
         "carelog.api.v1.routers.reports.get_mileage_report",
         unexpected_service_call,
@@ -2045,13 +2037,9 @@ def test_expense_report_inactive_user(
 
 
 def test_expense_report_unauthenticated(api_client, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr(
         "carelog.api.v1.routers.reports.get_expense_report",
         unexpected_service_call,
@@ -2686,13 +2674,9 @@ def test_revenue_inactive_user(
 
 
 def test_revenue_unauthenticated(api_client, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr(
         "carelog.api.v1.routers.reports.get_revenue_report",
         unexpected_service_call,
@@ -3234,13 +3218,9 @@ def test_clients_inactive_user(
 
 
 def test_clients_unauthenticated(api_client, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr(
         "carelog.api.v1.routers.reports.get_client_report",
         unexpected_service_call,
@@ -3587,13 +3567,9 @@ def test_monthly_summary_inactive_user(
 
 
 def test_monthly_summary_unauthenticated(api_client, monkeypatch):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr(
         "carelog.api.v1.routers.reports.get_monthly_summary",
         unexpected_service_call,
