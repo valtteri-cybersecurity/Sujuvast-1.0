@@ -16,7 +16,6 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from carelog.api import dependencies
@@ -156,6 +155,8 @@ def make_production_environ(root_cert, changes=None):
         "CARELOG_PG_PASSWORD": SYNTHETIC_PASSWORD,
         "CARELOG_PG_SSLMODE": "verify-full",
         "CARELOG_PG_SSLROOTCERT": str(root_cert),
+        "CARELOG_ALLOWED_HOSTS": "api.carelog.example",
+        "CARELOG_ALLOWED_ORIGINS": "https://app.carelog.example",
     }
     if changes is not None:
         for name in changes:
@@ -258,14 +259,6 @@ class CountingCredentialProvider:
             token=token,
             expires_at=utc_now() + timedelta(minutes=30),
         )
-
-
-def make_fake_dotenv(settings, calls):
-    def fake_dotenv_values(path):
-        calls.append(path)
-        return settings
-
-    return fake_dotenv_values
 
 
 # ---------------------------------------------------------------------------
@@ -755,26 +748,11 @@ def test_dev_identity_check_ignores_name_case(root_cert):
     assert "dev-identity-present" in blockers
 
 
-def test_get_current_user_id_refuses_when_process_is_production(monkeypatch):
-    monkeypatch.setenv("CARELOG_ENV", "production")
-    calls = []
-    settings = {"CARELOG_ENV": "development", "CARELOG_DEV_USER_ID": "1"}
-    monkeypatch.setattr(dependencies, "dotenv_values", make_fake_dotenv(settings, calls))
-
-    with pytest.raises(HTTPException) as exc:
-        dependencies.get_current_user_id()
-
-    assert exc.value.status_code == 401
-    assert exc.value.detail == "Authentication required"
-    assert calls == []
-
-
-def test_get_current_user_id_accepts_development_process(monkeypatch):
-    monkeypatch.setenv("CARELOG_ENV", "development")
-    settings = {"CARELOG_ENV": "development", "CARELOG_DEV_USER_ID": "7"}
-    monkeypatch.setattr(dependencies, "dotenv_values", make_fake_dotenv(settings, []))
-
-    assert dependencies.get_current_user_id() == 7
+def test_http_dependencies_have_no_development_identity_path():
+    # SEC-V1-03: the identity comes from the session cookie only. The .env
+    # file and CARELOG_DEV_* variables are not part of the HTTP path.
+    assert not hasattr(dependencies, "get_current_user_id")
+    assert not hasattr(dependencies, "dotenv_values")
 
 
 def test_missing_key_provider_blocks_production_startup(root_cert):
@@ -1425,6 +1403,203 @@ def test_production_connect_kwargs_pin_gssenc_and_tls_version(monkeypatch, root_
 
 
 # ---------------------------------------------------------------------------
+# HTTP settings blocker (SEC-V1-03)
+# ---------------------------------------------------------------------------
+
+
+def read_http_blockers(root_cert, changes):
+    environ = make_production_environ(root_cert, changes=changes)
+    return read_blockers(environ, key_provider=FakeProductionKeyProvider())
+
+
+def check_valid_startup(root_cert, changes):
+    environ = make_production_environ(root_cert, changes=changes)
+    return startup.check_production_startup(
+        environ=environ,
+        key_provider=FakeProductionKeyProvider(),
+        approved_providers=APPROVED_FAKE_PROVIDERS,
+        approved_root_fingerprints=frozenset({file_fingerprint(root_cert)}),
+    )
+
+
+def test_valid_http_settings_give_no_blocker(root_cert):
+    mode = check_valid_startup(
+        root_cert,
+        {"CARELOG_TRUSTED_PROXY_CIDRS": "10.0.0.0/24,192.168.0.0/16"},
+    )
+
+    assert mode == "production"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"CARELOG_ALLOWED_HOSTS": None},
+        {"CARELOG_ALLOWED_HOSTS": ""},
+        {"CARELOG_ALLOWED_HOSTS": "*"},
+        {"CARELOG_ALLOWED_HOSTS": "api.carelog.example,*"},
+        {"CARELOG_ALLOWED_HOSTS": "https://api.carelog.example"},
+        {"CARELOG_ALLOWED_ORIGINS": None},
+        {"CARELOG_ALLOWED_ORIGINS": ""},
+        {"CARELOG_ALLOWED_ORIGINS": "*"},
+        {"CARELOG_ALLOWED_ORIGINS": "https://app.carelog.example/"},
+        {"CARELOG_ALLOWED_ORIGINS": "app.carelog.example"},
+        {"CARELOG_TRUSTED_PROXY_CIDRS": "not-a-network"},
+        {"CARELOG_TRUSTED_PROXY_CIDRS": "10.0.0.0/24,"},
+    ],
+)
+def test_invalid_http_settings_block_production_startup(root_cert, changes):
+    blockers = read_http_blockers(root_cert, changes)
+
+    assert blockers == ("http-settings-invalid",)
+
+
+def test_http_settings_blocker_is_not_used_in_development():
+    mode = startup.check_production_startup(
+        environ={"CARELOG_ENV": "development"},
+    )
+
+    assert mode == "development"
+
+
+def test_http_variables_are_allowed_in_production_environment(root_cert):
+    # These CARELOG_* names must not count as unknown secrets.
+    mode = check_valid_startup(
+        root_cert,
+        {
+            "CARELOG_MAX_BODY_BYTES": "65536",
+            "CARELOG_REQUEST_TIMEOUT_SECONDS": "30",
+            "CARELOG_THREADPOOL_SIZE": "40",
+            "CARELOG_TRUSTED_PROXY_CIDRS": "10.0.0.0/24",
+        },
+    )
+
+    assert mode == "production"
+
+
+@pytest.mark.parametrize(
+    "origins",
+    [
+        "http://app.carelog.example",
+        "https://app.carelog.example,http://app.carelog.example",
+        "http://localhost:3000",
+    ],
+)
+def test_http_origins_block_production_startup(root_cert, origins):
+    blockers = read_http_blockers(root_cert, {"CARELOG_ALLOWED_ORIGINS": origins})
+
+    assert blockers == ("http-settings-invalid",)
+
+
+def test_http_origins_block_staging_startup(root_cert):
+    environ = make_production_environ(
+        root_cert,
+        changes={
+            "CARELOG_ENV": "staging",
+            "CARELOG_ALLOWED_ORIGINS": "http://app.carelog.example",
+        },
+    )
+
+    blockers = read_blockers(environ, key_provider=FakeProductionKeyProvider())
+
+    assert blockers == ("http-settings-invalid",)
+
+
+def test_https_origins_give_no_blocker(root_cert):
+    mode = check_valid_startup(
+        root_cert,
+        {
+            "CARELOG_ALLOWED_ORIGINS": (
+                "https://app.carelog.example,https://admin.carelog.example:8443"
+            )
+        },
+    )
+
+    assert mode == "production"
+
+
+def test_http_origins_are_still_allowed_in_development():
+    mode = startup.check_production_startup(
+        environ={
+            "CARELOG_ENV": "development",
+            "CARELOG_ALLOWED_ORIGINS": "http://localhost:3000",
+        },
+    )
+
+    assert mode == "development"
+
+
+@pytest.mark.parametrize("value", ["127.0.0.1", "*", "10.0.0.0/8", ""])
+def test_forwarded_allow_ips_blocks_production_startup(root_cert, value):
+    blockers = read_http_blockers(root_cert, {"FORWARDED_ALLOW_IPS": value})
+
+    assert blockers == ("proxy-headers-untrusted",)
+
+
+def test_forwarded_allow_ips_blocks_staging_startup(root_cert):
+    environ = make_production_environ(
+        root_cert,
+        changes={"CARELOG_ENV": "staging", "FORWARDED_ALLOW_IPS": "127.0.0.1"},
+    )
+
+    blockers = read_blockers(environ, key_provider=FakeProductionKeyProvider())
+
+    assert blockers == ("proxy-headers-untrusted",)
+
+
+def test_missing_forwarded_allow_ips_gives_no_proxy_headers_blocker(root_cert):
+    mode = check_valid_startup(root_cert, None)
+
+    assert mode == "production"
+
+
+def test_forwarded_allow_ips_is_not_a_role_secret():
+    # Only the proxy headers blocker reports it, never the role secrets one.
+    environ = {"FORWARDED_ALLOW_IPS": "127.0.0.1"}
+
+    assert database_settings.contains_role_secrets(environ, production=True) is False
+    assert database_settings.contains_role_secrets(environ, production=False) is False
+
+
+def test_forwarded_allow_ips_is_allowed_in_development():
+    mode = startup.check_production_startup(
+        environ={"CARELOG_ENV": "development", "FORWARDED_ALLOW_IPS": "127.0.0.1"},
+    )
+
+    assert mode == "development"
+
+
+def test_proxy_headers_blocker_holds_no_value(root_cert):
+    environ = make_production_environ(
+        root_cert, changes={"FORWARDED_ALLOW_IPS": "secret-marker-10.9.8.7"}
+    )
+
+    with pytest.raises(StartupSecurityError) as exc:
+        startup.check_production_startup(
+            environ=environ,
+            key_provider=FakeProductionKeyProvider(),
+            approved_providers=APPROVED_FAKE_PROVIDERS,
+        )
+
+    assert "secret-marker" not in str(exc.value) + repr(exc.value)
+
+
+def test_http_settings_blocker_holds_no_value(root_cert):
+    environ = make_production_environ(
+        root_cert, changes={"CARELOG_ALLOWED_HOSTS": "secret-marker.example,*"}
+    )
+
+    with pytest.raises(StartupSecurityError) as exc:
+        startup.check_production_startup(
+            environ=environ,
+            key_provider=FakeProductionKeyProvider(),
+            approved_providers=APPROVED_FAKE_PROVIDERS,
+        )
+
+    assert "secret-marker" not in str(exc.value) + repr(exc.value)
+
+
+# ---------------------------------------------------------------------------
 # 7. Startup gate through the application
 # ---------------------------------------------------------------------------
 
@@ -1489,9 +1664,11 @@ def test_production_request_without_startup_check_gets_503(monkeypatch, reset_ga
 
 def test_production_request_passes_gate_only_after_passed_check(monkeypatch, reset_gate):
     monkeypatch.setenv("CARELOG_ENV", "production")
+    monkeypatch.setenv("CARELOG_ALLOWED_HOSTS", "testserver")
     record_startup_check(app, True)
 
-    response = TestClient(app).get("/health")
+    # Production needs an allowed host and TLS (HttpSecurityMiddleware).
+    response = TestClient(app, base_url="https://testserver").get("/health")
 
     assert response.status_code == 200
 

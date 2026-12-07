@@ -834,10 +834,6 @@ def test_client_visits_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_client_visits_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_client_visits_call(monkeypatch)
 
     response = get_client_visits(api_client, 1)

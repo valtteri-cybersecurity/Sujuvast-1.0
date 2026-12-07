@@ -6,6 +6,9 @@ from fastapi.testclient import TestClient
 from carelog.api.main import app
 from carelog.api.dependencies import get_current_access
 
+from carelog.config.errors import CredentialError
+from carelog.config.errors import DatabaseConnectionError
+from carelog.services.authorization import CommitUnknownError
 from carelog.services.exceptions import (
     UserNotFoundError,
     InactiveUserError,
@@ -109,6 +112,68 @@ def test_unexpected_exception(
 
     assert response.status_code == (
         status.HTTP_500_INTERNAL_SERVER_ERROR
+    )
+
+    assert "Sensitive internal error" not in response.text
+
+@pytest.mark.parametrize(
+    "exception_type",
+    [
+        CommitUnknownError,
+        DatabaseConnectionError,
+        CredentialError,
+    ]
+)
+def test_unmapped_failures_are_a_generic_503(
+    monkeypatch,
+    override_dependency,
+    exception_type
+):
+
+    def failing_service(access):
+        raise exception_type("Sensitive internal error")
+
+    monkeypatch.setattr(
+        "carelog.api.v1.routers.clients.get_clients",
+        failing_service
+    )
+
+    response = client.get("/api/v1/clients")
+
+    assert response.status_code == (
+        status.HTTP_503_SERVICE_UNAVAILABLE
+    )
+    assert response.json() == {"detail": "Service unavailable"}
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["pragma"] == "no-cache"
+
+    assert "Sensitive internal error" not in response.text
+
+
+def test_unexpected_exception_carries_security_headers(
+    monkeypatch,
+    override_dependency
+):
+
+    def failing_service(access):
+        raise RuntimeError("Sensitive internal error")
+
+    monkeypatch.setattr(
+        "carelog.api.v1.routers.clients.get_clients",
+        failing_service
+    )
+
+    response = client.get("/api/v1/clients")
+
+    assert response.status_code == (
+        status.HTTP_500_INTERNAL_SERVER_ERROR
+    )
+    assert response.json() == {"detail": "Internal server error"}
+    assert response.headers.get_list("cache-control") == ["no-store"]
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["content-security-policy"] == (
+        "default-src 'none'; frame-ancestors 'none'"
     )
 
     assert "Sensitive internal error" not in response.text

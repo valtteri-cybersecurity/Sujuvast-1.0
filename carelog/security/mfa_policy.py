@@ -23,6 +23,13 @@ from carelog.security.rate_limit_policy import PURPOSE_ACCOUNT_RECOVERY
 from carelog.security.rate_limit_policy import PURPOSE_MFA_VERIFY
 from carelog.security.rate_limit_policy import RateLimitPolicy
 from carelog.security.session_policy import MAX_EVIDENCE_LIFETIME
+from carelog.security.totp import DEFAULT_DIGITS
+from carelog.security.totp import DIGIT_CHARACTERS
+
+# The shape of the code that a user types. It is the TOTP code. The API reads
+# the shape here, so it never imports the TOTP module itself.
+MFA_CODE_DIGITS = DEFAULT_DIGITS
+MFA_CODE_CHARACTERS = DIGIT_CHARACTERS
 
 # Purposes of a row in mfa_challenges. They match the CHECK constraint.
 CHALLENGE_PURPOSE_MFA_LOGIN = "mfa-login"

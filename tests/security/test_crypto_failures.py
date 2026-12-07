@@ -1295,10 +1295,128 @@ def test_import_detector_finds_each_import_form(source):
 # SecurityContext as its principal, so it must name that type. A
 # SecurityContext is an identity value, not a primitive, key or provider, and
 # it can only be made by an accepted session validation.
+#
+# SEC-V1-03: the HTTP authentication layer of the API. Every entry below is a
+# service entry point, a value type, a policy value or an error class. No
+# primitive, key, key provider, token hash or random source is listed: the API
+# reaches the CSRF token only through carelog.security.csrf_token and the MFA
+# code shape only through carelog.security.mfa_policy. Each entry is one exact
+# (file, name) pair, so a new use needs its own reviewed line.
 APPROVED_APPLICATION_LAYER_REFERENCES = [
     (
         "carelog/services/authorization.py",
         "carelog.security.security_context.SecurityContext",
+    ),
+    # Source address of a request for the rate limiter (value type and the
+    # function that builds it from an address).
+    (
+        "carelog/api/client_source.py",
+        "carelog.security.rate_limit_source.TrustedSourceContext",
+    ),
+    (
+        "carelog/api/client_source.py",
+        "carelog.security.rate_limit_source.trusted_source_from_ingress_address",
+    ),
+    # Session validation: the identity value and the service that builds it
+    # from a session token. The API never reads or hashes the token itself.
+    (
+        "carelog/api/dependencies.py",
+        "carelog.security.security_context.SecurityContext",
+    ),
+    (
+        "carelog/api/dependencies.py",
+        "carelog.security.security_context.establish_security_context",
+    ),
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.security_context.SecurityContext",
+    ),
+    # Authentication services called by the auth router. Each one does its own
+    # rate limiting, hashing and session work inside the security package.
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.authentication_gate.authenticate_with_rate_limit",
+    ),
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.mfa_challenge_lookup.find_challenge_result",
+    ),
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.mfa_service.complete_mfa_login",
+    ),
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.mfa_service.start_mfa_challenge",
+    ),
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.session_service.revoke_all_sessions",
+    ),
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.session_service.revoke_session",
+    ),
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.session_service.SessionUnavailableError",
+    ),
+    # Error classes that the central error handlers turn into HTTP answers.
+    (
+        "carelog/api/errors.py",
+        "carelog.security.authentication_gate.AuthenticationRateLimitedError",
+    ),
+    (
+        "carelog/api/errors.py",
+        "carelog.security.authentication_gate.AuthenticationUnavailableError",
+    ),
+    (
+        "carelog/api/errors.py",
+        "carelog.security.rate_limiter.StoreCommitUnknownError",
+    ),
+    (
+        "carelog/api/errors.py",
+        "carelog.security.rate_limiter.StoreConflictError",
+    ),
+    (
+        "carelog/api/errors.py",
+        "carelog.security.rate_limiter.StoreUnavailableError",
+    ),
+    (
+        "carelog/api/errors.py",
+        "carelog.security.session_service.SessionUnavailableError",
+    ),
+    # Types and policy values that the security runtime holds and checks.
+    (
+        "carelog/api/security_runtime.py",
+        "carelog.security.rate_limiter.DistributedRateLimiter",
+    ),
+    (
+        "carelog/api/security_runtime.py",
+        "carelog.security.session_policy.SessionPolicy",
+    ),
+    # Cookie transport: the lifetime of the MFA challenge cookie (a policy
+    # value) and the CSRF token service (issue and shape check only).
+    (
+        "carelog/api/session_transport.py",
+        "carelog.security.mfa_policy.CHALLENGE_LIFETIME",
+    ),
+    (
+        "carelog/api/session_transport.py",
+        "carelog.security.csrf_token.issue_csrf_token",
+    ),
+    (
+        "carelog/api/session_transport.py",
+        "carelog.security.csrf_token.is_well_formed_csrf_token",
+    ),
+    # Shape of the MFA code in the request schema (policy values).
+    (
+        "carelog/api/v1/schemas/auth.py",
+        "carelog.security.mfa_policy.MFA_CODE_CHARACTERS",
+    ),
+    (
+        "carelog/api/v1/schemas/auth.py",
+        "carelog.security.mfa_policy.MFA_CODE_DIGITS",
     ),
 ]
 

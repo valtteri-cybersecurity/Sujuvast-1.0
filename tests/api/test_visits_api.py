@@ -508,10 +508,6 @@ def test_list_planned_visits_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_list_planned_visits_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_service_call(monkeypatch)
 
     response = api_client.get(PLANNED_VISITS_URL)
@@ -1173,10 +1169,6 @@ def test_create_planned_visit_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_create_planned_visit_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_create_call(monkeypatch)
 
     response = api_client.post(PLANNED_VISITS_URL, json=base_body(1, 1))
@@ -1827,13 +1819,9 @@ def test_create_completed_visit_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_create_completed_visit_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     monkeypatch.setattr("carelog.api.v1.routers.visits.add_completed_visit", unexpected_service_call)
 
     response = api_client.post(COMPLETED_VISITS_URL, json=completed_body(1, 1))
@@ -2274,10 +2262,6 @@ def test_get_visit_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_get_visit_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_get_visit_call(monkeypatch)
 
     response = api_client.get(visit_url(1))
@@ -2968,10 +2952,6 @@ def test_update_visit_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_update_visit_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_update_visit_call(monkeypatch)
 
     response = api_client.patch(visit_url(1), json={"priority": 1})
@@ -3619,10 +3599,6 @@ def test_complete_visit_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_complete_visit_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_complete_visit_call(monkeypatch)
 
     response = api_client.post(complete_url(1), json={})
@@ -3950,10 +3926,6 @@ def test_cancel_visit_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_cancel_visit_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_cancel_visit_call(monkeypatch)
 
     response = api_client.post(cancel_url(1), json={})
@@ -4350,10 +4322,6 @@ def test_change_worker_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_change_worker_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_change_worker_call(monkeypatch)
 
     response = change_worker(api_client, 1, {"user_id": 2})

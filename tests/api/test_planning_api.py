@@ -660,10 +660,6 @@ def test_week_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_week_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_week_plan_call(monkeypatch)
 
     response = get_week(api_client, 2026, 50)
@@ -1259,10 +1255,6 @@ def test_summary_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_summary_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_week_report_call(monkeypatch)
 
     response = get_summary(api_client, 2026, 50)
@@ -1893,10 +1885,6 @@ def test_overdue_unknown_user(
     ids=["no_settings", "not_development"],
 )
 def test_overdue_unauthenticated(api_client, monkeypatch, settings):
-    def fixed_settings(path):
-        return settings
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", fixed_settings)
     block_overdue_service_call(monkeypatch)
 
     response = get_overdue(api_client)

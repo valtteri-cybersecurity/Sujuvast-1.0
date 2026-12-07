@@ -455,16 +455,35 @@ def test_no_api_module_imports_password_authentication():
 
 FORWARDING_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip")
 
+# The only reviewed place that reads forwarding headers. It reads them only
+# when the immediate peer is inside the configured trusted proxy networks
+# (CARELOG_TRUSTED_PROXY_CIDRS); for every other peer the headers are ignored.
+ALLOWED_FORWARDING_MODULES = ("carelog/api/client_source.py",)
+
 
 def test_no_module_reads_forwarding_headers_in_code():
     trees = parse_package()
     for relative, tree in trees.items():
+        if relative in ALLOWED_FORWARDING_MODULES:
+            continue
         docstrings = collect_docstring_ids(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 if id(node) in docstrings:
                     continue
                 assert node.value.lower() not in FORWARDING_HEADERS, relative
+
+
+# The single reviewed login route of the API, as (module, exact string). Every
+# other string that looks like a path and contains "login" still fails, also
+# in these two modules.
+ALLOWED_LOGIN_PATHS = (
+    # The path of the login route inside the auth router (prefix /auth).
+    ("carelog/api/v1/routers/auth.py", "/login"),
+    # The public route list: the login route is public because it creates the
+    # (MFA pending) login step and has its own CSRF, Origin and rate limit checks.
+    ("carelog/api/route_protection.py", "/api/v1/auth/login"),
+)
 
 
 def test_no_api_route_path_contains_login():
@@ -478,6 +497,8 @@ def test_no_api_route_path_contains_login():
                 if id(node) in docstrings:
                     continue
                 if node.value.startswith("/"):
+                    if (relative, node.value) in ALLOWED_LOGIN_PATHS:
+                        continue
                     assert "login" not in node.value.lower(), relative
 
 

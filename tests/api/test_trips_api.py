@@ -216,10 +216,6 @@ def test_list_trips_unknown_user(api_client, as_user, trips_api_database, user_i
 
 
 def test_list_trips_unauthenticated(api_client, monkeypatch):
-    def empty_settings(path):
-        return {}
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", empty_settings)
     block_service_call(monkeypatch)
 
     response = api_client.get(trips_url(1))
@@ -464,10 +460,6 @@ def test_create_trip_rejects_user(
 
 
 def test_create_trip_unauthenticated(api_client, monkeypatch):
-    def empty_settings(path):
-        return {}
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", empty_settings)
     block_service_call(monkeypatch)
 
     response = api_client.post(trips_url(1), json=new_trip())
@@ -605,10 +597,6 @@ def test_get_trip_rejects_user(
 
 
 def test_get_trip_unauthenticated(api_client, monkeypatch):
-    def empty_settings(path):
-        return {}
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", empty_settings)
     block_service_call(monkeypatch)
 
     response = api_client.get(trip_url(1))
@@ -781,10 +769,6 @@ def test_update_trip_rejects_user(
 
 
 def test_update_trip_unauthenticated(api_client, monkeypatch):
-    def empty_settings(path):
-        return {}
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", empty_settings)
     block_service_call(monkeypatch)
 
     response = api_client.patch(trip_url(1), json={"destination": "Library"})
@@ -957,10 +941,6 @@ def test_delete_trip_rejects_user(
 
 
 def test_delete_trip_unauthenticated(api_client, monkeypatch):
-    def empty_settings(path):
-        return {}
-
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", empty_settings)
     block_service_call(monkeypatch)
 
     response = api_client.delete(trip_url(1))

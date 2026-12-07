@@ -372,14 +372,6 @@ def test_list_expenses_inactive_user(api_client, as_user, expenses_api_database,
 
 
 def test_list_expenses_unauthenticated(api_client, monkeypatch):
-    def no_settings(path):
-        return {}
-
-    monkeypatch.setattr(
-        "carelog.api.dependencies.dotenv_values",
-        no_settings,
-    )
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
@@ -841,13 +833,9 @@ def test_create_expense_inactive_user(
 
 
 def test_create_expense_unauthenticated(api_client, monkeypatch, migrated_cursor):
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr("carelog.api.v1.routers.expenses.add_expense", unexpected_service_call)
 
     response = post_expense(api_client, make_body())
@@ -1121,13 +1109,9 @@ def test_read_expense_unauthenticated(
 ):
     expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("10.00"), "company")
 
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr("carelog.api.v1.routers.expenses.get_expense", unexpected_service_call)
 
     response = api_client.get(expense_url(expense_id))
@@ -1595,13 +1579,9 @@ def test_patch_unauthenticated(
     expense_id = add_expense_row(user_ids.access("worker"), date(2026, 11, 18), Decimal("35.80"), "company")
     before = read_stored_expense(migrated_cursor, expense_id)
 
-    def no_settings(path):
-        return {}
-
     def unexpected_service_call(*args, **kwargs):
         pytest.fail("Service must not be called")
 
-    monkeypatch.setattr("carelog.api.dependencies.dotenv_values", no_settings)
     monkeypatch.setattr("carelog.api.v1.routers.expenses.update_expense", unexpected_service_call)
 
     response = patch_expense(api_client, expense_id, {"amount": "36.00"})
