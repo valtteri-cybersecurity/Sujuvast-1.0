@@ -1,6 +1,6 @@
 import { House } from 'lucide-react';
 import { GoldSwoop } from '../../assets/decorations/GoldSwoop';
-import desktopWelcomeHeadingUrl from '../../assets/decorations/desktop-tervetuloa-heading.png';
+import desktopWelcomeHeadingUrl from '../../assets/decorations/desktop-tervetuloa-heading.webp';
 import { LilyDecoration } from '../../components/LilyDecoration';
 
 export function WelcomeSection() {

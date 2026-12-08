@@ -13,6 +13,19 @@ function HomeAccess() {
   return <AppLayout />;
 }
 
+// The static check lets the production build drop the preview pages and their demo data.
+function renderPreviewRoutes() {
+  if (import.meta.env.PROD) {
+    return null;
+  }
+
+  return (
+    <Route element={<HomeAccess />}>
+      <Route path="/etusivu" element={<HomePage />} />
+    </Route>
+  );
+}
+
 export function AppRoutes() {
   return (
     <Routes>
@@ -20,9 +33,7 @@ export function AppRoutes() {
       <Route element={<PublicLayout />}>
         <Route path="/kirjaudu" element={<LoginPage />} />
       </Route>
-      <Route element={<HomeAccess />}>
-        <Route path="/etusivu" element={<HomePage />} />
-      </Route>
+      {renderPreviewRoutes()}
       <Route path="*" element={<Navigate to="/kirjaudu" replace />} />
     </Routes>
   );

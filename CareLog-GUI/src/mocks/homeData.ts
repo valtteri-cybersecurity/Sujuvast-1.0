@@ -4,11 +4,11 @@ import type { SummaryCardData, UpcomingVisit, WeeklyMetric } from '../types/home
 
 const weeklyIncomeCents = 78000;
 
-export const dailyFinancialResultCents = calculateFinancialResultCents(18000, 3150);
-export const weeklyFinancialResultCents = calculateFinancialResultCents(weeklyIncomeCents, 13500);
+export const dailyFinancialResultCents = /* @__PURE__ */ calculateFinancialResultCents(18000, 3150);
+export const weeklyFinancialResultCents = /* @__PURE__ */ calculateFinancialResultCents(weeklyIncomeCents, 13500);
 
-const dailyFinancialResult = formatFinnishCurrency(dailyFinancialResultCents);
-const weeklyFinancialResult = formatFinnishCurrency(weeklyFinancialResultCents);
+const dailyFinancialResult = /* @__PURE__ */ formatFinnishCurrency(dailyFinancialResultCents);
+const weeklyFinancialResult = /* @__PURE__ */ formatFinnishCurrency(weeklyFinancialResultCents);
 
 export const upcomingVisits: UpcomingVisit[] = [
   {
@@ -60,7 +60,7 @@ export const weeklyMetrics: WeeklyMetric[] = [
   { id: 'completed', label: 'Toteutuneet käynnit', value: '6' },
   { id: 'open', label: 'Avoinna', value: '6' },
   { id: 'distance', label: 'Kilometrit', value: '142 km' },
-  { id: 'income', label: 'Tulo', value: formatFinnishCurrency(weeklyIncomeCents) },
+  { id: 'income', label: 'Tulo', value: /* @__PURE__ */ formatFinnishCurrency(weeklyIncomeCents) },
   { id: 'work-time', label: 'Työaika', value: '6 h 45 min' },
   { id: 'financial-result', label: 'Tulos (€)', value: weeklyFinancialResult, icon: Coins },
 ];

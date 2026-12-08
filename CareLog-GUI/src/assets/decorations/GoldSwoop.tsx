@@ -1,4 +1,4 @@
-import goldSwoopUrl from './gold-swoop.png';
+import goldSwoopUrl from './gold-swoop.webp';
 
 interface GoldSwoopProps {
   className?: string;

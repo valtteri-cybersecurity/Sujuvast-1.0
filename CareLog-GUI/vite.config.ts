@@ -21,10 +21,6 @@ export default defineConfig({
     restoreMocks: true,
     unstubEnvs: true,
     pool: 'forks',
-    poolOptions: {
-      forks: {
-        execArgv: testWorkerArgs,
-      },
-    },
+    execArgv: testWorkerArgs,
   },
 });

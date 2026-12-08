@@ -11,21 +11,27 @@ The supplied RGBA files were inspected with PIL and NumPy. None had an opaque wh
 | `branding/heart-gold.png` | Official `assets/branding/heart-gold.png`; transparency cleanup and trimming. |
 | `branding/sujuvast-logo-burgundy.png` | Official `assets/branding/sujuvast-logo-burgundy.png`; transparency cleanup and trimming. |
 | `branding/sujuvast-logo-gold.png` | Derived from the official burgundy logo. Only dark burgundy wordmark pixels were recolored with the `#FFE373` to `#E29E18` gradient. The official gold heart, swoop, and alpha channel were preserved. |
-| `flowers/lily-with-buds.png` | Official `assets/flowers/lily-with-buds.png`; transparency cleanup and trimming. |
-| `flowers/lily-bouquet.png` | Official `assets/flowers/lily-bouquet.png`; transparency cleanup and trimming. |
-| `flowers/lily-mirrored.png` | Official `assets/flowers/lily-mirrored.png`; transparency cleanup and trimming. |
-| `flowers/lily-open-left.png` | Left half of the official mirrored lily artwork, followed by transparent trimming. |
-| `flowers/lily-open-right.png` | Right half of the official mirrored lily artwork, followed by transparent trimming. |
-| `decorations/gold-swoop.png` | Official `assets/decorations/gold-swoop.png`; transparency cleanup and trimming. |
+| `flowers/lily-with-buds.webp` | Official `assets/flowers/lily-with-buds.png`; transparency cleanup and trimming, then resized from 1234×1244 to 640×645. |
+| `flowers/lily-bouquet.png` | Official `assets/flowers/lily-bouquet.png`; transparency cleanup and trimming. Not used by the application. |
+| `flowers/lily-mirrored.png` | Official `assets/flowers/lily-mirrored.png`; transparency cleanup and trimming. Not used by the application. |
+| `flowers/lily-open-left.webp` | Official `assets/flowers/lily-mirrored.png`, crop `(0, 90, 724, 928)`; haze removal, then resized to 480×556. |
+| `flowers/lily-open-right.webp` | Official `assets/flowers/lily-mirrored.png`, crop `(724, 93, 1448, 940)`; haze removal, then resized to 480×562. |
+| `decorations/gold-swoop.webp` | Official `assets/decorations/gold-swoop.png`; transparency cleanup and trimming, then resized from 1988×274 to 640×88. |
 
-`decorations/GoldSwoop.tsx` and `decorations/HeartOutline.tsx` are accessible React wrappers around the official PNG artwork.
+`decorations/GoldSwoop.tsx` and `decorations/HeartOutline.tsx` are accessible React wrappers around the official artwork.
+
+## Web optimization
+
+The `.webp` files were encoded with Pillow 10.2.0 (WebP quality 90, alpha quality 100, method 6) and resized with Lanczos resampling. Except for the two open lilies, each was converted from the processed PNG of the same name in commit `8214aa8`.
+
+Haze removal for the open lilies limits the alpha channel to the solid artwork (alpha 224 or higher, with isolated specks removed), grown by a few pixels and blurred to keep soft edges. Branding files under `branding/` were not re-encoded or resized.
 
 ## Reference-derived display lettering
 
 The two display-heading assets were derived from project-owned approved reference screenshots, not from external image sources:
 
-- `decorations/desktop-tervetuloa-heading.png`: `Sujuvast – Tervetuloa kotiin.png`, crop `(570, 95, 1148, 270)`.
-- `decorations/mobile-kirjaudu-heading.png`: `Sujuvast-kirjautumisnäkymä kukkakoristein.png`, adjusted crop `(110, 185, 795, 420)` to include the complete swoop and exclude the header flower.
+- `decorations/desktop-tervetuloa-heading.webp`: `Sujuvast – Tervetuloa kotiin.png`, crop `(570, 95, 1148, 270)`; kept at 1132×344.
+- `decorations/mobile-kirjaudu-heading.webp`: `Sujuvast-kirjautumisnäkymä kukkakoristein.png`, adjusted crop `(110, 185, 795, 420)` to include the complete swoop and exclude the header flower; resized from 1402×470 to 720×241.
 
 Both were processed with smooth color-distance alpha matting and color decontamination against their local cream backgrounds. A small non-text artifact at the mobile crop's upper-right edge was excluded. The accessible HTML headings retain their Finnish text independently of these decorative images.
 

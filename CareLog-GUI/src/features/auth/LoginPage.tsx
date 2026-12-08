@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { isDevPreviewEnabled } from '../../app/env';
-import mobileLoginHeadingUrl from '../../assets/decorations/mobile-kirjaudu-heading.png';
+import mobileLoginHeadingUrl from '../../assets/decorations/mobile-kirjaudu-heading.webp';
 import { BrandLogo } from '../../components/BrandLogo';
 import { Button } from '../../components/Button';
 import { Card } from '../../components/Card';
@@ -9,7 +9,7 @@ import { LoginForm } from './LoginForm';
 export function LoginPage() {
   const navigate = useNavigate();
   let previewButton = null;
-  if (isDevPreviewEnabled()) {
+  if (!import.meta.env.PROD && isDevPreviewEnabled()) {
     previewButton = (
       <Button
         variant="utility"

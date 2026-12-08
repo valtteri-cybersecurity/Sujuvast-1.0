@@ -1,6 +1,6 @@
-import lilyOpenLeftUrl from '../assets/flowers/lily-open-left.png';
-import lilyOpenRightUrl from '../assets/flowers/lily-open-right.png';
-import lilyWithBudsUrl from '../assets/flowers/lily-with-buds.png';
+import lilyOpenLeftUrl from '../assets/flowers/lily-open-left.webp';
+import lilyOpenRightUrl from '../assets/flowers/lily-open-right.webp';
+import lilyWithBudsUrl from '../assets/flowers/lily-with-buds.webp';
 
 type LilyVariant =
   | 'desktop-left'

@@ -6,7 +6,7 @@ import { AppRoutes } from '../../src/app/router';
 describe('HomePage', () => {
   it('renders all synthetic sections and industry-independent wording', () => {
     const { container } = render(
-      <MemoryRouter initialEntries={['/etusivu']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter initialEntries={['/etusivu']}>
         <AppRoutes />
       </MemoryRouter>,
     );

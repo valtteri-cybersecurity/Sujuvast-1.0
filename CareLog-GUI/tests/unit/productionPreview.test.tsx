@@ -10,7 +10,7 @@ vi.mock('../../src/app/env', () => ({
 describe('production preview isolation', () => {
   it('redirects the home route to login when preview is disabled', () => {
     render(
-      <MemoryRouter initialEntries={['/etusivu']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter initialEntries={['/etusivu']}>
         <AppRoutes />
       </MemoryRouter>,
     );

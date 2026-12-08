@@ -6,7 +6,7 @@ import { AppRoutes } from '../../src/app/router';
 
 function renderRoute(route: string) {
   return render(
-    <MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={[route]}>
       <AppRoutes />
     </MemoryRouter>,
   );
