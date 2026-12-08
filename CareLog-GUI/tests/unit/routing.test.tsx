@@ -1,0 +1,70 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it } from 'vitest';
+import { AppRoutes } from '../../src/app/router';
+
+function renderRoute(route: string) {
+  return render(
+    <MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <AppRoutes />
+    </MemoryRouter>,
+  );
+}
+
+describe('application routing and navigation', () => {
+  it('keeps authenticated navigation and protected data off the login page', () => {
+    renderRoute('/kirjaudu');
+
+    expect(screen.getByRole('heading', { name: 'Tervetuloa!' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Viikkosuunnitelma' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Asiakkaat' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Kirjaudu ulos' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Hilma Virtanen/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Esittely' })).toBeInTheDocument();
+    expect(screen.getByTestId('dev-preview-button')).toBeInTheDocument();
+  });
+
+  it('opens the development home preview and shows unavailable action feedback', async () => {
+    const user = userEvent.setup();
+    renderRoute('/kirjaudu');
+
+    await user.click(screen.getByTestId('dev-preview-button'));
+    expect(screen.getByRole('heading', { name: 'Tervetuloa' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Luo käynti' }));
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Toiminto 'Luo käynti' otetaan käyttöön seuraavassa kehitysvaiheessa.",
+    );
+  });
+
+  it('gives feedback for public and authenticated navigation items', async () => {
+    const user = userEvent.setup();
+    const firstView = renderRoute('/kirjaudu');
+    await user.click(screen.getByRole('button', { name: 'Tietoturva' }));
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Toiminto 'Tietoturva' otetaan käyttöön seuraavassa kehitysvaiheessa.",
+    );
+    firstView.unmount();
+
+    renderRoute('/etusivu');
+    const desktopSidebar = screen.getByLabelText('Päänavigaatio');
+    await user.click(within(desktopSidebar).getByRole('button', { name: 'Asiakkaat' }));
+    expect(screen.getByRole('status')).toHaveTextContent(
+      "Toiminto 'Asiakkaat' otetaan käyttöön seuraavassa kehitysvaiheessa.",
+    );
+  });
+
+  it('opens the mobile drawer and returns to login on logout', async () => {
+    const user = userEvent.setup();
+    renderRoute('/etusivu');
+
+    await user.click(screen.getByRole('button', { name: 'Avaa valikko' }));
+    const dialog = screen.getByRole('dialog', { name: 'Päävalikko' });
+    expect(within(dialog).getByRole('button', { name: 'Sulje valikko' })).toHaveFocus();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Kirjaudu ulos' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Tervetuloa!' })).toBeInTheDocument();
+  });
+});
