@@ -1,5 +1,7 @@
 import {
   BarChart3,
+  CalendarPlus,
+  CarFront,
   CircleHelp,
   CircleUserRound,
   Home,
@@ -28,6 +30,13 @@ export const authenticatedPrimaryItems: NavigationItem[] = [
   { id: 'customers', label: 'Asiakkaat', icon: Users, implemented: false },
   { id: 'services', label: 'Palvelut', icon: Layers3, implemented: false },
   { id: 'routes', label: 'Reitit', icon: Route, implemented: false },
+  { id: 'reports', label: 'Raportit', icon: BarChart3, implemented: false },
+];
+
+export const bottomNavigationItems: NavigationItem[] = [
+  { id: 'visit', label: 'Luo käynti', icon: CalendarPlus, implemented: true, path: '/luo-kaynti' },
+  { id: 'trip', label: 'Luo matka', icon: CarFront, implemented: false },
+  { id: 'week', label: 'Viikkosuunnitelma', icon: CalendarDays, implemented: false },
   { id: 'reports', label: 'Raportit', icon: BarChart3, implemented: false },
 ];
 

@@ -1,4 +1,5 @@
-import { CalendarDays, CalendarPlus, CarFront, ChevronRight } from 'lucide-react';
+import { CalendarPlus, CarFront, ChevronRight } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { Button } from '../../components/Button';
 import { getUnavailableMessage } from '../../navigation/navigationConfig';
 
@@ -7,13 +8,18 @@ interface PrimaryActionButtonsProps {
 }
 
 export function PrimaryActionButtons({ onNotify }: PrimaryActionButtonsProps) {
+  const navigate = useNavigate();
+
   return (
     <div className="primary-actions" aria-label="Etusivun toiminnot">
       <Button
         icon={CalendarPlus}
         trailingIcon={ChevronRight}
         className="primary-actions__action primary-actions__visit"
-        onClick={() => onNotify(getUnavailableMessage('Luo käynti'))}
+        onClick={() => {
+          onNotify('');
+          navigate('/luo-kaynti');
+        }}
       >
         Luo käynti
       </Button>
@@ -24,15 +30,6 @@ export function PrimaryActionButtons({ onNotify }: PrimaryActionButtonsProps) {
         onClick={() => onNotify(getUnavailableMessage('Luo matka'))}
       >
         Luo matka
-      </Button>
-      <Button
-        variant="secondary"
-        icon={CalendarDays}
-        trailingIcon={ChevronRight}
-        className="primary-actions__action primary-actions__week"
-        onClick={() => onNotify(getUnavailableMessage('Viikkosuunnitelma'))}
-      >
-        Viikkosuunnitelma
       </Button>
     </div>
   );

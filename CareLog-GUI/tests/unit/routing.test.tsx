@@ -25,17 +25,18 @@ describe('application routing and navigation', () => {
     expect(screen.getByTestId('dev-preview-button')).toBeInTheDocument();
   });
 
-  it('opens the development home preview and shows unavailable action feedback', async () => {
+  it('opens the development home preview and the visit creation view', async () => {
     const user = userEvent.setup();
     renderRoute('/kirjaudu');
 
     await user.click(screen.getByTestId('dev-preview-button'));
     expect(screen.getByRole('heading', { name: 'Tervetuloa' })).toBeInTheDocument();
 
+    await user.click(screen.getByRole('button', { name: 'Luo matka' }));
     await user.click(screen.getByRole('button', { name: 'Luo käynti' }));
-    expect(screen.getByRole('status')).toHaveTextContent(
-      "Toiminto 'Luo käynti' otetaan käyttöön seuraavassa kehitysvaiheessa.",
-    );
+    expect(screen.queryByText(/Toiminto 'Luo matka'/)).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Luo käynti' })).toBeInTheDocument();
+    expect(await screen.findByRole('form', { name: 'Pikamerkintä' })).toBeInTheDocument();
   });
 
   it('gives feedback for public and authenticated navigation items', async () => {

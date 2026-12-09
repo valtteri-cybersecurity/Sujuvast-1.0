@@ -873,10 +873,6 @@ svg {
   display: none;
 }
 
-.primary-actions__week {
-  display: none;
-}
-
 .home-page__daily-summaries {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1356,53 +1352,6 @@ svg {
     transform: rotate(7deg);
   }
 
-  .primary-actions {
-    max-width: 680px;
-    grid-template-columns: 1fr;
-    gap: 14px;
-    margin: 0 auto 26px;
-  }
-
-  .primary-actions__action {
-    min-height: 72px;
-    justify-content: flex-start;
-    padding: 0.8rem 1.5rem;
-    border-radius: 22px;
-    font-size: 1.55rem;
-  }
-
-  .primary-actions__action .button__icon {
-    width: 34px;
-    height: 34px;
-  }
-
-  .primary-actions__action .button__label {
-    flex: 1;
-    text-align: left;
-  }
-
-  .primary-actions__action .button__trailing-icon {
-    display: block;
-    width: 28px;
-    height: 28px;
-  }
-
-  .primary-actions__trip {
-    border-color: var(--color-burgundy-700);
-    background: var(--color-cream-100);
-    box-shadow: none;
-    color: var(--color-burgundy-800);
-  }
-
-  .primary-actions__trip:not(:disabled):hover {
-    background: var(--color-pink-100);
-    box-shadow: var(--shadow-card);
-  }
-
-  .primary-actions__week {
-    display: inline-flex;
-  }
-
   .home-page__details {
     display: grid;
     max-width: 680px;
@@ -1720,23 +1669,6 @@ svg {
     width: 165px;
   }
 
-  .primary-actions {
-    gap: 12px;
-    margin-bottom: 22px;
-  }
-
-  .primary-actions__action {
-    min-height: 64px;
-    padding: 0.7rem 1.15rem;
-    border-radius: 20px;
-    font-size: 1.35rem;
-  }
-
-  .primary-actions__action .button__icon {
-    width: 31px;
-    height: 31px;
-  }
-
   .upcoming-visits__list {
     gap: 9px;
     padding: 12px;
@@ -1829,10 +1761,6 @@ svg {
 
   .mobile-welcome p {
     font-size: 0.85rem;
-  }
-
-  .primary-actions__action {
-    font-size: 1.23rem;
   }
 
   .upcoming-visits__item {
@@ -2001,34 +1929,6 @@ svg {
     right: -18px;
     bottom: -18px;
     width: 125px;
-  }
-
-  .primary-actions {
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-
-  .primary-actions__action {
-    min-height: 48px;
-    padding: 0.45rem 1rem;
-    border-radius: var(--radius-pill);
-    font-size: 1.1rem;
-  }
-
-  .primary-actions__action .button__icon {
-    width: 27px;
-    height: 27px;
-  }
-
-  .primary-actions__action .button__trailing-icon {
-    width: 22px;
-    height: 22px;
-  }
-
-  .primary-actions__trip,
-  .primary-actions__week {
-    border: 1.5px solid #a85864;
-    background: linear-gradient(180deg, #fdf3ef 0%, #f7e2dd 100%);
   }
 
   .home-page__details {
@@ -2318,18 +2218,6 @@ svg {
     right: -18px;
     bottom: -20px;
     width: 150px;
-  }
-
-  .primary-actions {
-    gap: 10px;
-    margin-bottom: 18px;
-  }
-
-  .primary-actions__action {
-    min-height: 60px;
-    font-family: var(--font-heading);
-    font-size: 1.3rem;
-    font-weight: 700;
   }
 
   .section-card-header {

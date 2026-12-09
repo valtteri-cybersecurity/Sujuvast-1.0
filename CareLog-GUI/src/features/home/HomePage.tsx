@@ -1,6 +1,7 @@
 import { useOutletContext } from 'react-router-dom';
 import { LilyDecoration } from '../../components/LilyDecoration';
 import { SummaryCard } from '../../components/SummaryCard';
+import { useCompactLayout } from '../../hooks/useCompactLayout';
 import { summaryCards } from '../../mocks/homeData';
 import type { LayoutOutletContext } from '../../types/navigation';
 import { PrimaryActionButtons } from './PrimaryActionButtons';
@@ -10,11 +11,17 @@ import { WelcomeSection } from './WelcomeSection';
 
 export function HomePage() {
   const { notify } = useOutletContext<LayoutOutletContext>();
+  const isCompact = useCompactLayout();
+  // The compact layout offers these actions in the bottom navigation instead.
+  let primaryActions = null;
+  if (!isCompact) {
+    primaryActions = <PrimaryActionButtons onNotify={notify} />;
+  }
 
   return (
     <div className="home-page">
       <WelcomeSection />
-      <PrimaryActionButtons onNotify={notify} />
+      {primaryActions}
       <div className="home-page__daily-summaries">
         {summaryCards.map((summary) => (
           <SummaryCard data={summary} key={summary.id} />

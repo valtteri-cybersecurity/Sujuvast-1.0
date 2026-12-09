@@ -20,10 +20,10 @@ describe('HomePage', () => {
     expect(screen.getByText('Asiakaskäynti – Esimerkkiasiakas 1')).toBeInTheDocument();
     expect(screen.getByText('780,00 €')).toBeInTheDocument();
     expect(screen.getByText('6 h 45 min')).toBeInTheDocument();
-    expect(screen.getByText('Päivän tulos (€)')).toBeInTheDocument();
-    expect(screen.getByText('Viikon tulos (€)')).toBeInTheDocument();
+    expect(screen.getByText('Päivän tulos')).toBeInTheDocument();
+    expect(screen.getByText('Viikon tulos')).toBeInTheDocument();
     expect(screen.getByText('Tulo')).toBeInTheDocument();
-    expect(screen.getByText('Tulos (€)')).toBeInTheDocument();
+    expect(screen.getByText('Tulos')).toBeInTheDocument();
     expect(screen.getByText('148,50 €')).toBeInTheDocument();
     expect(screen.getAllByText('645,00 €')).toHaveLength(2);
 

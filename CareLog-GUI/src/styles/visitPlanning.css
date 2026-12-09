@@ -1,0 +1,519 @@
+/*
+ * GUI-08: quick entry and the detailed view (visit-planning). The start and the end share one
+ * set of time choices (visit-times). On a wide screen the client, the service and the price sit
+ * on one row, the shared choices sit below the two times beside the day choices, and every
+ * control is a size larger. The completion view does not render these classes and keeps its look.
+ */
+
+/* The two times side by side, with their shared choices. */
+.visit-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The time being chosen has the look of a chosen day (visit-choice), as do its choices. */
+.visit-times__field[data-active='true'] .visit-time__toggle {
+  border-color: var(--color-gold-500);
+  box-shadow: inset 0 0 0 1px var(--color-gold-500);
+  background: var(--color-pink-200);
+}
+
+.visit-times > .visit-times__panel {
+  border: var(--border-width-strong) solid var(--color-gold-500);
+  border-radius: var(--radius-md);
+  background: var(--color-pink-200);
+}
+
+/* A pointer from the choices to the time being chosen. */
+.visit-times__field[data-active='true'] > .visit-time__head {
+  position: relative;
+}
+
+.visit-times__field[data-active='true'] > .visit-time__head::after {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: calc(50% - 10px);
+  border-right: 10px solid transparent;
+  border-bottom: 10px solid var(--color-gold-500);
+  border-left: 10px solid transparent;
+  content: '';
+}
+
+.visit-times__entry {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.visit-times__target {
+  min-width: 0;
+  flex: 1 1 auto;
+  margin: 0;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.2;
+}
+
+.visit-times__choices {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* The price icon belongs to the row of headings on a wide screen only. */
+.visit-price__icon {
+  display: none;
+}
+
+/*
+ * A compact screen: the shared choices float below the two times and never change the height
+ * of the form, as the time drop-down of the completion view. The typed time sits in the first
+ * row of the choices, so that both times stay visible and either can be chosen.
+ */
+@media (max-width: 1023px) {
+  .visit-times {
+    position: relative;
+  }
+
+  .visit-section--time > .visit-times {
+    grid-column: 1 / -1;
+  }
+
+  .visit-times > .visit-times__panel {
+    top: calc(100% + 12px);
+    width: 100%;
+  }
+
+  .visit-times > .visit-times__panel[data-opens='up'] {
+    top: auto;
+    bottom: calc(100% + 12px);
+  }
+
+  /* Opening upwards, the pointer stands above the time being chosen. */
+  .visit-times:has(> .visit-times__panel[data-opens='up']) .visit-times__field[data-active='true'] > .visit-time__head::after {
+    top: auto;
+    bottom: calc(100% + 2px);
+    border-top: 10px solid var(--color-gold-500);
+    border-bottom: 0;
+  }
+
+  .visit-times__entry {
+    padding-left: var(--space-2);
+  }
+
+  .visit-times__entry > .visit-time__typed {
+    flex: none;
+    padding: 0;
+  }
+
+  .visit-times__entry > .visit-time__typed label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+
+  /* As the typed time of the completion view's open field. */
+  .visit-times__entry .visit-control {
+    width: 6.5rem;
+    border: var(--border-width-strong) solid var(--color-border-strong);
+    border-radius: var(--radius-md);
+    font-size: var(--font-size-lg);
+    font-weight: var(--font-weight-bold);
+    text-align: center;
+  }
+}
+
+/*
+ * A phone: while both are closed, the additional options and the note sit side by side, so that
+ * the detailed view fits on the first screen. Opening either puts them one below the other again,
+ * as on a tablet: each open part sits right below its own button, in the order of the page.
+ */
+@media (max-width: 767px) {
+  .visit-plan__more {
+    display: contents;
+  }
+
+  .visit-plan__more:not(:has([aria-expanded='true'])) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .visit-plan__more:not(:has([aria-expanded='true'])) > .visit-plan__options,
+  .visit-plan__more:not(:has([aria-expanded='true'])) > .visit-section--note,
+  .visit-plan__more:not(:has([aria-expanded='true'])) .visit-note {
+    display: contents;
+  }
+
+  .visit-plan__more:not(:has([aria-expanded='true'])) .visit-note__toggle {
+    position: relative;
+    min-width: 0;
+  }
+
+  /* The names need the room: the chevron alone marks the row as one that opens. */
+  .visit-plan__more:not(:has([aria-expanded='true'])) .visit-note__toggle > svg:first-child {
+    display: none;
+  }
+
+  .visit-plan__more:not(:has([aria-expanded='true'])) .visit-note__toggle > span:first-of-type {
+    min-width: 0;
+    flex: 1 1 auto;
+    text-align: left;
+  }
+
+  /* A filled note says so on the top edge of its row, as the price label on its field. */
+  .visit-plan__more:not(:has([aria-expanded='true'])) .visit-note__status:not(:empty) {
+    position: absolute;
+    top: -0.5rem;
+    right: var(--space-2);
+    padding: 0 var(--space-1);
+    border-radius: var(--space-1);
+    background: var(--color-cream-100);
+    font-size: 0.8125rem;
+    line-height: 1;
+  }
+
+  .visit-plan__more:not(:has([aria-expanded='true'])) .visit-note__status:empty {
+    display: none;
+  }
+}
+
+/* The shortest phones: Kesto and Tulos closer to the times, so that the save button fits. */
+@media (max-width: 767px) and (max-height: 600px) {
+  .visit-plan__times {
+    row-gap: 4px;
+  }
+}
+
+/* The narrowest phones: a smaller name, so that Muistiinpanot fits in half of the row. */
+@media (max-width: 359px) {
+  .visit-plan__more:not(:has([aria-expanded='true'])) .visit-note__toggle {
+    gap: var(--space-1);
+    padding-right: var(--space-2);
+    padding-left: var(--space-2);
+    font-size: var(--font-size-sm);
+  }
+}
+
+/* A wide screen: larger controls, icons and gaps in these two forms only. */
+@media (min-width: 1024px) {
+  .visit-planning {
+    --control-min-height: 3.5rem;
+
+    gap: var(--space-6);
+  }
+
+  .visit-planning .visit-control {
+    padding: var(--space-3) var(--space-4);
+    font-size: var(--font-size-lg);
+  }
+
+  /* A field in error keeps the height of the others: the second pixel of its frame is drawn inside. */
+  .visit-planning .visit-control[aria-invalid='true'] {
+    border-width: var(--border-width);
+    box-shadow: inset 0 0 0 1px var(--color-error);
+  }
+
+  .visit-planning .visit-section__title svg {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+
+  /* The client, the service and the price on one row: headings, then fields of one height. */
+  .visit-planning .visit-form__selection {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(10rem, 0.6fr);
+    grid-template-rows: auto auto;
+    align-items: start;
+    gap: var(--space-3) var(--space-6);
+  }
+
+  .visit-planning .visit-form__selection > .visit-section,
+  .visit-planning .visit-form__service,
+  .visit-planning .visit-form__service > .visit-price,
+  .visit-planning .visit-price > .form-field {
+    display: contents;
+  }
+
+  .visit-planning .visit-section--client > .visit-section__title {
+    grid-area: 1 / 1;
+  }
+
+  .visit-planning .visit-section--client > .form-field {
+    grid-area: 2 / 1;
+  }
+
+  .visit-planning .visit-section--service > .visit-section__title {
+    grid-area: 1 / 2;
+  }
+
+  .visit-planning .visit-form__service > .form-field {
+    grid-area: 2 / 2;
+  }
+
+  /* The name of the price as the headings beside it (visit-section__title). */
+  .visit-planning .visit-price .form-field__label {
+    display: flex;
+    grid-area: 1 / 3;
+    align-items: center;
+    gap: var(--space-3);
+    margin: 0;
+    color: var(--color-text-primary);
+    font-family: var(--font-body);
+    font-size: var(--font-size-xl);
+    font-weight: var(--font-weight-bold);
+  }
+
+  .visit-planning .visit-price__icon {
+    display: block;
+    width: 1.75rem;
+    height: 1.75rem;
+    flex: none;
+  }
+
+  .visit-planning .visit-price .visit-control {
+    grid-area: 2 / 3;
+  }
+
+  .visit-planning .visit-price .form-field__error {
+    grid-area: 3 / 3;
+    margin-top: 0;
+  }
+
+  /* Until a service is chosen, as the disabled fields of the errand search. */
+  .visit-planning .visit-price .visit-control:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  /*
+   * The day choices in the first column. The two times and, below them, their shared choices
+   * take the rest of the row. The three days are exactly as tall as the times with their open
+   * choices, so the form keeps its height when the choices close.
+   */
+  .visit-planning .visit-when {
+    display: grid;
+    grid-template-columns: 12rem minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: repeat(4, auto) minmax(0, 1fr);
+    align-items: start;
+    column-gap: var(--space-4);
+    min-width: 0;
+  }
+
+  .visit-planning .visit-when > .visit-section,
+  .visit-planning .visit-section--time > .visit-times,
+  .visit-planning .visit-times__field {
+    display: contents;
+  }
+
+  .visit-planning .visit-when > .visit-section--date > .visit-section__title {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin-bottom: var(--space-3);
+  }
+
+  /* The two times name themselves; the heading remains for screen readers. */
+  .visit-planning .visit-when > .visit-section--time > .visit-section__title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+
+  .visit-planning .visit-when .visit-date {
+    display: grid;
+    grid-column: 1;
+    grid-row: 2 / -1;
+    gap: var(--space-4);
+    min-width: 0;
+  }
+
+  .visit-planning .visit-when .visit-date__choices {
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  .visit-planning .visit-when .visit-choice {
+    justify-content: flex-start;
+    min-width: 0;
+    min-height: 4rem;
+    padding-right: var(--space-4);
+    padding-left: var(--space-4);
+    font-size: var(--font-size-md);
+  }
+
+  .visit-planning .visit-when .visit-date__input {
+    max-width: none;
+  }
+
+  .visit-planning .visit-choice svg,
+  .visit-planning .visit-time__toggle svg {
+    width: 1.625rem;
+    height: 1.625rem;
+  }
+
+  .visit-planning .visit-times__field--start > .visit-time__head {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .visit-planning .visit-times__field--end > .visit-time__head {
+    grid-column: 3;
+    grid-row: 2;
+  }
+
+  .visit-planning .visit-times__field--start > .form-field__error {
+    grid-column: 2;
+    grid-row: 3;
+    padding-top: var(--space-2);
+  }
+
+  .visit-planning .visit-times__field--end > .form-field__error {
+    grid-column: 3;
+    grid-row: 3;
+    padding-top: var(--space-2);
+  }
+
+  .visit-planning .visit-time__toggle {
+    gap: 0 var(--space-3);
+    min-height: 4rem;
+    padding: 6px var(--space-4);
+  }
+
+  .visit-planning .visit-time__label {
+    font-size: var(--font-size-base);
+  }
+
+  .visit-planning .visit-time__value {
+    font-size: var(--font-size-xl);
+  }
+
+  /* The shared choices: the typed time first, then two rows of five hours with wide gaps. */
+  .visit-planning .visit-times > .visit-times__panel {
+    grid-column: 2 / span 2;
+    grid-row: 4;
+    align-content: start;
+    gap: var(--space-3);
+    min-height: 0;
+    margin-top: var(--space-3);
+    padding: 10px;
+  }
+
+  .visit-planning .visit-times__target {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--font-size-lg);
+  }
+
+  .visit-planning .visit-times__entry > .visit-time__typed {
+    padding-left: 0;
+  }
+
+  .visit-planning .visit-times__entry .visit-control {
+    width: 9rem;
+  }
+
+  .visit-planning .visit-times__choices,
+  .visit-planning .visit-times__panel .visit-time__hours {
+    gap: var(--space-3);
+  }
+
+  .visit-planning .visit-time__hour {
+    font-size: var(--font-size-md);
+  }
+
+  .visit-planning .visit-time__back svg,
+  .visit-planning .visit-disclosure svg {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+
+  /* The remaining parts of the detailed view, a size larger as well. */
+  .visit-planning .visit-disclosure {
+    padding: var(--space-3) var(--space-4);
+    font-size: var(--font-size-md);
+  }
+
+  .visit-planning .visit-duration {
+    font-size: var(--font-size-lg);
+  }
+
+  .visit-planning .visit-check {
+    font-size: var(--font-size-md);
+  }
+
+  .visit-planning .visit-check__input {
+    width: 1.625rem;
+    height: 1.625rem;
+  }
+
+  .visit-planning .visit-check__hint {
+    padding-left: calc(1.625rem + var(--space-2));
+  }
+
+  .visit-planning .visit-plan__summary {
+    gap: var(--space-4);
+  }
+
+  /* The note below Kirjaa matka and the additional options, as far from them as the other parts. */
+  .visit-plan__more {
+    display: contents;
+  }
+
+  .visit-plan__more > .visit-section--note {
+    grid-column: 1 / -1;
+    margin-top: calc(var(--space-6) - var(--space-4));
+  }
+}
+
+/* From 1200px the typed time sits beside the hours, so the choices are no taller than the days. */
+@media (min-width: 1200px) {
+  .visit-planning .visit-times > .visit-times__panel {
+    grid-template-columns: 11rem minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .visit-planning .visit-times__entry {
+    display: grid;
+    align-content: center;
+    gap: var(--space-2);
+  }
+
+  .visit-planning .visit-times__entry > .visit-time__typed:not([hidden]) {
+    display: grid;
+    gap: var(--space-1);
+  }
+
+  .visit-planning .visit-times__entry .visit-control {
+    width: 100%;
+  }
+}
+
+/*
+ * The tablet keeps the layout it had: the parts of the wrapper are parts of the form, and the
+ * start and the end take the whole width one below the other. Their shared choices open below
+ * both, so the pointer is left out; the marked field and the name in the choices tell the time.
+ */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .visit-plan__more {
+    display: contents;
+  }
+
+  .visit-times {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .visit-times__field[data-active='true'] > .visit-time__head::after {
+    display: none;
+  }
+}

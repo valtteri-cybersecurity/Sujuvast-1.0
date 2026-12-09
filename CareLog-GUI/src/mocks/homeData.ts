@@ -40,7 +40,7 @@ export const summaryCards: SummaryCardData[] = [
       { id: 'visits', label: 'Käyntejä', value: '4', icon: CalendarDays },
       { id: 'trips', label: 'Matkoja', value: '2', icon: CarFront },
       { id: 'distance', label: 'Kilometrejä', value: '28 km', icon: Route },
-      { id: 'financial-result', label: 'Päivän tulos (€)', value: dailyFinancialResult, icon: Coins },
+      { id: 'financial-result', label: 'Päivän tulos', value: dailyFinancialResult, icon: Coins },
     ],
   },
   {
@@ -50,7 +50,7 @@ export const summaryCards: SummaryCardData[] = [
       { id: 'visits', label: 'Käyntejä', value: '18', icon: CalendarDays },
       { id: 'trips', label: 'Matkoja', value: '9', icon: CarFront },
       { id: 'distance', label: 'Kilometrejä', value: '142 km', icon: Route },
-      { id: 'financial-result', label: 'Viikon tulos (€)', value: weeklyFinancialResult, icon: Coins },
+      { id: 'financial-result', label: 'Viikon tulos', value: weeklyFinancialResult, icon: Coins },
     ],
   },
 ];
@@ -62,5 +62,5 @@ export const weeklyMetrics: WeeklyMetric[] = [
   { id: 'distance', label: 'Kilometrit', value: '142 km' },
   { id: 'income', label: 'Tulo', value: /* @__PURE__ */ formatFinnishCurrency(weeklyIncomeCents) },
   { id: 'work-time', label: 'Työaika', value: '6 h 45 min' },
-  { id: 'financial-result', label: 'Tulos (€)', value: weeklyFinancialResult, icon: Coins },
+  { id: 'financial-result', label: 'Tulos', value: weeklyFinancialResult, icon: Coins },
 ];

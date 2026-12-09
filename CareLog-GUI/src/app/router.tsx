@@ -1,8 +1,10 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { LoginPage } from '../features/auth/LoginPage';
 import { HomePage } from '../features/home/HomePage';
+import { VisitPage } from '../features/visits/VisitPage';
 import { AppLayout } from '../layouts/AppLayout';
 import { PublicLayout } from '../layouts/PublicLayout';
+import { previewVisitGateway } from '../mocks/visitFixtures';
 import { isDevPreviewEnabled } from './env';
 
 function HomeAccess() {
@@ -22,6 +24,7 @@ function renderPreviewRoutes() {
   return (
     <Route element={<HomeAccess />}>
       <Route path="/etusivu" element={<HomePage />} />
+      <Route path="/luo-kaynti" element={<VisitPage gateway={previewVisitGateway} />} />
     </Route>
   );
 }
