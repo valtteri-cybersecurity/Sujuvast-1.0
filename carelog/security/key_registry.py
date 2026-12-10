@@ -49,6 +49,7 @@ from carelog.security.key_management import ALIAS_FIRST_CHARACTERS
 from carelog.security.key_management import APPROVED_KEY_PURPOSES
 from carelog.security.key_management import KEY_PURPOSE_AUTHENTICATOR_SEED
 from carelog.security.key_management import KEY_PURPOSE_BUSINESS_FIELD
+from carelog.security.key_management import KEY_PURPOSE_RECOVERY_CODE_DIGEST
 from carelog.security.key_management import MAX_ALIAS_LENGTH
 from carelog.security.key_management import NON_PRODUCTION_ID_PREFIXES
 from carelog.security.key_management import REJECTED_KEY_DATA_ERROR
@@ -119,6 +120,13 @@ RUNTIME_GRANTS = frozenset(
             CAPABILITY_MFA_RUNTIME,
             OPERATION_DECRYPT,
             KEY_PURPOSE_AUTHENTICATOR_SEED,
+        ),
+        # The runtime only unwraps the recovery code digest key. A new key is
+        # created by the operator provisioning path (SEC-V1-04, section 8).
+        (
+            CAPABILITY_MFA_RUNTIME,
+            OPERATION_DECRYPT,
+            KEY_PURPOSE_RECOVERY_CODE_DIGEST,
         ),
     }
 )

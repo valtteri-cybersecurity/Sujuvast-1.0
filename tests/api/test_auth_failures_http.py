@@ -511,14 +511,21 @@ def test_logout_never_claims_success_when_the_revocation_fails(scene):
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}
-    # The cookie is removed anyway, but the server side session is still alive
-    cookies = get_set_cookies(response)
-    assert list(cookies.keys()) == [SESSION_COOKIE_NAME]
-    assert cookies[SESSION_COOKIE_NAME].attributes["max-age"] == "0"
+    # SEC-V1-04D-R4B (H1): the cookie is KEPT. The server side session is
+    # still alive (nothing was written), and the HttpOnly cookie is the only
+    # handle of the client to repeat the logout. Before R4B the cookie was
+    # removed here, and the live session was out of the reach of its owner.
+    assert get_set_cookies(response) == {}
+    assert SESSION_COOKIE_NAME in browser.cookies
     env.reconfigure(auth_connect=original)
     kept = Browser()
     kept.cookies[SESSION_COOKIE_NAME] = token
     assert kept.get(SESSION_PATH).status_code == 200
+    # The same request, repeated with the kept cookie, now ends the session
+    repeated = browser.post(LOGOUT_PATH)
+    assert repeated.status_code == 204
+    assert get_set_cookies(repeated)[SESSION_COOKIE_NAME].attributes["max-age"] == "0"
+    assert kept.get(SESSION_PATH).status_code == 401
 
 
 def test_logout_all_does_not_claim_success_when_the_state_role_fails(scene):

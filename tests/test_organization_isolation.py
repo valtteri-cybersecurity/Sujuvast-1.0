@@ -40,8 +40,7 @@ from carelog.services.clients import get_client
 from carelog.services.clients import get_clients
 from carelog.services.clients import update_client
 from carelog.services.exceptions import AdminRequiredError
-from carelog.services.exceptions import DuplicateEmailError
-from carelog.services.exceptions import InactiveUserError
+from carelog.services.exceptions import InputValidationError
 from carelog.services.exceptions import LastActiveAdminError
 from carelog.services.exceptions import OrganizationAccessDeniedError
 from carelog.services.expenses import add_expense
@@ -67,7 +66,6 @@ from carelog.services.trips import delete_trip
 from carelog.services.trips import get_trip
 from carelog.services.trips import get_trips
 from carelog.services.trips import update_trip
-from carelog.services.users import add_user
 from carelog.services.users import deactivate_user
 from carelog.services.users import get_user
 from carelog.services.users import get_users
@@ -838,7 +836,6 @@ def forged_calls(world):
         ("update_client", update_client, (b["client"], {"city": "Forged"})),
         ("add_trip", add_trip, (b["client"], "Forged", "Forged", Decimal("1.00"))),
         ("add_expense", add_expense, (PAST_DATE, Decimal("1.00"), "company")),
-        ("add_user", add_user, ("forged.user@example.com", "Forged", "admin")),
         ("deactivate_user", deactivate_user, (world.user["worker_b"],)),
     )
 
@@ -909,7 +906,6 @@ def admin_only_calls(world):
         ),
         ("change_visit_worker", change_visit_worker, (a["visit"], world.user["dual"])),
         ("get_users", get_users, ()),
-        ("add_user", add_user, ("forged.user@example.com", "Forged", "admin")),
         ("update_user", update_user, (worker_a_id, {"role": "admin"})),
         ("deactivate_user", deactivate_user, (worker_a_id,)),
     )
@@ -999,9 +995,10 @@ def test_admin_of_another_organization_cannot_manage_these_users(world):
         assert get_user(admin_b, user_id) is None
         assert get_user(admin_b, MISSING_ID) is None
 
+        # Only the role can be changed since SEC-V1-04. The email and the
+        # name are refused for every admin (see
+        # test_identity_fields_cannot_be_changed_by_any_admin).
         changes = (
-            {"display_name": "Hacked"},
-            {"email": "hacked.isolation@example.com"},
             {"role": "worker"},
             {"role": "admin"},
         )
@@ -1031,30 +1028,22 @@ def test_admin_of_a_cannot_manage_users_of_b_either(world):
     assert snapshot(world.cursor) == before
 
 
-def test_admin_of_another_organization_cannot_add_an_existing_user(world):
-    # An existing account of A cannot be given a membership in B through the
-    # users service: the address is taken, and nothing is added.
+def test_identity_fields_cannot_be_changed_by_any_admin(world):
+    # The email and the name belong to the identity (SEC-V1-04). "dual"
+    # belongs to A too, and the admin of B is not allowed either: no admin
+    # can change them, so the request is refused before any database work.
     admin_b = world.access("admin_b", "B")
+    own_member = world.user["worker_b"]
     before = snapshot(world.cursor)
 
-    with pytest.raises(DuplicateEmailError):
-        add_user(admin_b, "worker_a.isolation@example.com", "Taken", "admin")
-
-    assert world.user["worker_a"] not in ids_of(get_users(admin_b))
-    assert snapshot(world.cursor) == before
-
-
-def test_shared_account_data_cannot_be_changed_from_one_organization(world):
-    # "dual" belongs to A too: its name and address are shared, so the admin
-    # of B cannot change them
-    admin_b = world.access("admin_b", "B")
-    before = snapshot(world.cursor)
-
-    with pytest.raises(OrganizationAccessDeniedError):
-        update_user(admin_b, world.user["dual"], {"display_name": "Renamed"})
-
-    with pytest.raises(OrganizationAccessDeniedError):
-        update_user(admin_b, world.user["dual"], {"email": "renamed.isolation@example.com"})
+    for user_id in (world.user["dual"], own_member):
+        for change in (
+            {"display_name": "Renamed"},
+            {"email": "renamed.isolation@example.com"},
+            {"role": "worker", "display_name": "Renamed"},
+        ):
+            with pytest.raises(InputValidationError):
+                update_user(admin_b, user_id, change)
 
     assert snapshot(world.cursor) == before
 
@@ -1289,7 +1278,7 @@ def test_deactivated_membership_is_denied_only_in_that_organization(world):
     assert ids_of(get_clients(world.access("worker_a", "A"))) == {a["client"]}
 
 
-def test_deactivated_only_membership_denies_the_account(world):
+def test_deactivated_only_membership_denies_the_organization(world):
     a = world.data["A"]
     worker_id = world.user["worker_a"]
     before = snapshot(world.cursor)
@@ -1301,10 +1290,13 @@ def test_deactivated_only_membership_denies_the_account(world):
         (get_clients, ()),
         (add_trip, (a["client"], "Home", "Shop", Decimal("1.00"))),
     ):
-        # The account ends with its last membership, so the answer is the
-        # one of an inactive account or of a denied membership
-        with pytest.raises((OrganizationAccessDeniedError, InactiveUserError)):
+        # Only the membership ended (SEC-V1-04): the identity is still
+        # active, so the answer is the one of a denied membership
+        with pytest.raises(OrganizationAccessDeniedError):
             function(worker_in_a, *args)
+
+    world.cursor.execute("SELECT is_active FROM users WHERE id = %s", (worker_id,))
+    assert world.cursor.fetchone() == (True,)
 
     # The admin still works, and no business row was removed or changed
     assert ids_of(get_clients(world.access("admin_a", "A"))) == {a["client"]}
@@ -1382,12 +1374,12 @@ def test_admins_deactivating_each_other_concurrently_leave_one_admin(world):
         (deactivate_user, (world.access("admin_a2", "A"), admin_id)),
     )
 
-    # The first one ended the membership and the account of the other admin,
-    # so the second one is refused as an inactive account or member.
+    # The first one ended the membership of the other admin, so the second
+    # one is refused as a member that is not active any more.
     results, errors = split_outcomes(outcome_1, outcome_2)
     assert results == [True]
     assert len(errors) == 1
-    assert isinstance(errors[0], (InactiveUserError, OrganizationAccessDeniedError))
+    assert isinstance(errors[0], OrganizationAccessDeniedError)
 
     admins = get_active_admin_ids(world.cursor, world.org["A"])
     assert len(admins) == 1

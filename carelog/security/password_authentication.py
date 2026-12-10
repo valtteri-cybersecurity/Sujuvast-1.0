@@ -99,6 +99,15 @@ import psycopg
 
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
+from carelog.config.operation_budget import DEFAULT_OPERATION_BUDGET_SECONDS
+from carelog.config.operation_budget import OperationBudget
+from carelog.config.operation_budget import OperationBudgetExceededError
+from carelog.config.operation_budget import get_current_budget
+from carelog.config.operation_budget import install_budget
+from carelog.config.operation_budget import install_statement_guard
+from carelog.config.operation_budget import note_statement_timeout_armed
+from carelog.config.operation_budget import remove_budget
+from carelog.config.operation_budget import remove_statement_guard
 from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.database.repositories.select_account_auth_state import (
     select_account_auth_state,
@@ -108,6 +117,9 @@ from carelog.database.repositories.select_password_credential import (
     select_password_credential,
 )
 from carelog.database.repositories.select_user import select_user
+from carelog.database.repositories.set_local_statement_timeout import (
+    set_local_statement_timeout,
+)
 from carelog.security.credential_verification import REASON_CORRUPT_VERIFIER
 from carelog.security.credential_verification import REASON_INVALID_INPUT
 from carelog.security.credential_verification import REASON_MISMATCH
@@ -160,6 +172,7 @@ DATABASE_ERRORS = (
     DatabaseConnectionError,
     ConfigurationError,
     OSError,
+    OperationBudgetExceededError,
 )
 
 
@@ -390,22 +403,48 @@ def _read_step(connect: Callable, reader: Callable, argument: object) -> object:
     A failure of the connection or of the read is a database failure. The
     new error is raised outside the except block, so the driver error, which
     can hold SQL detail, is not attached to it.
+
+    The read runs inside the time budget of the operation (SEC-V1-04D-R4B):
+    its first statement arms a transaction-local statement_timeout from the
+    budget. Without an installed budget a default one is installed for the
+    read. The read starts only while MINIMUM_ATTEMPT_MS of the budget is
+    left; otherwise AuthenticationUnavailableError is raised without a
+    connection.
     """
     failed = False
     value = None
 
+    budget_token = None
+    if get_current_budget() is None:
+        budget_token = install_budget(OperationBudget(DEFAULT_OPERATION_BUDGET_SECONDS))
+    guard_token = install_statement_guard()
+
     try:
-        connection = connect()
         try:
-            with connection.cursor() as cursor:
-                value = reader(cursor, argument)
-            # Nothing is written. This ends the read transaction.
-            connection.rollback()
-        finally:
-            connection.close()
-    except DATABASE_ERRORS:
-        failed = True
-        value = None
+            budget = get_current_budget()
+            # The admission of session_service._run_with_retries: the read
+            # starts only while MINIMUM_ATTEMPT_MS of the budget is left.
+            # Otherwise it fails closed as a database failure, without a
+            # connection.
+            if not budget.allows_new_attempt():
+                raise OperationBudgetExceededError()
+            connection = connect()
+            try:
+                with connection.cursor() as cursor:
+                    set_local_statement_timeout(cursor, budget.get_statement_timeout_ms())
+                    note_statement_timeout_armed(cursor)
+                    value = reader(cursor, argument)
+                # Nothing is written. This ends the read transaction.
+                connection.rollback()
+            finally:
+                connection.close()
+        except DATABASE_ERRORS:
+            failed = True
+            value = None
+    finally:
+        remove_statement_guard(guard_token)
+        if budget_token is not None:
+            remove_budget(budget_token)
 
     if failed:
         raise AuthenticationUnavailableError(UNAVAILABLE_DATABASE)

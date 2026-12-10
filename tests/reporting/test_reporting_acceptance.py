@@ -102,7 +102,7 @@ def test_postgres_totals_and_authorization(report_database, user_ids):
     unknown_engine = ReportEngine(reporting_source.PostgresReportDataSource(unknown_access))
     with pytest.raises(UserNotFoundError):
         unknown_engine.generate(ReportRequest(999999999, period))
-    cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (worker,))
+    cursor.execute("UPDATE users SET is_active = false, lifecycle_state = 'deactivated' WHERE id = %s", (worker,))
     worker_engine = ReportEngine(
         reporting_source.PostgresReportDataSource(user_ids.access("worker"))
     )

@@ -7,20 +7,30 @@ code activates it, and it ends by itself after ENROLLMENT_LIFETIME.
 
 Who may enroll
 --------------
-- REPLACING or adding an authenticator of an account that has one needs a fresh,
-  strong session (begin_enrollment_with_session, confirm_enrollment, revoke_authenticator):
-  a session that was issued after a password AND a second factor (assurance aal2)
-  at most STEP_UP_FRESHNESS ago. A password alone never gives a session, so a
-  password alone cannot replace an active authenticator.
-- The FIRST authenticator of an account needs a trusted account activation
-  agreement (who may show the seed to whom, and how the account owner was
-  verified). No such agreement exists yet: it is a decision of phase 4/12. So the
-  public path stays BLOCKED: the functions for the first authenticator need a
-  TrustedActivationAuthorization, whose constructor needs a key that is private
-  to this module, and NO production code makes one. Only a test makes one with
-  the private key. That key only separates data from trusted code inside one
-  process (see session_service); it is not an authorization system by itself.
-  An activation authorization can never replace an active authenticator.
+- REPLACING an authenticator of an account that has one needs, since SEC-V1-04,
+  a STEP-UP PROOF with the purpose "mfa-change" (carelog.security.step_up): the
+  password AND a current TOTP code, checked again in one request, bound to the
+  session. begin_replacement_with_step_up only VALIDATES the proof (read only);
+  confirm_replacement_with_step_up CONSUMES it in the transaction that revokes
+  the old authenticator and activates the new one. A password alone never
+  replaces an active authenticator. The older functions that take only a fresh
+  session token (begin_enrollment_with_session and a session token in
+  confirm_enrollment) are the legacy freshness path: no endpoint uses them and
+  the API must use the step-up functions only (open item, see the report of
+  SEC-V1-04 P2).
+- The FIRST authenticator of an account needs a TrustedActivationAuthorization,
+  whose constructor needs a key that is private to this module. Only the
+  account activation service (carelog.security.account_activation) makes one,
+  through the module private factory below, and only for the account of a
+  validated activation process; a static test allows no other caller. The key
+  only separates data from trusted code inside one process (see
+  session_service); the database re-checks everything when the enrollment is
+  completed. An activation authorization can never replace an active
+  authenticator.
+- A TrustedRecoveryAuthorization (made only by carelog.security.mfa_recovery for
+  the account of a valid, unused recovery proof) starts the replacement of the
+  authenticator of an account that lost it (design section 5.10). Its
+  completion revokes every earlier authenticator in one transaction.
 
 There is NO administrator path: no function lets an administrator, a business
 role or a support process read a seed, skip the second factor or enroll for
@@ -37,10 +47,9 @@ commit. If any step is refused, nothing remains. Two concurrent activations for
 one user cannot both succeed (the compare-and-set sequence of the activations).
 
 A revocation (revoke_authenticator) adds a marker row, which can never be undone,
-and raises the generation in the same transaction. Revoking the only
-authenticator leaves the account unable to finish a login until a recovery
-process of a later phase restores access: that process, and a protection of the
-last usable administrator, are not part of this phase.
+and raises the generation in the same transaction. It REFUSES the last active
+authenticator of an active identity (design G9): an account is never left
+without an authenticator. Replacing is the only way to remove one.
 """
 
 import secrets
@@ -50,12 +59,10 @@ from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
 
-from carelog.database.repositories.bump_user_authorization_fences import (
-    bump_user_authorization_fences,
-)
 from carelog.database.repositories.advance_auth_generation import (
     advance_auth_generation,
 )
+from carelog.database.repositories.consume_step_up_proof import consume_step_up_proof
 from carelog.database.repositories.insert_mfa_activation import insert_mfa_activation
 from carelog.database.repositories.insert_mfa_authenticator import (
     insert_mfa_authenticator,
@@ -75,9 +82,15 @@ from carelog.database.repositories.select_active_mfa_authenticator_state import 
 from carelog.database.repositories.select_pending_mfa_authenticator_secret import (
     select_pending_mfa_authenticator_secret,
 )
+from carelog.database.repositories.set_local_lock_timeout import (
+    set_local_lock_timeout,
+)
+from carelog.security.account_fences import FENCE_LOCK_TIMEOUT_MS
+from carelog.security.account_fences import bump_security_fences
 from carelog.security.errors import EncryptedDataError
 from carelog.security.errors import KeyUnavailableError
 from carelog.security.key_management import RuntimeKeyProvider
+from carelog.security.lifecycle_policy import STEP_UP_PURPOSE_MFA_CHANGE
 from carelog.security.mfa_policy import AUTHENTICATOR_ID_LIMIT
 from carelog.security.mfa_policy import ENROLLMENT_LIFETIME
 from carelog.security.mfa_policy import MAX_ID_ATTEMPTS
@@ -89,6 +102,7 @@ from carelog.security.mfa_service import MfaUnavailableError
 from carelog.security.mfa_service import UNAVAILABLE_KEY_SERVICE
 from carelog.security.mfa_service import run_rate_limited
 from carelog.security.rate_limit_policy import PURPOSE_MFA_VERIFY
+from carelog.security.security_context import SecurityContext
 from carelog.security.session_policy import ASSURANCE_AAL2
 from carelog.security.session_policy import DEVELOPMENT_POLICY
 from carelog.security.session_policy import SessionPolicy
@@ -98,14 +112,19 @@ from carelog.security.session_policy import to_database_time
 from carelog.security.session_service import MAX_SAFE_GENERATION
 from carelog.security.session_service import _run_with_retries
 from carelog.security.session_service import validate_session
+from carelog.security.step_up import hash_step_up_token
+from carelog.security.step_up import validate_step_up
 from carelog.security.totp import build_provisioning_uri
 from carelog.security.totp import find_matching_step
 from carelog.security.totp import generate_totp_secret
 from carelog.security.totp import get_step_bounds
 
-# The key that only this module has. It makes a TrustedActivationAuthorization
-# hard to build from data. No production code uses it (see the module text).
+# The keys that only this module has. They make a TrustedActivationAuthorization
+# and a TrustedRecoveryAuthorization hard to build from data. Only the module
+# private factories below use them (see the module text), and a static test
+# allows exactly one caller of each factory.
 _ACTIVATION_KEY = object()
+_RECOVERY_KEY = object()
 
 # Internal reasons. They are not for a client.
 REASON_STARTED = "started"
@@ -133,6 +152,11 @@ ARGUMENT_ERROR = "invalid MFA enrollment argument"
 RESULT_ERROR = "invalid MFA enrollment result"
 AUTHORIZATION_ERROR = "invalid activation authorization"
 AUTHORIZATION_CHANGE_ERROR = "an activation authorization cannot be changed or copied"
+RECOVERY_AUTHORIZATION_ERROR = "invalid recovery authorization"
+RECOVERY_AUTHORIZATION_CHANGE_ERROR = (
+    "a recovery authorization cannot be changed or copied"
+)
+MAX_REVOKE_ACTIVE_AUTHENTICATORS = 5
 ISSUER_NAME = "CareLog"
 ACCOUNT_LABEL_PREFIX = "carelog-"
 
@@ -140,8 +164,9 @@ ACCOUNT_LABEL_PREFIX = "carelog-"
 class TrustedActivationAuthorization:
     """The right to start the FIRST authenticator of one account.
 
-    Only trusted code can make it, and no production code does until the
-    account activation agreement of phase 4/12 exists (see the module text).
+    Only trusted code can make it: the account activation service, through
+    _issue_activation_authorization, for the account of a validated activation
+    process (see the module text).
     """
 
     __slots__ = ("_user_id",)
@@ -175,6 +200,59 @@ class TrustedActivationAuthorization:
     @property
     def user_id(self) -> int:
         return self._user_id
+
+
+class TrustedRecoveryAuthorization:
+    """The right to start a REPLACEMENT authenticator after a recovery proof.
+
+    Only carelog.security.mfa_recovery makes it, through
+    _issue_recovery_authorization, for the account of a valid, unused recovery
+    proof. It is not proof by itself: the completion consumes the proof.
+    """
+
+    __slots__ = ("_user_id",)
+
+    def __init__(self, key: object, user_id: int) -> None:
+        valid = True
+        if key is not _RECOVERY_KEY:
+            valid = False
+        elif type(user_id) is not int:
+            valid = False
+        elif user_id < 1:
+            valid = False
+
+        # Raise here, outside of any except block.
+        if not valid:
+            raise ValueError(RECOVERY_AUTHORIZATION_ERROR)
+        object.__setattr__(self, "_user_id", user_id)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(RECOVERY_AUTHORIZATION_CHANGE_ERROR)
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(RECOVERY_AUTHORIZATION_CHANGE_ERROR)
+
+    def __reduce__(self) -> tuple:
+        raise TypeError(RECOVERY_AUTHORIZATION_CHANGE_ERROR)
+
+    def __repr__(self) -> str:
+        return "TrustedRecoveryAuthorization(<hidden>)"
+
+    @property
+    def user_id(self) -> int:
+        return self._user_id
+
+
+def _issue_activation_authorization(user_id: int) -> TrustedActivationAuthorization:
+    # Module private factory. Only carelog/security/account_activation.py may
+    # call it (static test), after it validated an activation process.
+    return TrustedActivationAuthorization(_ACTIVATION_KEY, user_id)
+
+
+def _issue_recovery_authorization(user_id: int) -> TrustedRecoveryAuthorization:
+    # Module private factory. Only carelog/security/mfa_recovery.py may call
+    # it (static test), after it validated a recovery proof.
+    return TrustedRecoveryAuthorization(_RECOVERY_KEY, user_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +359,63 @@ def begin_first_enrollment(
     return _create_pending(user_id, mfa_connect, key_provider, scope_id, policy, clock)
 
 
+def begin_recovery_enrollment(
+    authorization: object,
+    mfa_connect: Callable,
+    key_provider: RuntimeKeyProvider,
+    scope_id: bytes,
+    policy: SessionPolicy = DEVELOPMENT_POLICY,
+    clock: Callable = system_clock,
+) -> EnrollmentStartOutcome:
+    """Start the replacement authenticator of an account that lost its own.
+
+    It needs a TrustedRecoveryAuthorization (see the module text). Unlike
+    begin_first_enrollment it is allowed while an authenticator is active: the
+    completion revokes every earlier authenticator in the same transaction that
+    consumes the recovery proof, so nothing is replaced before then.
+    """
+    _check_policy(policy)
+    read_clock(clock)
+    if type(authorization) is not TrustedRecoveryAuthorization:
+        return EnrollmentStartOutcome(REASON_STEP_UP_REQUIRED, None)
+    return _create_pending(
+        authorization.user_id, mfa_connect, key_provider, scope_id, policy, clock
+    )
+
+
+def begin_replacement_with_step_up(
+    context: object,
+    step_up_token: object,
+    state_connect: Callable,
+    mfa_connect: Callable,
+    key_provider: RuntimeKeyProvider,
+    scope_id: bytes,
+    policy: SessionPolicy = DEVELOPMENT_POLICY,
+    clock: Callable = system_clock,
+) -> EnrollmentStartOutcome:
+    """Start a replacement authenticator for the owner of a session.
+
+    context is the SecurityContext of the request. The step-up proof (purpose
+    "mfa-change", bound to this session) is only VALIDATED here, with a read
+    through state_connect ("auth_state" capability): it is consumed when the
+    replacement is confirmed. A missing, used, expired or foreign proof gives
+    REASON_STEP_UP_REQUIRED and nothing is stored.
+    """
+    _check_policy(policy)
+    read_clock(clock)
+    if type(context) is not SecurityContext:
+        raise TypeError(ARGUMENT_ERROR)
+
+    usable = validate_step_up(
+        context, step_up_token, STEP_UP_PURPOSE_MFA_CHANGE, state_connect, policy
+    )
+    if not usable:
+        return EnrollmentStartOutcome(REASON_STEP_UP_REQUIRED, None)
+    return _create_pending(
+        context.user_id, mfa_connect, key_provider, scope_id, policy, clock
+    )
+
+
 def confirm_enrollment(
     actor: object,
     authenticator_id: object,
@@ -334,6 +469,66 @@ def confirm_enrollment(
     return run_rate_limited(limiter, PURPOSE_MFA_VERIFY, user_id, source, operation)
 
 
+def confirm_replacement_with_step_up(
+    context: object,
+    step_up_token: object,
+    authenticator_id: object,
+    code: object,
+    source: object,
+    limiter: object,
+    state_connect: Callable,
+    mfa_connect: Callable,
+    key_provider: RuntimeKeyProvider,
+    scope_id: bytes,
+    policy: SessionPolicy = DEVELOPMENT_POLICY,
+    clock: Callable = system_clock,
+) -> LifecycleOutcome:
+    """Replace the active authenticator with a pending one (SEC-V1-04).
+
+    context is the SecurityContext of the request. The attempt passes the rate
+    limiter ("mfa_verify") first. Then ONE transaction of the "auth_state"
+    capability writes the fences first, consumes the step-up proof (purpose
+    "mfa-change", this session) as the first marker, records the confirming
+    TOTP step, revokes the old authenticator, activates the new one and
+    appends a generation, so every session of the account ends in the same
+    commit. A wrong code, a used or foreign proof or any refused step rolls
+    everything back.
+    """
+    _check_policy(policy)
+    read_clock(clock)
+    if type(context) is not SecurityContext:
+        raise TypeError(ARGUMENT_ERROR)
+    if type(authenticator_id) is not int:
+        raise TypeError(ARGUMENT_ERROR)
+    if authenticator_id < 1:
+        raise TypeError(ARGUMENT_ERROR)
+
+    # A malformed proof needs no budget and no work.
+    digest = hash_step_up_token(step_up_token)
+    if digest is None:
+        return LifecycleOutcome(REASON_STEP_UP_REQUIRED)
+
+    def operation() -> LifecycleOutcome:
+        return _confirm(
+            context.user_id,
+            True,
+            context.auth_generation,
+            authenticator_id,
+            code,
+            state_connect,
+            mfa_connect,
+            key_provider,
+            scope_id,
+            policy,
+            clock,
+            (digest, context.session_id),
+        )
+
+    return run_rate_limited(
+        limiter, PURPOSE_MFA_VERIFY, context.user_id, source, operation
+    )
+
+
 def revoke_authenticator(
     session_token: object,
     authenticator_id: object,
@@ -365,8 +560,15 @@ def revoke_authenticator(
     session_generation = session_user[1]
 
     def work(cursor: object) -> tuple:
-        # The fences first (SEC-18), see carelog/services/authorization.py
-        bump_user_authorization_fences(cursor, user_id)
+        # Bounded wait (SEC-V1-04D-R4B): 55P03 -> rollback -> generic 503,
+        # never retried.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+
+        # The fences first (SEC-18), see carelog/services/authorization.py.
+        # The account fence comes first (SEC-V1-04). A missing account fence
+        # row fails closed: nothing is written.
+        if not bump_security_fences(cursor, user_id):
+            return (REASON_REFUSED, False)
         state = select_account_auth_state(cursor, user_id)
         if not _can_advance(state):
             return (REASON_REFUSED, False)
@@ -375,6 +577,16 @@ def revoke_authenticator(
         # the session is dead and must not write.
         if state["auth_generation"] != session_generation:
             return (REASON_STEP_UP_REQUIRED, False)
+        # The last active authenticator of an active identity is never
+        # revoked (design G9): the account would be locked out. Only a
+        # replacement (which activates the new one in the same transaction) or
+        # a recovery removes an authenticator. The session user is active:
+        # the session was validated, and the state is read after the fences.
+        active = select_active_mfa_authenticator_state(cursor, user_id)
+        if active is None:
+            return (REASON_REFUSED, False)
+        if active["id"] == authenticator_id:
+            return (REASON_REFUSED, False)
         revoked = insert_mfa_authenticator_revocation(
             cursor, authenticator_id, user_id
         )
@@ -463,6 +675,10 @@ def _store_pending(
         raise MfaUnavailableError(UNAVAILABLE_KEY_SERVICE)
 
     def work(cursor: object) -> tuple:
+        # Bounded wait (SEC-V1-04D-R4B): 55P03 -> rollback -> generic 503,
+        # never retried.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+
         inserted = insert_mfa_authenticator(
             cursor,
             authenticator_id,
@@ -483,20 +699,26 @@ def _store_pending(
     return _run_with_retries(mfa_connect, work, policy.max_issue_attempts)
 
 
-def _confirm(
+def check_pending_code(
     user_id: int,
-    may_replace: bool,
-    session_generation: int | None,
     authenticator_id: int,
     code: object,
-    state_connect: Callable,
     mfa_connect: Callable,
     key_provider: RuntimeKeyProvider,
     scope_id: bytes,
     policy: SessionPolicy,
     clock: Callable,
-) -> LifecycleOutcome:
-    """Run after the rate limiter allowed the attempt."""
+) -> tuple:
+    """Check a TOTP code against the seed of a PENDING authenticator.
+
+    Returns (reason, time step). reason is None for a correct code (the step is
+    then the confirming time step, which the caller records in its transaction)
+    or REASON_REFUSED (no such pending authenticator, or it ended) or
+    REASON_INVALID_CODE (step is None). The seed is read with the "mfa"
+    capability, decrypted in memory and dropped at once. A failure of the key
+    service raises MfaUnavailableError: there is no plaintext fallback. The
+    caller runs this only after the rate limiter allowed the attempt.
+    """
     now = read_clock(clock)
 
     def read_work(cursor: object) -> tuple:
@@ -507,7 +729,7 @@ def _confirm(
 
     stored = _run_with_retries(mfa_connect, read_work, policy.max_issue_attempts)
     if stored is None:
-        return LifecycleOutcome(REASON_REFUSED)
+        return (REASON_REFUSED, None)
 
     seed = None
     failed = False
@@ -521,14 +743,63 @@ def _confirm(
     step = find_matching_step(seed, code, now)
     seed = None
     if step is None:
-        return LifecycleOutcome(REASON_INVALID_CODE)
+        return (REASON_INVALID_CODE, None)
+    return (None, step)
 
-    lowest_step, highest_step = get_step_bounds(now)
-    database_now = to_database_time(now)
+
+def _confirm(
+    user_id: int,
+    may_replace: bool,
+    session_generation: int | None,
+    authenticator_id: int,
+    code: object,
+    state_connect: Callable,
+    mfa_connect: Callable,
+    key_provider: RuntimeKeyProvider,
+    scope_id: bytes,
+    policy: SessionPolicy,
+    clock: Callable,
+    step_up: tuple | None = None,
+) -> LifecycleOutcome:
+    """Run after the rate limiter allowed the attempt.
+
+    step_up is (digest of the step-up proof, session id) for a replacement
+    with a proof, or None.
+    """
+    # A broken clock refuses before any work.
+    read_clock(clock)
+
+    failure, step = check_pending_code(
+        user_id, authenticator_id, code, mfa_connect, key_provider, scope_id, policy, clock
+    )
+    if failure is not None:
+        return LifecycleOutcome(failure)
 
     def work(cursor: object) -> tuple:
-        # The fences first (SEC-18), see carelog/services/authorization.py
-        bump_user_authorization_fences(cursor, user_id)
+        # Bounded wait (SEC-V1-04D-R4B): 55P03 -> rollback -> generic 503,
+        # never retried. The clock below is still read after the fences.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+
+        # The fences first (SEC-18), see carelog/services/authorization.py.
+        # The account fence comes first (SEC-V1-04). A missing account fence
+        # row fails closed: nothing is written.
+        if not bump_security_fences(cursor, user_id):
+            return (REASON_REFUSED, False)
+        # The TOTP window and the enrollment expiry are judged on a clock
+        # read after the fences (SEC-V1-04D-R2B): the fences can be held,
+        # and every retry reads the clock again.
+        now = read_clock(clock)
+        lowest_step, highest_step = get_step_bounds(now)
+        database_now = to_database_time(now)
+        # The step-up proof is the first marker of a replacement with a proof
+        # (design section 5.11). It is single use: of two concurrent
+        # confirmations exactly one consumes it.
+        if step_up is not None:
+            consumed = consume_step_up_proof(
+                cursor, step_up[0], STEP_UP_PURPOSE_MFA_CHANGE, user_id, step_up[1]
+            )
+            if consumed is None:
+                return (REASON_STEP_UP_REQUIRED, False)
         active = select_active_mfa_authenticator_state(cursor, user_id)
         if active is not None and not may_replace:
             return (REASON_REFUSED, False)

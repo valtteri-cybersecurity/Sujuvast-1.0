@@ -14,18 +14,27 @@ def consume_one_time_token(
     # the consumption marker of a matching, unexpired token. The unique
     # constraint on token_id makes the token single-use, also when two
     # requests use it at the same time: only one of them inserts the
-    # marker. The database clock decides if the token has expired.
+    # marker. A fresh reading of the database clock decides if the token
+    # has expired.
     # Returns the user id, or None if the token is unknown, already used,
     # expired or has another purpose.
+    # SEC-V1-04D-R2B: the expiry is judged on one fresh reading of the
+    # database clock taken by this statement (clock_timestamp(), not the
+    # transaction start), so a transaction that waited for a lock, or was
+    # opened before the expiry, cannot use an expired proof.
     execute_auth_statement(
         cursor,
         """
+        WITH clock AS MATERIALIZED (
+            SELECT pg_catalog.clock_timestamp() AS now_tz
+        )
         INSERT INTO one_time_token_consumptions (token_id)
         SELECT t.id
         FROM one_time_tokens AS t
+        CROSS JOIN clock AS clk
         WHERE t.purpose = %s
           AND t.token_digest = %s
-          AND t.expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+          AND t.expires_at > (clk.now_tz AT TIME ZONE 'UTC')
         ON CONFLICT (token_id) DO NOTHING
         RETURNING token_id
         """,

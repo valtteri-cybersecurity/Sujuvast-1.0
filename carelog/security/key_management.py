@@ -84,10 +84,14 @@ from carelog.security.errors import KeyUnavailableError
 # of the additional authenticated data in aad.py.
 KEY_PURPOSE_BUSINESS_FIELD = "business-field"
 KEY_PURPOSE_AUTHENTICATOR_SEED = "authenticator-seed"
+# The HMAC key of the recovery code digests (SEC-V1-04). It has no AAD purpose
+# id, because it never encrypts data: it is only wrapped and unwrapped.
+KEY_PURPOSE_RECOVERY_CODE_DIGEST = "recovery-code-digest"
 APPROVED_KEY_PURPOSES = frozenset(
     {
         KEY_PURPOSE_BUSINESS_FIELD,
         KEY_PURPOSE_AUTHENTICATOR_SEED,
+        KEY_PURPOSE_RECOVERY_CODE_DIGEST,
     }
 )
 
