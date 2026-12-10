@@ -108,23 +108,24 @@ async function expectTarget(page: Page, mode: string, target: 'start' | 'end', l
     const isTarget = which === target;
     const field = fields[which];
     await expect(field, `${label} ${which}`).toHaveAttribute('aria-expanded', String(isTarget));
-    const look = await field.evaluate((element) => {
-      const style = window.getComputedStyle(element);
-      const head = element.parentElement as HTMLElement;
-      return {
-        border: style.borderTopColor,
-        shadow: style.boxShadow,
-        pointer: window.getComputedStyle(head, '::after').content,
-      };
-    });
+    // Retrying assertions: with reduced motion the colours still change through a 0.01 ms
+    // transition, so a single read can return the previous colour.
+    const gold = 'rgb(229, 169, 23)';
     if (isTarget) {
       // The gold of a chosen day (visit-choice), two pixels wide, and a pointer below it.
-      expect(look.border, `${label} ${which} border`).toBe('rgb(229, 169, 23)');
-      expect(look.shadow, `${label} ${which} border width`).toContain('rgb(229, 169, 23)');
-      expect(look.pointer, `${label} ${which} pointer`).not.toBe('none');
+      await expect(field, `${label} ${which} border`).toHaveCSS('border-top-color', gold);
+      await expect(field, `${label} ${which} border width`).toHaveCSS('box-shadow', /rgb\(229, 169, 23\)/);
     } else {
-      expect(look.border, `${label} ${which} border`).not.toBe('rgb(229, 169, 23)');
-      expect(look.pointer, `${label} ${which} pointer`).toBe('none');
+      await expect(field, `${label} ${which} border`).not.toHaveCSS('border-top-color', gold);
+    }
+    const pointer = await field.evaluate((element) => {
+      const head = element.parentElement as HTMLElement;
+      return window.getComputedStyle(head, '::after').content;
+    });
+    if (isTarget) {
+      expect(pointer, `${label} ${which} pointer`).not.toBe('none');
+    } else {
+      expect(pointer, `${label} ${which} pointer`).toBe('none');
     }
   }
   const panel = sharedPanel(page, mode);
