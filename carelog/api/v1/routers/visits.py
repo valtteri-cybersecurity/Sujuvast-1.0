@@ -1,4 +1,5 @@
 from datetime import date
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
@@ -12,6 +13,7 @@ from carelog.services.visits import (
     get_client_visits,
     get_planned_visits,
     get_visit,
+    search_visits,
     update_visit,
 )
 from carelog.api.errors import (
@@ -33,11 +35,39 @@ from carelog.api.v1.schemas.visits import (
     VisitCreateResponse,
     VisitNotFoundResponse,
     VisitResponse,
+    VisitSearchQuery,
+    VisitSearchResult,
     VisitUpdate,
     VisitWorkerUpdate,
 )
 
 router = APIRouter()
+
+
+@router.get(
+    "/visits",
+    response_model=list[VisitSearchResult],
+    responses={
+        401: {"model": AuthenticationRequiredResponse, "description": "Authentication required"},
+        403: {"model": ForbiddenResponse, "description": "Forbidden"},
+        422: {"model": InvalidInputResponse, "description": "Invalid input"},
+    },
+)
+def list_visits(
+    filters: Annotated[VisitSearchQuery, Query()],
+    access: OrganizationAccess = Depends(get_current_access),
+):
+    """Search visible visits by Helsinki calendar day, including both boundaries.
+
+    The default range is the current month. One boundary selects up to 31 days
+    starting or ending there. An explicit range may cover up to 366 days.
+    A week-only plan matches when its week overlaps the range. It has a null
+    visit_date. Rows with neither a visit day nor an applicable week do not match.
+    An empty page is returned as []. Times are UTC and distances are kilometres.
+    Order is by visit day (or planned week), time, creation time and visit ID.
+    Within a day, visits without a time come last in both sort orders.
+    """
+    return search_visits(access, **filters.model_dump())
 
 
 @router.get(

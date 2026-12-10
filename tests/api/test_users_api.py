@@ -2292,6 +2292,7 @@ def build_route_samples(ids):
         ("get", "/api/v1/planning/week"): ({}, {"year": 2026, "week": 47}, None),
         ("get", "/api/v1/planning/week/summary"): ({}, {"year": 2026, "week": 47}, None),
         ("get", "/api/v1/planning/overdue"): ({}, {}, None),
+        ("get", "/api/v1/visits"): ({}, {"start_date": "2026-11-01", "end_date": "2026-11-30"}, None),
         ("get", "/api/v1/visits/planned"): ({}, {}, None),
         ("post", "/api/v1/visits/planned"): ({}, {}, {"client_id": client_id, "service_id": service_id, "planned_date": "2026-11-20"}),
         ("post", "/api/v1/visits/completed"): ({}, {}, {"client_id": client_id, "service_id": service_id, "completed_date": "2026-11-20", "duration_minutes": 60}),
