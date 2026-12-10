@@ -15,7 +15,25 @@ import {
   Users,
   CalendarDays,
 } from 'lucide-react';
+import { visitsSectionLabel } from '../config/terminology';
 import type { NavigationItem } from '../types/navigation';
+
+// The visits section is named by the industry: Käynnit in home care, Kalenteri in general.
+const visitsItem: NavigationItem = {
+  id: 'week',
+  label: visitsSectionLabel(),
+  icon: CalendarDays,
+  implemented: true,
+  path: '/kaynnit',
+};
+
+const reportsItem: NavigationItem = {
+  id: 'reports',
+  label: 'Raportit',
+  icon: BarChart3,
+  implemented: true,
+  path: '/raportit',
+};
 
 export const publicNavigationItems: NavigationItem[] = [
   { id: 'home', label: 'Etusivu', icon: Home, implemented: true, path: '/kirjaudu' },
@@ -26,18 +44,18 @@ export const publicNavigationItems: NavigationItem[] = [
 
 export const authenticatedPrimaryItems: NavigationItem[] = [
   { id: 'home', label: 'Etusivu', icon: Home, implemented: true, path: '/etusivu' },
-  { id: 'week', label: 'Viikkosuunnitelma', icon: CalendarDays, implemented: false },
-  { id: 'customers', label: 'Asiakkaat', icon: Users, implemented: false },
-  { id: 'services', label: 'Palvelut', icon: Layers3, implemented: false },
-  { id: 'routes', label: 'Reitit', icon: Route, implemented: false },
-  { id: 'reports', label: 'Raportit', icon: BarChart3, implemented: false },
+  visitsItem,
+  { id: 'customers', label: 'Asiakkaat', icon: Users, implemented: true, path: '/asiakkaat' },
+  { id: 'services', label: 'Palvelut', icon: Layers3, implemented: true, path: '/palvelut' },
+  { id: 'routes', label: 'Reitit', icon: Route, implemented: true, path: '/reitit' },
+  reportsItem,
 ];
 
 export const bottomNavigationItems: NavigationItem[] = [
   { id: 'visit', label: 'Luo käynti', icon: CalendarPlus, implemented: true, path: '/luo-kaynti' },
   { id: 'trip', label: 'Luo matka', icon: CarFront, implemented: false },
-  { id: 'week', label: 'Viikkosuunnitelma', icon: CalendarDays, implemented: false },
-  { id: 'reports', label: 'Raportit', icon: BarChart3, implemented: false },
+  visitsItem,
+  reportsItem,
 ];
 
 export const authenticatedSecondaryItems: NavigationItem[] = [

@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { CalendarDays, CircleCheck, Clock3, Euro, Layers3, MessageSquare, Settings, UserRound } from 'lucide-react';
+import { ActionBar } from '../../components/ActionBar';
 import { Button } from '../../components/Button';
+import { FormGrid } from '../../components/FormGrid';
+import { FormSection } from '../../components/FormSection';
 import { StatusBanner } from '../../components/StatusBanner';
 import { useCompactLayout } from '../../hooks/useCompactLayout';
 import type {
@@ -22,7 +25,6 @@ import { PriceField } from './components/PriceField';
 import { SelectField } from './components/SelectField';
 import { TimePairField } from './components/TimePairField';
 import { TripFields } from './components/TripFields';
-import { VisitSection } from './components/VisitSection';
 import { VisitSummary } from './components/VisitSummary';
 import { focusFirstInvalid, revealPanel } from './formFocus';
 import { automaticRoute, placeErrors, toPlannedRoute } from './routeRules';
@@ -280,8 +282,8 @@ export function DetailedEntryForm({
   }
 
   const selection = (
-    <div className="visit-form__selection">
-      <VisitSection title="Asiakas" icon={UserRound} className="visit-section--client">
+    <FormGrid columns={3} className="visit-form__selection">
+      <FormSection title="Asiakas" icon={UserRound} className="form-section--client">
         <SelectField
           id={fieldIds.clientId}
           label="Asiakas"
@@ -291,9 +293,9 @@ export function DetailedEntryForm({
           error={errors.clientId}
           onChange={(clientId) => changeField({ clientId })}
         />
-      </VisitSection>
+      </FormSection>
 
-      <VisitSection title="Palvelu" icon={Layers3} className="visit-section--service">
+      <FormSection title="Palvelu" icon={Layers3} className="form-section--service">
         <div className="visit-form__service">
           <SelectField
             id={fieldIds.serviceId}
@@ -306,12 +308,12 @@ export function DetailedEntryForm({
           />
           {priceField}
         </div>
-      </VisitSection>
-    </div>
+      </FormSection>
+    </FormGrid>
   );
 
   const dateSection = (
-    <VisitSection title="Suunniteltu ajankohta" icon={CalendarDays} className="visit-section--date">
+    <FormSection title="Suunniteltu ajankohta" icon={CalendarDays} className="form-section--date">
       <DateSelector
         choice={draft.dateChoice}
         otherDate={draft.otherDate}
@@ -319,17 +321,13 @@ export function DetailedEntryForm({
         onChoice={(dateChoice) => changeField({ dateChoice })}
         onOtherDate={(otherDate) => changeField({ otherDate })}
       />
-    </VisitSection>
+    </FormSection>
   );
 
-  // The same shared time choices as in quick entry. A compact screen shows Kesto and Tulos
-  // below the times; a wide screen shows them with Kirjaa matka and the additional options.
-  let timeSummary = null;
-  if (isCompact) {
-    timeSummary = summary;
-  }
+  // The same shared time choices as in quick entry, with Kesto and Tulos. A compact screen shows
+  // them below the times; a wide screen beside them, so that they need no row of their own.
   const timeSection = (
-    <VisitSection title="Kellonaika" icon={Clock3} className="visit-section--time visit-plan__times">
+    <FormSection title="Kellonaika" icon={Clock3} className="form-section--time visit-plan__times">
       <TimePairField
         id="visit-times"
         start={{
@@ -347,8 +345,8 @@ export function DetailedEntryForm({
           onChange: (endTime) => changeField({ endTime }),
         }}
       />
-      {timeSummary}
-    </VisitSection>
+      {summary}
+    </FormSection>
   );
 
   let area = '';
@@ -426,18 +424,18 @@ export function DetailedEntryForm({
   );
 
   const noteSection = (
-    <VisitSection title="Muistiinpanot" icon={MessageSquare} className="visit-section--note">
+    <FormSection title="Muistiinpanot" icon={MessageSquare} className="form-section--note">
       <NoteField value={draft.note} error={errors.note} showHint={false} onChange={(note) => changeField({ note })} />
-    </VisitSection>
+    </FormSection>
   );
 
   const actions = (
-    <div className="visit-form__actions" ref={actionsRef}>
+    <ActionBar ref={actionsRef}>
       {acknowledgeButton}
       <Button type="submit" icon={CircleCheck} className="visit-form__save" disabled={isSaving || needsCheck}>
         {saveLabel}
       </Button>
-    </div>
+    </ActionBar>
   );
 
   const extraOptions = (
@@ -447,17 +445,12 @@ export function DetailedEntryForm({
     </div>
   );
 
-  let groupSummary = null;
-  if (!isCompact) {
-    groupSummary = summary;
-  }
-
   // Both layouts render the same parts in the same places, so that a route being edited is
   // kept when the screen turns between them. A phone shows the parts one below the other, with
   // the additional options and the note side by side. A wide screen puts the day beside the
-  // times as in quick entry, then Kesto and Tulos, Kirjaa matka with the route and the
-  // additional options together, and the note below them. The fieldset locks every field while
-  // a save is in progress, so that nothing typed then is lost.
+  // times as in quick entry, with Kesto and Tulos beside the times, then Kirjaa matka with the
+  // route and the additional options together, and the note below them. The fieldset locks every
+  // field while a save is in progress, so that nothing typed then is lost.
   return (
     <form className="visit-form visit-planning visit-plan" onSubmit={handleSubmit} noValidate aria-label="Laajanäkymä">
       <fieldset className="visit-form__lock" disabled={isSaving}>
@@ -468,7 +461,6 @@ export function DetailedEntryForm({
           {timeSection}
         </div>
         <div className="visit-plan__summary">
-          {groupSummary}
           {tripFields}
           <div className="visit-plan__more">
             {extraOptions}

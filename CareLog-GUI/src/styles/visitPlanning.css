@@ -78,7 +78,7 @@
     position: relative;
   }
 
-  .visit-section--time > .visit-times {
+  .form-section--time > .visit-times {
     grid-column: 1 / -1;
   }
 
@@ -147,7 +147,7 @@
   }
 
   .visit-plan__more:not(:has([aria-expanded='true'])) > .visit-plan__options,
-  .visit-plan__more:not(:has([aria-expanded='true'])) > .visit-section--note,
+  .visit-plan__more:not(:has([aria-expanded='true'])) > .form-section--note,
   .visit-plan__more:not(:has([aria-expanded='true'])) .visit-note {
     display: contents;
   }
@@ -207,7 +207,12 @@
   .visit-planning {
     --control-min-height: 3.5rem;
 
-    gap: var(--space-6);
+    gap: var(--space-5);
+  }
+
+  /* The detailed view has more parts: as far from each other as the parts of its lower group. */
+  .visit-plan {
+    gap: var(--space-4);
   }
 
   .visit-planning .visit-control {
@@ -221,11 +226,6 @@
     box-shadow: inset 0 0 0 1px var(--color-error);
   }
 
-  .visit-planning .visit-section__title svg {
-    width: 1.75rem;
-    height: 1.75rem;
-  }
-
   /* The client, the service and the price on one row: headings, then fields of one height. */
   .visit-planning .visit-form__selection {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(10rem, 0.6fr);
@@ -234,22 +234,22 @@
     gap: var(--space-3) var(--space-6);
   }
 
-  .visit-planning .visit-form__selection > .visit-section,
+  .visit-planning .visit-form__selection > .form-section,
   .visit-planning .visit-form__service,
   .visit-planning .visit-form__service > .visit-price,
   .visit-planning .visit-price > .form-field {
     display: contents;
   }
 
-  .visit-planning .visit-section--client > .visit-section__title {
+  .visit-planning .form-section--client > .form-section__title {
     grid-area: 1 / 1;
   }
 
-  .visit-planning .visit-section--client > .form-field {
+  .visit-planning .form-section--client > .form-field {
     grid-area: 2 / 1;
   }
 
-  .visit-planning .visit-section--service > .visit-section__title {
+  .visit-planning .form-section--service > .form-section__title {
     grid-area: 1 / 2;
   }
 
@@ -257,7 +257,7 @@
     grid-area: 2 / 2;
   }
 
-  /* The name of the price as the headings beside it (visit-section__title). */
+  /* The name of the price as the headings beside it (form-section__title). */
   .visit-planning .visit-price .form-field__label {
     display: flex;
     grid-area: 1 / 3;
@@ -266,14 +266,15 @@
     margin: 0;
     color: var(--color-text-primary);
     font-family: var(--font-body);
-    font-size: var(--font-size-xl);
+    font-size: var(--font-size-section-title);
     font-weight: var(--font-weight-bold);
+    line-height: 1.25;
   }
 
   .visit-planning .visit-price__icon {
     display: block;
-    width: 1.75rem;
-    height: 1.75rem;
+    width: var(--icon-size-lg);
+    height: var(--icon-size-lg);
     flex: none;
   }
 
@@ -299,27 +300,27 @@
    */
   .visit-planning .visit-when {
     display: grid;
-    grid-template-columns: 12rem minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: 13rem minmax(0, 1fr) minmax(0, 1fr);
     grid-template-rows: repeat(4, auto) minmax(0, 1fr);
     align-items: start;
     column-gap: var(--space-4);
     min-width: 0;
   }
 
-  .visit-planning .visit-when > .visit-section,
-  .visit-planning .visit-section--time > .visit-times,
+  .visit-planning .visit-when > .form-section,
+  .visit-planning .form-section--time > .visit-times,
   .visit-planning .visit-times__field {
     display: contents;
   }
 
-  .visit-planning .visit-when > .visit-section--date > .visit-section__title {
+  .visit-planning .visit-when > .form-section--date > .form-section__title {
     grid-column: 1 / -1;
     grid-row: 1;
     margin-bottom: var(--space-3);
   }
 
   /* The two times name themselves; the heading remains for screen readers. */
-  .visit-planning .visit-when > .visit-section--time > .visit-section__title {
+  .visit-planning .visit-when > .form-section--time > .form-section__title {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -428,7 +429,26 @@
   }
 
   .visit-planning .visit-time__hour {
-    font-size: var(--font-size-md);
+    font-size: var(--font-size-lg);
+  }
+
+  /*
+   * Closed choices keep their place, with the typed start as when open, so nothing below them
+   * moves when they close. Hidden this way, they are neither seen, focused nor read out.
+   */
+  .visit-planning .visit-times > .visit-times__panel[hidden] {
+    display: grid;
+    visibility: hidden;
+  }
+
+  .visit-planning .visit-times__panel[hidden] .visit-times__entry > .visit-time__typed:first-of-type {
+    display: flex;
+  }
+
+  /* Four lines of note; the box gives the room it does not need to the rest of the form. */
+  .visit-planning .visit-note textarea {
+    height: 7rem;
+    min-height: 7rem;
   }
 
   .visit-planning .visit-time__back svg,
@@ -464,14 +484,59 @@
     gap: var(--space-4);
   }
 
-  /* The note below Kirjaa matka and the additional options, as far from them as the other parts. */
+  /* The note below Kirjaa matka and the additional options, across the whole form. */
   .visit-plan__more {
     display: contents;
   }
 
-  .visit-plan__more > .visit-section--note {
+  .visit-plan__more > .form-section--note {
     grid-column: 1 / -1;
-    margin-top: calc(var(--space-6) - var(--space-4));
+  }
+
+  /* The box of the note ends at its frame, without the gap of a line of text below it. */
+  .visit-plan .visit-note textarea {
+    display: block;
+  }
+
+  /*
+   * The detailed view: Kesto and Tulos on the row of the day heading, at the end of the row,
+   * so that they need no row of their own. They leave the heading its room. The shared choices
+   * take the width of the times.
+   */
+  .visit-plan .form-section--time > .visit-summary {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    justify-content: flex-end;
+    justify-self: end;
+    align-self: start;
+    min-width: 0;
+    max-width: calc(100% - 18rem);
+  }
+
+  .visit-plan .visit-times > .visit-times__panel {
+    grid-column: 2 / -1;
+  }
+}
+
+/*
+ * From 1280px the detailed view has room for Kesto and Tulos one below the other in a column of
+ * their own beside the two times, where the choices below the times reach as well.
+ */
+@media (min-width: 1280px) {
+  .visit-plan .visit-when {
+    grid-template-columns: 13rem minmax(0, 1fr) minmax(0, 1fr) minmax(11rem, max-content);
+  }
+
+  .visit-plan .form-section--time > .visit-summary {
+    flex-direction: column;
+    grid-column: 4;
+    grid-row: 2;
+    align-items: flex-start;
+    justify-content: center;
+    justify-self: stretch;
+    align-self: center;
+    row-gap: var(--space-1);
+    max-width: none;
   }
 }
 
@@ -488,7 +553,8 @@
     gap: var(--space-2);
   }
 
-  .visit-planning .visit-times__entry > .visit-time__typed:not([hidden]) {
+  .visit-planning .visit-times__entry > .visit-time__typed:not([hidden]),
+  .visit-planning .visit-times__panel[hidden] .visit-times__entry > .visit-time__typed:first-of-type {
     display: grid;
     gap: var(--space-1);
   }

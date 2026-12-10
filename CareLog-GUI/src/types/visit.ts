@@ -154,6 +154,10 @@ export interface SavedRoute {
   legs: SavedRouteLeg[];
   /** The clients an own route visits. Only the preview data has them. */
   clientIds?: number[];
+  /** The client a client route belongs to. Only the preview data has it. */
+  clientId?: number;
+  /** The user's own description of the route. Only the preview data has it. */
+  description?: string;
 }
 
 /** An errand destination found by a search, before the user gives it a name of their own. */
@@ -161,6 +165,22 @@ export interface ErrandPlace {
   id: string;
   name: string;
   address: string;
+}
+
+/**
+ * A saved errand place. The route menus show the user's own name for it, never the long
+ * address. Routes keep copies of the names they use, so a changed place never changes them.
+ */
+export interface SavedPlace {
+  id: string;
+  /** The user's own name, for example Hilman lähikauppa. */
+  alias: string;
+  /** For example S-market Esimerkkilä; empty when not known. */
+  officialName: string;
+  /** Empty when not known. */
+  address: string;
+  /** The client the place belongs to, or null for a place of every client. */
+  clientId: number | null;
 }
 
 /**

@@ -75,7 +75,7 @@ async function expectNoHorizontalOverflow(page: Page, label: string) {
   expect(overflowing, label).toEqual([]);
 }
 
-test('the detailed view keeps Kesto and Tulos, Kirjaa matka and Lisävalinnat together above the note', async ({ page }) => {
+test('the detailed view keeps Kesto and Tulos with the times, and Kirjaa matka and Lisävalinnat together above the note', async ({ page }) => {
   for (const viewport of desktopViewports) {
     const label = `${viewport.width}x${viewport.height}`;
     await page.setViewportSize(viewport);
@@ -85,13 +85,36 @@ test('the detailed view keeps Kesto and Tulos, Kirjaa matka and Lisävalinnat to
     const trip = await box(plan.locator('.visit-trip__row'));
     const options = await box(plan.getByRole('button', { name: /Lisävalinnat/ }));
     const note = await box(plan.getByRole('textbox', { name: 'Muistiinpanot' }));
+    const start = await box(startToggle(page, 'Laajanäkymä'));
     const end = await box(endToggle(page, 'Laajanäkymä'));
-    expect(summary.y, label).toBeGreaterThan(end.y + end.height);
-    expect(trip.y, label).toBeGreaterThan(summary.y);
-    expect(options.y, label).toBeGreaterThan(summary.y);
+    const heading = await box(plan.getByRole('heading', { name: 'Suunniteltu ajankohta' }));
+    if (viewport.width >= 1280) {
+      // Beside the two times, on their row, after the end.
+      expect(summary.x, label).toBeGreaterThanOrEqual(end.x + end.width);
+      expect(summary.y, label).toBeGreaterThanOrEqual(end.y - 1);
+      expect(summary.y + summary.height, label).toBeLessThanOrEqual(end.y + end.height + 1);
+    } else {
+      // On the row of the day heading, at its end, above the times.
+      expect(summary.y, label).toBeLessThan(heading.y + heading.height);
+      expect(summary.y + summary.height, label).toBeLessThanOrEqual(start.y);
+      expect(summary.x + summary.width, label).toBeLessThanOrEqual(end.x + end.width + 1);
+    }
+    // No row of its own: Kirjaa matka and Lisävalinnat follow the choices of the times directly.
+    const panel = await box(plan.locator('#visit-times-panel'));
+    expect(trip.y - (panel.y + panel.height), label).toBeLessThanOrEqual(20);
+    expect(trip.y, label).toBeGreaterThan(summary.y + summary.height);
+    expect(options.y, label).toBeGreaterThan(summary.y + summary.height);
     expect(note.y, label).toBeGreaterThan(Math.max(trip.y + trip.height, options.y + options.height));
     await expectNoHorizontalOverflow(page, label);
   }
+
+  // A phone keeps Kesto and Tulos below the times.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openMode(page, 'Laajanäkymä');
+  const plan = form(page, 'Laajanäkymä');
+  const summary = await box(plan.locator('.visit-summary'));
+  const end = await box(endToggle(page, 'Laajanäkymä'));
+  expect(summary.y).toBeGreaterThan(end.y + end.height);
 });
 
 test('the completion view keeps its own layout', async ({ page }) => {

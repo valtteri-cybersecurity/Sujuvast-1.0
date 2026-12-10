@@ -1,5 +1,6 @@
 import { useOutletContext } from 'react-router-dom';
 import { LilyDecoration } from '../../components/LilyDecoration';
+import { PageContainer } from '../../components/PageContainer';
 import { SummaryCard } from '../../components/SummaryCard';
 import { useCompactLayout } from '../../hooks/useCompactLayout';
 import { summaryCards } from '../../mocks/homeData';
@@ -19,24 +20,26 @@ export function HomePage() {
   }
 
   return (
-    <div className="home-page">
-      <WelcomeSection />
-      {primaryActions}
-      <div className="home-page__daily-summaries">
-        {summaryCards.map((summary) => (
-          <SummaryCard data={summary} key={summary.id} />
-        ))}
+    <PageContainer>
+      <div className="home-page">
+        <WelcomeSection />
+        {primaryActions}
+        <div className="home-page__daily-summaries">
+          {summaryCards.map((summary) => (
+            <SummaryCard data={summary} key={summary.id} />
+          ))}
+        </div>
+        <div className="home-page__details">
+          <UpcomingVisitsSection />
+          <SummarySection />
+        </div>
+        <div className="home-page__bottom-decorations" aria-hidden="true">
+          <LilyDecoration variant="mobile-bottom-left" className="home-page__bottom-lily home-page__bottom-lily--left" />
+          <GoldBottomFlourish />
+          <LilyDecoration variant="mobile-bottom-right" className="home-page__bottom-lily home-page__bottom-lily--right" />
+        </div>
       </div>
-      <div className="home-page__details">
-        <UpcomingVisitsSection />
-        <SummarySection />
-      </div>
-      <div className="home-page__bottom-decorations" aria-hidden="true">
-        <LilyDecoration variant="mobile-bottom-left" className="home-page__bottom-lily home-page__bottom-lily--left" />
-        <GoldBottomFlourish />
-        <LilyDecoration variant="mobile-bottom-right" className="home-page__bottom-lily home-page__bottom-lily--right" />
-      </div>
-    </div>
+    </PageContainer>
   );
 }
 

@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { CalendarDays, CircleCheck, Clock3, Euro, Layers3, MessageSquare, UserRound } from 'lucide-react';
+import { ActionBar } from '../../components/ActionBar';
 import { Button } from '../../components/Button';
+import { FormGrid } from '../../components/FormGrid';
+import { FormSection } from '../../components/FormSection';
 import { StatusBanner } from '../../components/StatusBanner';
 import { useCompactLayout } from '../../hooks/useCompactLayout';
 import type { PlannedVisitRequest, VisitDraft, VisitErrors, VisitOptions } from '../../types/visit';
@@ -10,7 +13,6 @@ import { NoteField } from './components/NoteField';
 import { PriceField } from './components/PriceField';
 import { SelectField } from './components/SelectField';
 import { TimePairField } from './components/TimePairField';
-import { VisitSection } from './components/VisitSection';
 import { getVisitErrorMessage } from './visitGateway';
 import type { VisitErrorKind } from './visitGateway';
 import { buildPlannedVisit, formatPriceInput } from './visitRules';
@@ -150,8 +152,8 @@ export function QuickEntryForm({
   }
 
   const selection = (
-    <div className="visit-form__selection">
-      <VisitSection title="Asiakas" icon={UserRound} className="visit-section--client">
+    <FormGrid columns={3} className="visit-form__selection">
+      <FormSection title="Asiakas" icon={UserRound} className="form-section--client">
         <SelectField
           id={fieldIds.clientId}
           label="Asiakas"
@@ -161,9 +163,9 @@ export function QuickEntryForm({
           error={errors.clientId}
           onChange={(clientId) => changeField({ clientId })}
         />
-      </VisitSection>
+      </FormSection>
 
-      <VisitSection title="Palvelu" icon={Layers3} className="visit-section--service">
+      <FormSection title="Palvelu" icon={Layers3} className="form-section--service">
         <div className="visit-form__service">
           <SelectField
             id={fieldIds.serviceId}
@@ -176,12 +178,12 @@ export function QuickEntryForm({
           />
           {priceField}
         </div>
-      </VisitSection>
-    </div>
+      </FormSection>
+    </FormGrid>
   );
 
   const dateSection = (
-    <VisitSection title="Suunniteltu ajankohta" icon={CalendarDays} className="visit-section--date">
+    <FormSection title="Suunniteltu ajankohta" icon={CalendarDays} className="form-section--date">
       <DateSelector
         choice={draft.dateChoice}
         otherDate={draft.otherDate}
@@ -189,12 +191,12 @@ export function QuickEntryForm({
         onChoice={(dateChoice) => changeField({ dateChoice })}
         onOtherDate={(otherDate) => changeField({ otherDate })}
       />
-    </VisitSection>
+    </FormSection>
   );
 
   // The start and the end share one set of time choices.
   const timeSection = (
-    <VisitSection title="Kellonaika" icon={Clock3} className="visit-section--time">
+    <FormSection title="Kellonaika" icon={Clock3} className="form-section--time">
       <TimePairField
         id="visit-times"
         start={{
@@ -212,22 +214,22 @@ export function QuickEntryForm({
           onChange: (endTime) => changeField({ endTime }),
         }}
       />
-    </VisitSection>
+    </FormSection>
   );
 
   const noteSection = (
-    <VisitSection title="Muistiinpanot" icon={MessageSquare} className="visit-section--note">
+    <FormSection title="Muistiinpanot" icon={MessageSquare} className="form-section--note">
       <NoteField value={draft.note} error={errors.note} showHint={false} onChange={(note) => changeField({ note })} />
-    </VisitSection>
+    </FormSection>
   );
 
   const actions = (
-    <div className="visit-form__actions" ref={actionsRef}>
+    <ActionBar ref={actionsRef}>
       {acknowledgeButton}
       <Button type="submit" icon={CircleCheck} className="visit-form__save" disabled={isSaving || needsCheck}>
         {saveLabel}
       </Button>
-    </div>
+    </ActionBar>
   );
 
   // Both layouts render the same parts in the same places, so that an open time choice and the

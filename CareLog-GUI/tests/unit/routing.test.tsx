@@ -17,7 +17,7 @@ describe('application routing and navigation', () => {
     renderRoute('/kirjaudu');
 
     expect(screen.getByRole('heading', { name: 'Tervetuloa!' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Viikkosuunnitelma' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Käynnit' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Asiakkaat' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Kirjaudu ulos' })).not.toBeInTheDocument();
     expect(screen.queryByText(/Hilma Virtanen/)).not.toBeInTheDocument();
@@ -49,11 +49,48 @@ describe('application routing and navigation', () => {
     firstView.unmount();
 
     renderRoute('/etusivu');
-    const desktopSidebar = screen.getByLabelText('Päänavigaatio');
-    await user.click(within(desktopSidebar).getByRole('button', { name: 'Asiakkaat' }));
+    const secondary =screen.getByRole('navigation', { name: 'Asetukset ja uloskirjautuminen' });
+    await user.click(within(secondary).getByRole('button', { name: 'Asetukset' }));
     expect(screen.getByRole('status')).toHaveTextContent(
-      "Toiminto 'Asiakkaat' otetaan käyttöön seuraavassa kehitysvaiheessa.",
+      "Toiminto 'Asetukset' otetaan käyttöön seuraavassa kehitysvaiheessa.",
     );
+  });
+
+  it('opens the routes view from the sidebar and marks it active', async () => {
+    const user = userEvent.setup();
+    renderRoute('/etusivu');
+    const desktopSidebar = screen.getByLabelText('Päänavigaatio');
+
+    await user.click(within(desktopSidebar).getByRole('button', { name: 'Reitit' }));
+    expect(await screen.findByRole('heading', { name: 'Reitit', level: 1 })).toBeInTheDocument();
+    expect(within(desktopSidebar).getByRole('button', { name: 'Reitit' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('opens the client and service views from the sidebar and marks them active', async () => {
+    const user = userEvent.setup();
+    renderRoute('/etusivu');
+    const desktopSidebar = screen.getByLabelText('Päänavigaatio');
+
+    await user.click(within(desktopSidebar).getByRole('button', { name: 'Asiakkaat' }));
+    expect(screen.getByRole('heading', { name: 'Asiakkaat', level: 1 })).toBeInTheDocument();
+    expect(within(desktopSidebar).getByRole('button', { name: 'Asiakkaat' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+
+    await user.click(within(desktopSidebar).getByRole('button', { name: 'Palvelut' }));
+    expect(screen.getByRole('heading', { name: 'Palvelut', level: 1 })).toBeInTheDocument();
+    expect(within(desktopSidebar).getByRole('button', { name: 'Palvelut' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('opens the visits view from the sidebar and marks it active', async () => {
+    const user = userEvent.setup();
+    renderRoute('/etusivu');
+    const desktopSidebar = screen.getByLabelText('Päänavigaatio');
+
+    await user.click(within(desktopSidebar).getByRole('button', { name: 'Käynnit' }));
+    expect(await screen.findByRole('heading', { name: 'Käynnit', level: 1 })).toBeInTheDocument();
+    expect(within(desktopSidebar).getByRole('button', { name: 'Käynnit' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
   it('opens the mobile drawer and returns to login on logout', async () => {
