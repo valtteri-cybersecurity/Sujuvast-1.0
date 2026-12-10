@@ -20,6 +20,7 @@ from carelog.profiles.alias_rules import NICKNAME_EMPTY_ERROR
 from carelog.profiles.alias_rules import NICKNAME_FIELD
 from carelog.profiles.alias_rules import NICKNAME_LENGTH_ERROR
 from carelog.profiles.alias_rules import NICKNAME_MAX_LENGTH
+from carelog.profiles.alias_rules import NICKNAME_NORMALIZATION_FORM
 from carelog.profiles.alias_rules import NICKNAME_REQUIRED_ERROR
 from carelog.profiles.alias_rules import NICKNAME_RESERVED_ERROR
 from carelog.profiles.alias_rules import NICKNAME_TYPE_ERROR
@@ -90,13 +91,55 @@ def test_inner_whitespace_is_kept() -> None:
     assert validate_nickname("Mummo  Rantala") == "Mummo  Rantala"
 
 
-def test_no_unicode_normalization_is_applied() -> None:
-    # Normalization is an open decision: the value is kept as given.
+def test_the_stored_value_is_nfc() -> None:
+    # PROFILE-03C decision: the stored nickname is the NFC form.
     decomposed = "René"
-    composed = unicodedata.normalize("NFC", decomposed)
-    assert validate_nickname(decomposed) == decomposed
+    composed = "René"
+    assert len(decomposed) == 5
+    assert NICKNAME_NORMALIZATION_FORM == "NFC"
+    assert validate_nickname(decomposed) == composed
     assert validate_nickname(composed) == composed
-    assert validate_nickname(decomposed) != validate_nickname(composed)
+    assert unicodedata.is_normalized("NFC", validate_nickname(decomposed))
+
+
+def test_composed_and_decomposed_spellings_are_stored_identically() -> None:
+    # A-ring and o-diaeresis as one code point or as letter plus mark.
+    assert validate_nickname("Åsa") == validate_nickname("Åsa")
+    assert validate_nickname("Jörn") == validate_nickname("Jörn")
+
+
+def test_nfc_keeps_compatibility_forms() -> None:
+    # NFC is canonical only: fullwidth letters and ligatures stay as given,
+    # and the compatibility comparison key is never stored.
+    assert validate_nickname("Ｍｕｍｍｏ") == (
+        "Ｍｕｍｍｏ"
+    )
+    assert validate_nickname("ﬁona") == "ﬁona"
+
+
+def test_whitespace_is_stripped_after_normalization() -> None:
+    assert validate_nickname("  René  ") == "René"
+
+
+def test_forbidden_characters_are_checked_before_normalization() -> None:
+    # A zero width joiner (Cf) inside a decomposed letter is refused: the raw
+    # input is checked before anything is normalized or stripped.
+    assert nickname_refusal("Rene‍́") == NICKNAME_CHARACTER_ERROR
+
+
+def test_length_counts_code_points_of_the_nfc_value() -> None:
+    # 60 decomposed letters are 120 code points as given but 60 after NFC.
+    decomposed = "é" * 60
+    assert len(decomposed) == 120
+    assert validate_nickname(decomposed) == "é" * 60
+    assert nickname_refusal("é" * 61) == NICKNAME_LENGTH_ERROR
+
+
+def test_a_mark_without_a_precomposed_form_still_counts() -> None:
+    # q + combining acute has no precomposed form, so NFC keeps two code
+    # points and 31 of them exceed the limit.
+    assert validate_nickname("q́" * 30) == "q́" * 30
+    assert nickname_refusal("q́" * 31) == NICKNAME_LENGTH_ERROR
 
 
 # Length
@@ -214,7 +257,7 @@ def test_a_value_without_a_visible_character_is_empty(value: str) -> None:
     ("A", "7", ".", "\u20ac", "\U0001f642", "Ren\u0065\u0301", "\u00c5sa"),
 )
 def test_one_letter_number_punctuation_or_symbol_is_enough(value: str) -> None:
-    assert validate_nickname(value) == value
+    assert validate_nickname(value) == unicodedata.normalize("NFC", value)
 
 
 # Digits
@@ -239,6 +282,21 @@ def test_non_ascii_digits_are_counted() -> None:
     assert nickname_refusal("a²³¹⁴⁵") == NICKNAME_DIGITS_ERROR
 
 
+def test_compatibility_numerals_are_counted_as_digits() -> None:
+    # Circled numbers 21-25 are not digits, but their NFKC form is ten digits.
+    assert nickname_refusal("㉑㉒㉓㉔㉕") == NICKNAME_DIGITS_ERROR
+    # The telegraph symbol for hour one has one digit after NFKC: 4 + 1 > 4.
+    assert nickname_refusal("Asiakas 1234 ㍙") == NICKNAME_DIGITS_ERROR
+    # One circled number is within the limit.
+    assert validate_nickname("Huone ①") == "Huone ①"
+
+
+def test_digit_count_is_the_same_for_composed_and_decomposed_input() -> None:
+    assert nickname_refusal("René 12345") == NICKNAME_DIGITS_ERROR
+    assert nickname_refusal("René 12345") == NICKNAME_DIGITS_ERROR
+    assert validate_nickname("René 1234") == "René 1234"
+
+
 # Reserved word
 
 
@@ -261,6 +319,36 @@ def test_reserved_word_is_refused_in_any_case(value: str) -> None:
 )
 def test_reserved_word_lookalikes_are_refused(value: str) -> None:
     assert nickname_refusal(value) == NICKNAME_RESERVED_ERROR
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "Koti⃝",  # enclosing circle (Me)
+        "Kotiः",  # Devanagari sign visarga (Mc)
+        "Koti",  # Kelvin sign, NFC maps it to K
+    ),
+)
+def test_reserved_word_with_any_mark_or_singleton_is_refused(value: str) -> None:
+    assert nickname_refusal(value) == NICKNAME_RESERVED_ERROR
+
+
+def test_nfc_singletons_are_replaced() -> None:
+    # Kelvin sign and angstrom sign are canonical singletons of K and A-ring.
+    assert validate_nickname("Kalle") == "Kalle"
+    assert validate_nickname("Åsa") == "Åsa"
+
+
+def test_validation_is_idempotent() -> None:
+    for value in ("René", "  Åsa ", "Ｍｕｍｍｏ", "Mummo 12"):
+        first = validate_nickname(value)
+        assert validate_nickname(first) == first
+
+
+@pytest.mark.parametrize("operation", (CREATE, UPDATE))
+def test_the_rules_return_the_nfc_value(operation: CustomerOperation) -> None:
+    accepted = RULES.validate(operation, {NICKNAME_FIELD: " René "})
+    assert accepted[NICKNAME_FIELD] == "René"
 
 
 @pytest.mark.parametrize(

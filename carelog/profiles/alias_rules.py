@@ -17,15 +17,22 @@ PRIV-PROF-007 of document 20):
       anywhere, because they look empty but are letters, symbols or marks
     - the character @ is refused, also in its compatibility forms, for
       example the fullwidth and the small commercial at
-    - leading and trailing whitespace is stripped (the common text rule of
-      document 03 section 4); nothing else is changed
+    - the value is normalized to Unicode NFC (PROFILE-03C decision,
+      10.12.2026); the stored and returned nickname is always the NFC form
+    - leading and trailing whitespace is stripped after the normalization
+      (the common text rule of document 03 section 4); nothing else is
+      changed
     - after stripping: at least one visible character, which is a character
       of a general category that starts with L (letter), N (number),
       P (punctuation) or S (symbol). A value of only whitespace or only
       combining marks counts as empty.
-    - after stripping: at most 60 characters
-    - at most 4 digit characters, so a phone number, a personal identity code
-      or a postal code does not fit
+    - after stripping: 1 to 60 characters, counted as Unicode code points of
+      the NFC value
+    - at most 4 digit characters, counted both in the NFC value and in its
+      NFKC form (so circled or other compatibility numerals count too), to
+      make a phone number, a personal identity code or a postal code harder
+      to type. Numerals that are not digits even after NFKC, such as roman
+      numerals or vulgar fractions, are not counted (accepted residual risk).
     - the reserved word Koti is refused in any letter case and form
 
 These rules reduce accidental identifiers. They are no guarantee: a user can
@@ -33,7 +40,7 @@ still type a real name, and the nickname is personal data.
 
 Comparison key. The reserved word and the character @ are checked against a
 comparison key, never against the stored value: NFKC, then casefold, then NFKD
-with every combining mark (category Mn) removed, then surrounding whitespace
+with every mark (categories Mn, Mc and Me) removed, then surrounding whitespace
 stripped. So "KOTİ", fullwidth "Ｋｏｔｉ" and "Kotí" are refused like "Koti".
 The key is used only for these checks and is never stored or returned.
 
@@ -41,12 +48,20 @@ Accepted residual risk: letters of other scripts that only look like Latin
 letters (homoglyphs), for example a Cyrillic or Greek letter in "Кoti", or
 the dotless i in "Kotı", are not mapped to Latin and are accepted. The
 nickname is a free text label and not a security identifier, so this only
-lets a user type a lookalike of the reserved word on purpose.
+lets a user type a lookalike of the reserved word on purpose. A nickname may
+also start with a combining mark after stripping; it is stored as given and
+the user interface renders it.
 
-Open decision: Unicode normalization of the stored value. No approved
-document defines one (for example NFC), so the value is neither normalized
-nor required to be in a normal form. The length counts code points of the
-value as given, so a decomposed letter counts as two characters.
+Order of the checks: (1) exact str type; (2) forbidden categories, blank
+characters and @ on the raw input, so nothing is hidden by a later step;
+(3) @ on the comparison key; (4) NFC normalization; (5) stripping;
+(6) visible character, length and digits on the stripped NFC value;
+(7) reserved word on the comparison key. NFC is a canonical normalization:
+it composes "Rene" + combining acute into one code point but keeps
+compatibility forms such as fullwidth letters as given. So a composed and a
+decomposed spelling are stored identically and have the same length. The
+comparison key (NFKC, casefold, no marks) is a separate value and is never
+stored as the nickname.
 
 Unicode version: the category checks use the Unicode database of the running
 Python (unicodedata.unidata_version). A character that is unassigned (Cn) in
@@ -73,7 +88,10 @@ from typing import NoReturn
 from carelog.profiles.errors import ProfileFieldError
 from carelog.profiles.profile_types import CustomerOperation
 
+# The API and storage field name of the nickname (PROFILE-03C decision,
+# 10.12.2026). UI term: Kutsumanimi.
 NICKNAME_FIELD = "nickname"
+NICKNAME_NORMALIZATION_FORM = "NFC"
 ALIAS_FIELDS = (NICKNAME_FIELD,)
 
 NICKNAME_MAX_LENGTH = 60
@@ -134,14 +152,14 @@ def _refuse(message: str) -> NoReturn:
 def comparison_key(value: str) -> str:
     """Return the key that the reserved word and @ checks compare.
 
-    NFKC, casefold, NFKD without combining marks (Mn), stripped. The key is
-    only compared and is never stored.
+    NFKC, casefold, NFKD without marks (every category M: Mn, Mc, Me),
+    stripped. The key is only compared and is never stored.
     """
     folded = unicodedata.normalize("NFKC", value).casefold()
     decomposed = unicodedata.normalize("NFKD", folded)
     kept = []
     for character in decomposed:
-        if unicodedata.category(character) != "Mn":
+        if not unicodedata.category(character).startswith("M"):
             kept.append(character)
     return "".join(kept).strip()
 
@@ -156,8 +174,16 @@ def _has_visible_character(value: str) -> bool:
     return False
 
 
+def _count_digits(value: str) -> int:
+    digit_count = 0
+    for character in value:
+        if character.isdigit():
+            digit_count = digit_count + 1
+    return digit_count
+
+
 def validate_nickname(value: object) -> str:
-    """Return the accepted nickname, stripped of surrounding whitespace."""
+    """Return the accepted nickname in NFC, stripped of surrounding whitespace."""
     if type(value) is not str:
         _refuse(NICKNAME_TYPE_ERROR)
 
@@ -174,7 +200,8 @@ def validate_nickname(value: object) -> str:
         if forbidden in key:
             _refuse(NICKNAME_CHARACTER_ERROR)
 
-    nickname = value.strip()
+    # The stored form is NFC; the checks below run on that form.
+    nickname = unicodedata.normalize(NICKNAME_NORMALIZATION_FORM, value).strip()
 
     if not _has_visible_character(nickname):
         _refuse(NICKNAME_EMPTY_ERROR)
@@ -182,11 +209,12 @@ def validate_nickname(value: object) -> str:
     if len(nickname) > NICKNAME_MAX_LENGTH:
         _refuse(NICKNAME_LENGTH_ERROR)
 
-    digit_count = 0
-    for character in nickname:
-        if character.isdigit():
-            digit_count = digit_count + 1
-    if digit_count > NICKNAME_MAX_DIGITS:
+    # Digits are counted in the NFC value and in its NFKC form, so that
+    # compatibility numerals such as circled numbers cannot hide a phone
+    # number. The larger count decides.
+    if _count_digits(nickname) > NICKNAME_MAX_DIGITS:
+        _refuse(NICKNAME_DIGITS_ERROR)
+    if _count_digits(unicodedata.normalize("NFKC", nickname)) > NICKNAME_MAX_DIGITS:
         _refuse(NICKNAME_DIGITS_ERROR)
 
     if key == NICKNAME_RESERVED_WORD:
