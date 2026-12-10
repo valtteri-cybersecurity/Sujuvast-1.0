@@ -125,14 +125,57 @@
   --focus-outline: 3px solid var(--color-focus);
   --focus-offset: 3px;
 
-  --sidebar-width: 280px;
+  /*
+   * Shared layout and sizing (GUI-R01). The shared layout components read these, so a page
+   * never sets its own sidebar, content width, margins or control sizes.
+   */
+  --sidebar-width: 256px;
   --mobile-header-height: 104px;
-  --content-max-width: 1280px;
+  --topbar-height: 48px;
+  --topbar-reserved-width: 22rem;
+  --page-padding-x: clamp(24px, 2.5vw, 40px);
+  --page-padding-top: 24px;
+  --page-padding-bottom: 24px;
+  --page-gap: var(--space-4);
+  --content-width-compact: 60rem;
+  --content-width-standard: 87.5rem;
+  --content-width-wide: 100rem;
+  --card-padding: clamp(24px, 1.5vw, 32px);
+  --card-gap: var(--space-6);
+  --field-gap: var(--space-5);
+  --section-gap: var(--space-6);
+
+  --font-size-page-title: clamp(1.875rem, 1.25rem + 1vw, 2.25rem);
+  --font-size-section-title: 1.375rem;
+  --font-size-label: 1rem;
+  --font-size-nav: 1.0625rem;
+
   --control-min-height: 48px;
+  --control-height-desktop: 56px;
+  --button-height-primary: 3.625rem;
+  --tab-height: 3.25rem;
+  --nav-item-height: 3.25rem;
+  --icon-size: 1.375rem;
+  --icon-size-lg: 1.5rem;
+  --action-width: clamp(320px, 24vw, 360px);
 
   --breakpoint-mobile: 360px;
   --breakpoint-tablet: 768px;
   --breakpoint-desktop: 1024px;
   --breakpoint-wide: 1440px;
   --breakpoint-max: 1920px;
+}
+
+/* A wide screen: every form control has the shared desktop height. */
+@media (min-width: 1024px) {
+  :root {
+    --control-min-height: var(--control-height-desktop);
+  }
+}
+
+/* A narrow desktop keeps more room for the content beside the sidebar. */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  :root {
+    --sidebar-width: 240px;
+  }
 }

@@ -1,0 +1,452 @@
+/*
+ * Reitit (GUI-07B): the routes of the clients, own routes and errand places. The register reuses
+ * the list, detail and form styles of directory.css and the search list of calendar.css; only
+ * the parts of its own are here. Tokens come from tokens.css.
+ */
+
+/* The tabs above the list and the open record. */
+.routes-register {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-4);
+}
+
+.routes-list {
+  align-content: start;
+}
+
+/* A list row: the title, an optional second line and chip, and a short fact at the end. */
+.routes-list__row {
+  min-height: 3.25rem;
+}
+
+.routes-list__text {
+  display: grid;
+  gap: 2px;
+}
+
+.routes-list__subtitle {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.routes-list__detail {
+  padding: 2px var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-cream-50);
+  font-size: var(--font-size-sm);
+}
+
+.routes-chip {
+  justify-self: start;
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-gold-400);
+  border-radius: var(--radius-pill);
+  background: var(--color-gold-100);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.6;
+}
+
+.routes-chip--link {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  margin-block: calc((1lh - 44px) / 2);
+  padding: 0 var(--space-3);
+  font-size: var(--font-size-sm);
+  text-decoration: none;
+}
+
+/* The routes of a client as a table on a wide screen. */
+.routes-table th,
+.routes-table td {
+  padding: var(--space-2);
+}
+
+.routes-table .directory-table__name {
+  font-size: var(--font-size-base);
+}
+
+.routes-table__chain {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.routes-table__number {
+  text-align: center;
+}
+
+/*
+ * A name or a place chain keeps a readable width, and only a word longer than that is broken, so
+ * a long name or place never pushes the numbers and the actions out of view.
+ */
+.routes-table .directory-table__name span,
+.routes-table__chain span {
+  display: inline-block;
+  overflow-wrap: anywhere;
+}
+
+.routes-table .directory-table__name span {
+  min-width: 8rem;
+}
+
+.routes-table__chain span {
+  min-width: 6rem;
+}
+
+/* An uncertain length, for example vähintään 4,5 km, may take two rows. */
+.routes-table .directory-table__price {
+  white-space: normal;
+}
+
+.routes-table__row--selected > * {
+  background: var(--color-pink-100);
+}
+
+.routes-table__actions {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.routes-icon-button {
+  display: inline-grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-cream-50);
+  color: var(--color-burgundy-800);
+  cursor: pointer;
+}
+
+.routes-icon-button:hover:not(:disabled) {
+  background: var(--color-pink-100);
+}
+
+.routes-icon-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.routes-icon-button svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.routes-icon-button--empty {
+  visibility: hidden;
+}
+
+/* The chosen route below the routes of a client. */
+.routes-selected {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: var(--border-width) solid rgb(148 91 80 / 16%);
+}
+
+.routes-selected__header {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.routes-selected__title {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-extrabold);
+  overflow-wrap: anywhere;
+}
+
+/* The places of a route in order, each with the kilometres of the leg that leads to it. */
+.routes-stops,
+.routes-places {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.routes-stops__row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+}
+
+.routes-stops__row + .routes-stops__row {
+  border-top: var(--border-width) solid rgb(148 91 80 / 14%);
+}
+
+.routes-stops__number {
+  display: inline-grid;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-burgundy-800);
+  color: var(--color-text-on-dark);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
+}
+
+.routes-stops__place {
+  min-width: 0;
+  flex: 1;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.routes-stops__role {
+  color: var(--color-text-secondary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.routes-stops__km {
+  flex: none;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.routes-stops__total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3) 0 var(--space-1);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-md);
+}
+
+.routes-example,
+.visit-pick__tag {
+  justify-self: start;
+  padding: 0 var(--space-2);
+  border: var(--border-width) dashed var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* The searchable menus of the forms. */
+.routes-select {
+  min-width: 0;
+  flex: 1;
+}
+
+.visit-control.routes-select__input {
+  padding-right: calc(var(--space-4) + var(--icon-size) + var(--space-2));
+}
+
+.routes-select__input:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.routes-select__detail {
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  text-align: right;
+}
+
+/* The route and place forms */
+.routes-form .form-section {
+  min-width: 0;
+}
+
+.routes-form__pair {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.routes-form__find {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+}
+
+.routes-form__chain {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.routes-type {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.routes-type__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.routes-type__choice {
+  display: inline-flex;
+  min-height: var(--control-min-height);
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-5);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-cream-50);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: var(--font-weight-bold);
+  cursor: pointer;
+}
+
+.routes-type__choice svg {
+  width: var(--icon-size);
+  height: var(--icon-size);
+}
+
+.routes-type__choice[aria-pressed='true'] {
+  border-color: var(--color-burgundy-800);
+  background: var(--color-burgundy-800);
+  color: var(--color-text-on-dark);
+}
+
+.routes-type__choice:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.routes-places {
+  gap: var(--space-2);
+}
+
+.routes-places__row {
+  display: flex;
+  min-width: 0;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.routes-places__row > .routes-stops__number {
+  margin-bottom: calc((var(--control-min-height) - 1.75rem) / 2);
+}
+
+.routes-places__tools {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  padding-bottom: calc((var(--control-min-height) - 44px) / 2);
+}
+
+.routes-places__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  margin-top: var(--space-2);
+}
+
+.routes-legs .visit-route__leg {
+  grid-template-columns: minmax(0, 1fr) 7rem;
+}
+
+.routes-dialog__list {
+  margin: 0;
+  padding-left: var(--space-5);
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.routes-page a:focus-visible,
+.routes-page button:focus-visible,
+.routes-page .visit-control:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+
+/* Compact screens: one area at a time, large rows, the form stacked. */
+@media (max-width: 1023px) {
+  /* A confirmation rises above the bottom bar, so a second tap on its button never reaches the bar. */
+  .app-shell--bottom-nav .routes-page .calendar-dialog-layer {
+    padding-bottom: calc(var(--bottom-nav-height) + var(--safe-area-bottom));
+  }
+
+  .app-shell--compact .app-page:has(.routes-page) {
+    padding: 10px 10px 16px;
+  }
+
+  .routes-register {
+    gap: var(--space-3);
+  }
+
+  .routes-register .directory-tabs__tab {
+    padding: var(--space-2) var(--space-1);
+    font-size: var(--font-size-sm);
+    white-space: normal;
+  }
+
+  .routes-list__row {
+    min-height: 3.5rem;
+  }
+
+  .routes-form__pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .routes-page .directory-detail__actions {
+    grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
+  }
+
+  .routes-places__row {
+    flex-wrap: wrap;
+  }
+
+  .routes-places__row > .routes-select {
+    flex: 1 1 calc(100% - 2.5rem);
+  }
+
+  .routes-places__tools {
+    width: 100%;
+    justify-content: flex-end;
+    padding-bottom: 0;
+  }
+
+  .routes-type__choice {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: var(--space-2) var(--space-3);
+  }
+}
+
+/* A phone keeps the three actions of a record on one row by their words alone. */
+@media (max-width: 480px) {
+  .routes-page .directory-detail__actions .button__icon {
+    display: none;
+  }
+
+  .routes-page .directory-detail__actions > .button {
+    padding: var(--space-2);
+  }
+}

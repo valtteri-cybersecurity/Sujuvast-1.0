@@ -3,12 +3,15 @@ import { Outlet, useNavigate } from 'react-router-dom';
 import { DesktopSidebar } from '../components/DesktopSidebar';
 import { Header } from '../components/Header';
 import { LilyDecoration } from '../components/LilyDecoration';
-import { PageContainer } from '../components/PageContainer';
 import { StatusBanner } from '../components/StatusBanner';
 import { getUnavailableMessage } from '../navigation/navigationConfig';
 import type { NavigationItem } from '../types/navigation';
 
-export function PublicLayout() {
+/**
+ * The frame of the sign-in views: the public navigation, the lilies and a centred card. It has
+ * no authenticated navigation and no top bar.
+ */
+export function AuthLayout() {
   const navigate = useNavigate();
   const [notice, setNotice] = useState('');
 
@@ -30,27 +33,27 @@ export function PublicLayout() {
   }
 
   return (
-    <div className="public-shell">
+    <div className="auth-shell">
       <a className="skip-link" href="#main-content">
         Siirry sisältöön
       </a>
       <DesktopSidebar variant="public" activeItemId="home" onNavigate={handleNavigate} />
       <Header variant="public" />
-      <div className="public-workspace">
-        <PageContainer className="public-page">
+      <div className="auth-workspace">
+        <main id="main-content" className="auth-page" tabIndex={-1}>
           <LilyDecoration
             variant="login-top-left"
             mobileVariant="mobile-bottom-left"
-            className="public-page__lily public-page__lily--top"
+            className="auth-page__lily auth-page__lily--top"
           />
           <LilyDecoration
             variant="login-bottom-right"
             mobileVariant="mobile-bottom-right"
-            className="public-page__lily public-page__lily--bottom"
+            className="auth-page__lily auth-page__lily--bottom"
           />
           {statusMessage}
           <Outlet />
-        </PageContainer>
+        </main>
       </div>
     </div>
   );

@@ -2,11 +2,6 @@
 import type { NavigationItem } from '../types/navigation';
 import { bottomNavigationItems } from '../navigation/navigationConfig';
 
-// A soft hyphen lets the long word break neatly on narrow screens.
-const visibleLabels: Record<string, string> = {
-  week: 'Viikko­suunnitelma',
-};
-
 interface BottomNavigationProps {
   activeItemId: string;
   onNavigate: (item: NavigationItem) => void;
@@ -32,7 +27,7 @@ export function BottomNavigation({ activeItemId, onNavigate }: BottomNavigationP
                 onClick={() => onNavigate(item)}
               >
                 <Icon aria-hidden="true" />
-                <span>{visibleLabels[item.id] || item.label}</span>
+                <span>{item.label}</span>
               </button>
             </li>
           );
