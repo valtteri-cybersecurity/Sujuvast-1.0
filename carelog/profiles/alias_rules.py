@@ -31,8 +31,9 @@ PRIV-PROF-007 of document 20):
     - at most 4 digit characters, counted both in the NFC value and in its
       NFKC form (so circled or other compatibility numerals count too), to
       make a phone number, a personal identity code or a postal code harder
-      to type. Numerals that are not digits even after NFKC, such as roman
-      numerals or vulgar fractions, are not counted (accepted residual risk).
+      to type. A vulgar fraction counts as its component digits after NFKC.
+      Numerals that are not digits even after NFKC, such as roman numerals,
+      are not counted (accepted residual risk).
     - the reserved word Koti is refused in any letter case and form
 
 These rules reduce accidental identifiers. They are no guarantee: a user can
