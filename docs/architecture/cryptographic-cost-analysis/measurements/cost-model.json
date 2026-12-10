@@ -1,0 +1,2558 @@
+{
+ "per_organization_keys": [
+  {
+   "one_key_per_organization_usd_month": 1.0,
+   "organizations": 1,
+   "two_keys_per_organization_usd_month": 2.0,
+   "two_keys_with_kms_rotation_year_3_usd_month": 6.0
+  },
+  {
+   "one_key_per_organization_usd_month": 10.0,
+   "organizations": 10,
+   "two_keys_per_organization_usd_month": 20.0,
+   "two_keys_with_kms_rotation_year_3_usd_month": 60.0
+  },
+  {
+   "one_key_per_organization_usd_month": 50.0,
+   "organizations": 50,
+   "two_keys_per_organization_usd_month": 100.0,
+   "two_keys_with_kms_rotation_year_3_usd_month": 300.0
+  },
+  {
+   "one_key_per_organization_usd_month": 100.0,
+   "organizations": 100,
+   "two_keys_per_organization_usd_month": 200.0,
+   "two_keys_with_kms_rotation_year_3_usd_month": 600.0
+  },
+  {
+   "one_key_per_organization_usd_month": 500.0,
+   "organizations": 500,
+   "two_keys_per_organization_usd_month": 1000.0,
+   "two_keys_with_kms_rotation_year_3_usd_month": 3000.0
+  },
+  {
+   "one_key_per_organization_usd_month": 1000.0,
+   "organizations": 1000,
+   "two_keys_per_organization_usd_month": 2000.0,
+   "two_keys_with_kms_rotation_year_3_usd_month": 6000.0
+  },
+  {
+   "one_key_per_organization_usd_month": 5000.0,
+   "organizations": 5000,
+   "two_keys_per_organization_usd_month": 10000.0,
+   "two_keys_with_kms_rotation_year_3_usd_month": 30000.0
+  },
+  {
+   "one_key_per_organization_usd_month": 10000.0,
+   "organizations": 10000,
+   "two_keys_per_organization_usd_month": 20000.0,
+   "two_keys_with_kms_rotation_year_3_usd_month": 60000.0
+  }
+ ],
+ "requests_per_organization_month": {
+  "heavy": {
+   "alias_encrypted_naive": 1888664,
+   "alias_encrypted_optimized": 657148,
+   "alias_encrypted_optimized_grouped": 657128,
+   "alias_plain_naive": 970421,
+   "alias_plain_optimized": 166478,
+   "alias_plain_optimized_grouped": 166478,
+   "nimimalli_naive": 3336777,
+   "nimimalli_optimized": 1155388,
+   "nimimalli_optimized_grouped": 662738,
+   "v1_mfa_only": 260
+  },
+  "light": {
+   "alias_encrypted_naive": 7574,
+   "alias_encrypted_optimized": 3074,
+   "alias_encrypted_optimized_grouped": 3073,
+   "alias_plain_naive": 3706,
+   "alias_plain_optimized": 844,
+   "alias_plain_optimized_grouped": 844,
+   "nimimalli_naive": 15388,
+   "nimimalli_optimized": 5633,
+   "nimimalli_optimized_grouped": 3344,
+   "v1_mfa_only": 20
+  },
+  "normal": {
+   "alias_encrypted_naive": 94101,
+   "alias_encrypted_optimized": 35564,
+   "alias_encrypted_optimized_grouped": 35559,
+   "alias_plain_naive": 46579,
+   "alias_plain_optimized": 8545,
+   "alias_plain_optimized_grouped": 8545,
+   "nimimalli_naive": 180493,
+   "nimimalli_optimized": 64177,
+   "nimimalli_optimized_grouped": 36762,
+   "v1_mfa_only": 66
+  }
+ },
+ "rotation_fixed_usd_month": {
+  "application_epoch_rotation_yearly_3_month_overlap_average": 2.5,
+  "kms_automatic_rotation_year_2": 4.0,
+  "kms_automatic_rotation_year_3_onwards": 6.0,
+  "no_rotation_yet_year_1": 2.0
+ },
+ "scenarios": {
+  "heavy/alias_encrypted_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 5.61,
+    "requests_per_month": 1891664,
+    "total_usd_month_with_free_tier": 7.61,
+    "total_usd_month_without_free_tier": 7.67,
+    "total_usd_year_with_free_tier": 91.38,
+    "usd_per_organization_month": 7.615
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 56.61,
+    "requests_per_month": 18889640,
+    "total_usd_month_with_free_tier": 58.61,
+    "total_usd_month_without_free_tier": 58.67,
+    "total_usd_year_with_free_tier": 703.31,
+    "usd_per_organization_month": 5.8609
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 283.25,
+    "requests_per_month": 94436200,
+    "total_usd_month_with_free_tier": 285.25,
+    "total_usd_month_without_free_tier": 285.31,
+    "total_usd_year_with_free_tier": 3422.98,
+    "usd_per_organization_month": 5.705
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 566.55,
+    "requests_per_month": 188869400,
+    "total_usd_month_with_free_tier": 568.55,
+    "total_usd_month_without_free_tier": 568.61,
+    "total_usd_year_with_free_tier": 6822.58,
+    "usd_per_organization_month": 5.6855
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 2832.95,
+    "requests_per_month": 944335000,
+    "total_usd_month_with_free_tier": 2834.95,
+    "total_usd_month_without_free_tier": 2835.01,
+    "total_usd_year_with_free_tier": 34019.34,
+    "usd_per_organization_month": 5.6699
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 5665.94,
+    "requests_per_month": 1888667000,
+    "total_usd_month_with_free_tier": 5667.94,
+    "total_usd_month_without_free_tier": 5668.0,
+    "total_usd_year_with_free_tier": 68015.29,
+    "usd_per_organization_month": 5.6679
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 28329.91,
+    "requests_per_month": 9443323000,
+    "total_usd_month_with_free_tier": 28331.91,
+    "total_usd_month_without_free_tier": 28331.97,
+    "total_usd_year_with_free_tier": 339982.91,
+    "usd_per_organization_month": 5.6664
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 56659.87,
+    "requests_per_month": 18886643000,
+    "total_usd_month_with_free_tier": 56661.87,
+    "total_usd_month_without_free_tier": 56661.93,
+    "total_usd_year_with_free_tier": 679942.43,
+    "usd_per_organization_month": 5.6662
+   }
+  ],
+  "heavy/alias_encrypted_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 1.92,
+    "requests_per_month": 660148,
+    "total_usd_month_with_free_tier": 3.92,
+    "total_usd_month_without_free_tier": 3.98,
+    "total_usd_year_with_free_tier": 47.05,
+    "usd_per_organization_month": 3.9204
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 19.66,
+    "requests_per_month": 6574480,
+    "total_usd_month_with_free_tier": 21.66,
+    "total_usd_month_without_free_tier": 21.72,
+    "total_usd_year_with_free_tier": 259.96,
+    "usd_per_organization_month": 2.1663
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 98.52,
+    "requests_per_month": 32860400,
+    "total_usd_month_with_free_tier": 100.52,
+    "total_usd_month_without_free_tier": 100.58,
+    "total_usd_year_with_free_tier": 1206.25,
+    "usd_per_organization_month": 2.0104
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 197.09,
+    "requests_per_month": 65717800,
+    "total_usd_month_with_free_tier": 199.09,
+    "total_usd_month_without_free_tier": 199.15,
+    "total_usd_year_with_free_tier": 2389.12,
+    "usd_per_organization_month": 1.9909
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 985.67,
+    "requests_per_month": 328577000,
+    "total_usd_month_with_free_tier": 987.67,
+    "total_usd_month_without_free_tier": 987.73,
+    "total_usd_year_with_free_tier": 11852.05,
+    "usd_per_organization_month": 1.9753
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 1971.39,
+    "requests_per_month": 657151000,
+    "total_usd_month_with_free_tier": 1973.39,
+    "total_usd_month_without_free_tier": 1973.45,
+    "total_usd_year_with_free_tier": 23680.72,
+    "usd_per_organization_month": 1.9734
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 9857.17,
+    "requests_per_month": 3285743000,
+    "total_usd_month_with_free_tier": 9859.17,
+    "total_usd_month_without_free_tier": 9859.23,
+    "total_usd_year_with_free_tier": 118310.03,
+    "usd_per_organization_month": 1.9718
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 19714.39,
+    "requests_per_month": 6571483000,
+    "total_usd_month_with_free_tier": 19716.39,
+    "total_usd_month_without_free_tier": 19716.45,
+    "total_usd_year_with_free_tier": 236596.67,
+    "usd_per_organization_month": 1.9716
+   }
+  ],
+  "heavy/alias_plain_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 2.86,
+    "requests_per_month": 973421,
+    "total_usd_month_with_free_tier": 4.86,
+    "total_usd_month_without_free_tier": 4.92,
+    "total_usd_year_with_free_tier": 58.32,
+    "usd_per_organization_month": 4.8603
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 29.06,
+    "requests_per_month": 9707210,
+    "total_usd_month_with_free_tier": 31.06,
+    "total_usd_month_without_free_tier": 31.12,
+    "total_usd_year_with_free_tier": 372.74,
+    "usd_per_organization_month": 3.1062
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 145.51,
+    "requests_per_month": 48524050,
+    "total_usd_month_with_free_tier": 147.51,
+    "total_usd_month_without_free_tier": 147.57,
+    "total_usd_year_with_free_tier": 1770.15,
+    "usd_per_organization_month": 2.9502
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 291.08,
+    "requests_per_month": 97045100,
+    "total_usd_month_with_free_tier": 293.08,
+    "total_usd_month_without_free_tier": 293.14,
+    "total_usd_year_with_free_tier": 3516.9,
+    "usd_per_organization_month": 2.9308
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 1455.58,
+    "requests_per_month": 485213500,
+    "total_usd_month_with_free_tier": 1457.58,
+    "total_usd_month_without_free_tier": 1457.64,
+    "total_usd_year_with_free_tier": 17490.97,
+    "usd_per_organization_month": 2.9152
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 2911.21,
+    "requests_per_month": 970424000,
+    "total_usd_month_with_free_tier": 2913.21,
+    "total_usd_month_without_free_tier": 2913.27,
+    "total_usd_year_with_free_tier": 34958.54,
+    "usd_per_organization_month": 2.9132
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 14556.26,
+    "requests_per_month": 4852108000,
+    "total_usd_month_with_free_tier": 14558.26,
+    "total_usd_month_without_free_tier": 14558.32,
+    "total_usd_year_with_free_tier": 174699.17,
+    "usd_per_organization_month": 2.9117
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 29112.58,
+    "requests_per_month": 9704213000,
+    "total_usd_month_with_free_tier": 29114.58,
+    "total_usd_month_without_free_tier": 29114.64,
+    "total_usd_year_with_free_tier": 349374.95,
+    "usd_per_organization_month": 2.9115
+   }
+  ],
+  "heavy/alias_plain_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.45,
+    "requests_per_month": 169478,
+    "total_usd_month_with_free_tier": 2.45,
+    "total_usd_month_without_free_tier": 2.51,
+    "total_usd_year_with_free_tier": 29.38,
+    "usd_per_organization_month": 2.4484
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 4.94,
+    "requests_per_month": 1667780,
+    "total_usd_month_with_free_tier": 6.94,
+    "total_usd_month_without_free_tier": 7.0,
+    "total_usd_year_with_free_tier": 83.32,
+    "usd_per_organization_month": 0.6943
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 24.92,
+    "requests_per_month": 8326900,
+    "total_usd_month_with_free_tier": 26.92,
+    "total_usd_month_without_free_tier": 26.98,
+    "total_usd_year_with_free_tier": 323.05,
+    "usd_per_organization_month": 0.5384
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 49.89,
+    "requests_per_month": 16650800,
+    "total_usd_month_with_free_tier": 51.89,
+    "total_usd_month_without_free_tier": 51.95,
+    "total_usd_year_with_free_tier": 622.71,
+    "usd_per_organization_month": 0.5189
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 249.67,
+    "requests_per_month": 83242000,
+    "total_usd_month_with_free_tier": 251.67,
+    "total_usd_month_without_free_tier": 251.73,
+    "total_usd_year_with_free_tier": 3019.99,
+    "usd_per_organization_month": 0.5033
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 499.38,
+    "requests_per_month": 166481000,
+    "total_usd_month_with_free_tier": 501.38,
+    "total_usd_month_without_free_tier": 501.44,
+    "total_usd_year_with_free_tier": 6016.6,
+    "usd_per_organization_month": 0.5014
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 2497.12,
+    "requests_per_month": 832393000,
+    "total_usd_month_with_free_tier": 2499.12,
+    "total_usd_month_without_free_tier": 2499.18,
+    "total_usd_year_with_free_tier": 29989.43,
+    "usd_per_organization_month": 0.4998
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 4994.29,
+    "requests_per_month": 1664783000,
+    "total_usd_month_with_free_tier": 4996.29,
+    "total_usd_month_without_free_tier": 4996.35,
+    "total_usd_year_with_free_tier": 59955.47,
+    "usd_per_organization_month": 0.4996
+   }
+  ],
+  "heavy/mixed_70_alias_30_nimimalli_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 6.92,
+    "requests_per_month": 2326098,
+    "total_usd_month_with_free_tier": 8.92,
+    "total_usd_month_without_free_tier": 8.98,
+    "total_usd_year_with_free_tier": 107.02,
+    "usd_per_organization_month": 8.9183
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 69.64,
+    "requests_per_month": 23233979,
+    "total_usd_month_with_free_tier": 71.64,
+    "total_usd_month_without_free_tier": 71.7,
+    "total_usd_year_with_free_tier": 859.7,
+    "usd_per_organization_month": 7.1642
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 348.41,
+    "requests_per_month": 116157895,
+    "total_usd_month_with_free_tier": 350.41,
+    "total_usd_month_without_free_tier": 350.47,
+    "total_usd_year_with_free_tier": 4204.96,
+    "usd_per_organization_month": 7.0083
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 696.88,
+    "requests_per_month": 232312790,
+    "total_usd_month_with_free_tier": 698.88,
+    "total_usd_month_without_free_tier": 698.94,
+    "total_usd_year_with_free_tier": 8386.54,
+    "usd_per_organization_month": 6.9888
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 3484.6,
+    "requests_per_month": 1161551950,
+    "total_usd_month_with_free_tier": 3486.6,
+    "total_usd_month_without_free_tier": 3486.66,
+    "total_usd_year_with_free_tier": 41839.15,
+    "usd_per_organization_month": 6.9732
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 6969.24,
+    "requests_per_month": 2323100900,
+    "total_usd_month_with_free_tier": 6971.24,
+    "total_usd_month_without_free_tier": 6971.3,
+    "total_usd_year_with_free_tier": 83654.91,
+    "usd_per_organization_month": 6.9712
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 34846.42,
+    "requests_per_month": 11615492500,
+    "total_usd_month_with_free_tier": 34848.42,
+    "total_usd_month_without_free_tier": 34848.48,
+    "total_usd_year_with_free_tier": 418181.01,
+    "usd_per_organization_month": 6.9697
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 69692.89,
+    "requests_per_month": 23230982000,
+    "total_usd_month_with_free_tier": 69694.89,
+    "total_usd_month_without_free_tier": 69694.95,
+    "total_usd_year_with_free_tier": 836338.63,
+    "usd_per_organization_month": 6.9695
+   }
+  ],
+  "heavy/mixed_70_alias_30_nimimalli_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 2.37,
+    "requests_per_month": 809620,
+    "total_usd_month_with_free_tier": 4.37,
+    "total_usd_month_without_free_tier": 4.43,
+    "total_usd_year_with_free_tier": 52.43,
+    "usd_per_organization_month": 4.3689
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 24.15,
+    "requests_per_month": 8069200,
+    "total_usd_month_with_free_tier": 26.15,
+    "total_usd_month_without_free_tier": 26.21,
+    "total_usd_year_with_free_tier": 313.77,
+    "usd_per_organization_month": 2.6148
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 120.94,
+    "requests_per_month": 40334000,
+    "total_usd_month_with_free_tier": 122.94,
+    "total_usd_month_without_free_tier": 123.0,
+    "total_usd_year_with_free_tier": 1475.3,
+    "usd_per_organization_month": 2.4588
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 241.94,
+    "requests_per_month": 80665000,
+    "total_usd_month_with_free_tier": 243.94,
+    "total_usd_month_without_free_tier": 244.0,
+    "total_usd_year_with_free_tier": 2927.22,
+    "usd_per_organization_month": 2.4394
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 1209.88,
+    "requests_per_month": 403313000,
+    "total_usd_month_with_free_tier": 1211.88,
+    "total_usd_month_without_free_tier": 1211.94,
+    "total_usd_year_with_free_tier": 14542.55,
+    "usd_per_organization_month": 2.4238
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 2419.81,
+    "requests_per_month": 806623000,
+    "total_usd_month_with_free_tier": 2421.81,
+    "total_usd_month_without_free_tier": 2421.87,
+    "total_usd_year_with_free_tier": 29061.71,
+    "usd_per_organization_month": 2.4218
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 12099.25,
+    "requests_per_month": 4033103000,
+    "total_usd_month_with_free_tier": 12101.25,
+    "total_usd_month_without_free_tier": 12101.31,
+    "total_usd_year_with_free_tier": 145214.99,
+    "usd_per_organization_month": 2.4202
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 24198.55,
+    "requests_per_month": 8066203000,
+    "total_usd_month_with_free_tier": 24200.55,
+    "total_usd_month_without_free_tier": 24200.61,
+    "total_usd_year_with_free_tier": 290406.59,
+    "usd_per_organization_month": 2.4201
+   }
+  ],
+  "heavy/nimimalli_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 9.96,
+    "requests_per_month": 3339777,
+    "total_usd_month_with_free_tier": 11.96,
+    "total_usd_month_without_free_tier": 12.02,
+    "total_usd_year_with_free_tier": 143.51,
+    "usd_per_organization_month": 11.9593
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 100.05,
+    "requests_per_month": 33370770,
+    "total_usd_month_with_free_tier": 102.05,
+    "total_usd_month_without_free_tier": 102.11,
+    "total_usd_year_with_free_tier": 1224.63,
+    "usd_per_organization_month": 10.2052
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 500.47,
+    "requests_per_month": 166841850,
+    "total_usd_month_with_free_tier": 502.47,
+    "total_usd_month_without_free_tier": 502.53,
+    "total_usd_year_with_free_tier": 6029.59,
+    "usd_per_organization_month": 10.0493
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 1000.98,
+    "requests_per_month": 333680700,
+    "total_usd_month_with_free_tier": 1002.98,
+    "total_usd_month_without_free_tier": 1003.04,
+    "total_usd_year_with_free_tier": 12035.79,
+    "usd_per_organization_month": 10.0298
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 5005.11,
+    "requests_per_month": 1668391500,
+    "total_usd_month_with_free_tier": 5007.11,
+    "total_usd_month_without_free_tier": 5007.17,
+    "total_usd_year_with_free_tier": 60085.37,
+    "usd_per_organization_month": 10.0142
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 10010.28,
+    "requests_per_month": 3336780000,
+    "total_usd_month_with_free_tier": 10012.28,
+    "total_usd_month_without_free_tier": 10012.34,
+    "total_usd_year_with_free_tier": 120147.36,
+    "usd_per_organization_month": 10.0123
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 50051.6,
+    "requests_per_month": 16683888000,
+    "total_usd_month_with_free_tier": 50053.6,
+    "total_usd_month_without_free_tier": 50053.66,
+    "total_usd_year_with_free_tier": 600643.25,
+    "usd_per_organization_month": 10.0107
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 100103.26,
+    "requests_per_month": 33367773000,
+    "total_usd_month_with_free_tier": 100105.26,
+    "total_usd_month_without_free_tier": 100105.32,
+    "total_usd_year_with_free_tier": 1201263.11,
+    "usd_per_organization_month": 10.0105
+   }
+  ],
+  "heavy/nimimalli_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 3.42,
+    "requests_per_month": 1158388,
+    "total_usd_month_with_free_tier": 5.42,
+    "total_usd_month_without_free_tier": 5.48,
+    "total_usd_year_with_free_tier": 64.98,
+    "usd_per_organization_month": 5.4152
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 34.61,
+    "requests_per_month": 11556880,
+    "total_usd_month_with_free_tier": 36.61,
+    "total_usd_month_without_free_tier": 36.67,
+    "total_usd_year_with_free_tier": 439.33,
+    "usd_per_organization_month": 3.6611
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 173.26,
+    "requests_per_month": 57772400,
+    "total_usd_month_with_free_tier": 175.26,
+    "total_usd_month_without_free_tier": 175.32,
+    "total_usd_year_with_free_tier": 2103.09,
+    "usd_per_organization_month": 3.5051
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 346.57,
+    "requests_per_month": 115541800,
+    "total_usd_month_with_free_tier": 348.57,
+    "total_usd_month_without_free_tier": 348.63,
+    "total_usd_year_with_free_tier": 4182.78,
+    "usd_per_organization_month": 3.4857
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 1733.03,
+    "requests_per_month": 577697000,
+    "total_usd_month_with_free_tier": 1735.03,
+    "total_usd_month_without_free_tier": 1735.09,
+    "total_usd_year_with_free_tier": 20820.37,
+    "usd_per_organization_month": 3.4701
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 3466.11,
+    "requests_per_month": 1155391000,
+    "total_usd_month_with_free_tier": 3468.11,
+    "total_usd_month_without_free_tier": 3468.17,
+    "total_usd_year_with_free_tier": 41617.36,
+    "usd_per_organization_month": 3.4681
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 17330.77,
+    "requests_per_month": 5776943000,
+    "total_usd_month_with_free_tier": 17332.77,
+    "total_usd_month_without_free_tier": 17332.83,
+    "total_usd_year_with_free_tier": 207993.23,
+    "usd_per_organization_month": 3.4666
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 34661.59,
+    "requests_per_month": 11553883000,
+    "total_usd_month_with_free_tier": 34663.59,
+    "total_usd_month_without_free_tier": 34663.65,
+    "total_usd_year_with_free_tier": 415963.07,
+    "usd_per_organization_month": 3.4664
+   }
+  ],
+  "heavy/nimimalli_optimized_grouped": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 1.94,
+    "requests_per_month": 665738,
+    "total_usd_month_with_free_tier": 3.94,
+    "total_usd_month_without_free_tier": 4.0,
+    "total_usd_year_with_free_tier": 47.25,
+    "usd_per_organization_month": 3.9372
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 19.83,
+    "requests_per_month": 6630380,
+    "total_usd_month_with_free_tier": 21.83,
+    "total_usd_month_without_free_tier": 21.89,
+    "total_usd_year_with_free_tier": 261.97,
+    "usd_per_organization_month": 2.1831
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 99.36,
+    "requests_per_month": 33139900,
+    "total_usd_month_with_free_tier": 101.36,
+    "total_usd_month_without_free_tier": 101.42,
+    "total_usd_year_with_free_tier": 1216.32,
+    "usd_per_organization_month": 2.0272
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 198.77,
+    "requests_per_month": 66276800,
+    "total_usd_month_with_free_tier": 200.77,
+    "total_usd_month_without_free_tier": 200.83,
+    "total_usd_year_with_free_tier": 2409.24,
+    "usd_per_organization_month": 2.0077
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 994.06,
+    "requests_per_month": 331372000,
+    "total_usd_month_with_free_tier": 996.06,
+    "total_usd_month_without_free_tier": 996.12,
+    "total_usd_year_with_free_tier": 11952.67,
+    "usd_per_organization_month": 1.9921
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 1988.16,
+    "requests_per_month": 662741000,
+    "total_usd_month_with_free_tier": 1990.16,
+    "total_usd_month_without_free_tier": 1990.22,
+    "total_usd_year_with_free_tier": 23881.96,
+    "usd_per_organization_month": 1.9902
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 9941.02,
+    "requests_per_month": 3313693000,
+    "total_usd_month_with_free_tier": 9943.02,
+    "total_usd_month_without_free_tier": 9943.08,
+    "total_usd_year_with_free_tier": 119316.23,
+    "usd_per_organization_month": 1.9886
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 19882.09,
+    "requests_per_month": 6627383000,
+    "total_usd_month_with_free_tier": 19884.09,
+    "total_usd_month_without_free_tier": 19884.15,
+    "total_usd_year_with_free_tier": 238609.07,
+    "usd_per_organization_month": 1.9884
+   }
+  ],
+  "heavy/v1_mfa_only": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 3260,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.01,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 5600,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.02,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.2
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 16000,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.05,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.04
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 0.03,
+    "requests_per_month": 29000,
+    "total_usd_month_with_free_tier": 2.03,
+    "total_usd_month_without_free_tier": 2.09,
+    "total_usd_year_with_free_tier": 24.32,
+    "usd_per_organization_month": 0.0203
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 0.34,
+    "requests_per_month": 133000,
+    "total_usd_month_with_free_tier": 2.34,
+    "total_usd_month_without_free_tier": 2.4,
+    "total_usd_year_with_free_tier": 28.07,
+    "usd_per_organization_month": 0.0047
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 0.73,
+    "requests_per_month": 263000,
+    "total_usd_month_with_free_tier": 2.73,
+    "total_usd_month_without_free_tier": 2.79,
+    "total_usd_year_with_free_tier": 32.75,
+    "usd_per_organization_month": 0.0027
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 3.85,
+    "requests_per_month": 1303000,
+    "total_usd_month_with_free_tier": 5.85,
+    "total_usd_month_without_free_tier": 5.91,
+    "total_usd_year_with_free_tier": 70.19,
+    "usd_per_organization_month": 0.0012
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 7.75,
+    "requests_per_month": 2603000,
+    "total_usd_month_with_free_tier": 9.75,
+    "total_usd_month_without_free_tier": 9.81,
+    "total_usd_year_with_free_tier": 116.99,
+    "usd_per_organization_month": 0.001
+   }
+  ],
+  "light/alias_encrypted_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 8174,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.02,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.17,
+    "requests_per_month": 76340,
+    "total_usd_month_with_free_tier": 2.17,
+    "total_usd_month_without_free_tier": 2.23,
+    "total_usd_year_with_free_tier": 26.03,
+    "usd_per_organization_month": 0.2169
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 1.08,
+    "requests_per_month": 379300,
+    "total_usd_month_with_free_tier": 3.08,
+    "total_usd_month_without_free_tier": 3.14,
+    "total_usd_year_with_free_tier": 36.93,
+    "usd_per_organization_month": 0.0616
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 2.21,
+    "requests_per_month": 758000,
+    "total_usd_month_with_free_tier": 4.21,
+    "total_usd_month_without_free_tier": 4.27,
+    "total_usd_year_with_free_tier": 50.57,
+    "usd_per_organization_month": 0.0421
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 11.3,
+    "requests_per_month": 3787600,
+    "total_usd_month_with_free_tier": 13.3,
+    "total_usd_month_without_free_tier": 13.36,
+    "total_usd_year_with_free_tier": 159.63,
+    "usd_per_organization_month": 0.0266
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 22.66,
+    "requests_per_month": 7574600,
+    "total_usd_month_with_free_tier": 24.66,
+    "total_usd_month_without_free_tier": 24.72,
+    "total_usd_year_with_free_tier": 295.97,
+    "usd_per_organization_month": 0.0247
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 113.55,
+    "requests_per_month": 37870600,
+    "total_usd_month_with_free_tier": 115.55,
+    "total_usd_month_without_free_tier": 115.61,
+    "total_usd_year_with_free_tier": 1386.62,
+    "usd_per_organization_month": 0.0231
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 227.16,
+    "requests_per_month": 75740600,
+    "total_usd_month_with_free_tier": 229.16,
+    "total_usd_month_without_free_tier": 229.22,
+    "total_usd_year_with_free_tier": 2749.94,
+    "usd_per_organization_month": 0.0229
+   }
+  ],
+  "light/alias_encrypted_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 3674,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.01,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.03,
+    "requests_per_month": 31340,
+    "total_usd_month_with_free_tier": 2.03,
+    "total_usd_month_without_free_tier": 2.09,
+    "total_usd_year_with_free_tier": 24.41,
+    "usd_per_organization_month": 0.2034
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.4,
+    "requests_per_month": 154300,
+    "total_usd_month_with_free_tier": 2.4,
+    "total_usd_month_without_free_tier": 2.46,
+    "total_usd_year_with_free_tier": 28.83,
+    "usd_per_organization_month": 0.0481
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 0.86,
+    "requests_per_month": 308000,
+    "total_usd_month_with_free_tier": 2.86,
+    "total_usd_month_without_free_tier": 2.92,
+    "total_usd_year_with_free_tier": 34.37,
+    "usd_per_organization_month": 0.0286
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 4.55,
+    "requests_per_month": 1537600,
+    "total_usd_month_with_free_tier": 6.55,
+    "total_usd_month_without_free_tier": 6.61,
+    "total_usd_year_with_free_tier": 78.63,
+    "usd_per_organization_month": 0.0131
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 9.16,
+    "requests_per_month": 3074600,
+    "total_usd_month_with_free_tier": 11.16,
+    "total_usd_month_without_free_tier": 11.22,
+    "total_usd_year_with_free_tier": 133.97,
+    "usd_per_organization_month": 0.0112
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 46.05,
+    "requests_per_month": 15370600,
+    "total_usd_month_with_free_tier": 48.05,
+    "total_usd_month_without_free_tier": 48.11,
+    "total_usd_year_with_free_tier": 576.62,
+    "usd_per_organization_month": 0.0096
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 92.16,
+    "requests_per_month": 30740600,
+    "total_usd_month_with_free_tier": 94.16,
+    "total_usd_month_without_free_tier": 94.22,
+    "total_usd_year_with_free_tier": 1129.94,
+    "usd_per_organization_month": 0.0094
+   }
+  ],
+  "light/alias_plain_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 4306,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.01,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.05,
+    "requests_per_month": 37660,
+    "total_usd_month_with_free_tier": 2.05,
+    "total_usd_month_without_free_tier": 2.11,
+    "total_usd_year_with_free_tier": 24.64,
+    "usd_per_organization_month": 0.2053
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.5,
+    "requests_per_month": 185900,
+    "total_usd_month_with_free_tier": 2.5,
+    "total_usd_month_without_free_tier": 2.56,
+    "total_usd_year_with_free_tier": 29.97,
+    "usd_per_organization_month": 0.05
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 1.05,
+    "requests_per_month": 371200,
+    "total_usd_month_with_free_tier": 3.05,
+    "total_usd_month_without_free_tier": 3.11,
+    "total_usd_year_with_free_tier": 36.64,
+    "usd_per_organization_month": 0.0305
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 5.5,
+    "requests_per_month": 1853600,
+    "total_usd_month_with_free_tier": 7.5,
+    "total_usd_month_without_free_tier": 7.56,
+    "total_usd_year_with_free_tier": 90.01,
+    "usd_per_organization_month": 0.015
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 11.06,
+    "requests_per_month": 3706600,
+    "total_usd_month_with_free_tier": 13.06,
+    "total_usd_month_without_free_tier": 13.12,
+    "total_usd_year_with_free_tier": 156.72,
+    "usd_per_organization_month": 0.0131
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 55.53,
+    "requests_per_month": 18530600,
+    "total_usd_month_with_free_tier": 57.53,
+    "total_usd_month_without_free_tier": 57.59,
+    "total_usd_year_with_free_tier": 690.38,
+    "usd_per_organization_month": 0.0115
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 111.12,
+    "requests_per_month": 37060600,
+    "total_usd_month_with_free_tier": 113.12,
+    "total_usd_month_without_free_tier": 113.18,
+    "total_usd_year_with_free_tier": 1357.46,
+    "usd_per_organization_month": 0.0113
+   }
+  ],
+  "light/alias_plain_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 1444,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.0,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 9040,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.03,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.2
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.07,
+    "requests_per_month": 42800,
+    "total_usd_month_with_free_tier": 2.07,
+    "total_usd_month_without_free_tier": 2.13,
+    "total_usd_year_with_free_tier": 24.82,
+    "usd_per_organization_month": 0.0414
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 0.2,
+    "requests_per_month": 85000,
+    "total_usd_month_with_free_tier": 2.19,
+    "total_usd_month_without_free_tier": 2.25,
+    "total_usd_year_with_free_tier": 26.34,
+    "usd_per_organization_month": 0.0219
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 1.21,
+    "requests_per_month": 422600,
+    "total_usd_month_with_free_tier": 3.21,
+    "total_usd_month_without_free_tier": 3.27,
+    "total_usd_year_with_free_tier": 38.49,
+    "usd_per_organization_month": 0.0064
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 2.47,
+    "requests_per_month": 844600,
+    "total_usd_month_with_free_tier": 4.47,
+    "total_usd_month_without_free_tier": 4.53,
+    "total_usd_year_with_free_tier": 53.69,
+    "usd_per_organization_month": 0.0045
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 12.6,
+    "requests_per_month": 4220600,
+    "total_usd_month_with_free_tier": 14.6,
+    "total_usd_month_without_free_tier": 14.66,
+    "total_usd_year_with_free_tier": 175.22,
+    "usd_per_organization_month": 0.0029
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 25.26,
+    "requests_per_month": 8440600,
+    "total_usd_month_with_free_tier": 27.26,
+    "total_usd_month_without_free_tier": 27.32,
+    "total_usd_year_with_free_tier": 327.14,
+    "usd_per_organization_month": 0.0027
+   }
+  ],
+  "light/mixed_70_alias_30_nimimalli_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 10518,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.03,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.24,
+    "requests_per_month": 99782,
+    "total_usd_month_with_free_tier": 2.24,
+    "total_usd_month_without_free_tier": 2.3,
+    "total_usd_year_with_free_tier": 26.87,
+    "usd_per_organization_month": 0.2239
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 1.43,
+    "requests_per_month": 496510,
+    "total_usd_month_with_free_tier": 3.43,
+    "total_usd_month_without_free_tier": 3.49,
+    "total_usd_year_with_free_tier": 41.15,
+    "usd_per_organization_month": 0.0686
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 2.92,
+    "requests_per_month": 992420,
+    "total_usd_month_with_free_tier": 4.92,
+    "total_usd_month_without_free_tier": 4.98,
+    "total_usd_year_with_free_tier": 59.01,
+    "usd_per_organization_month": 0.0492
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 14.82,
+    "requests_per_month": 4959700,
+    "total_usd_month_with_free_tier": 16.82,
+    "total_usd_month_without_free_tier": 16.88,
+    "total_usd_year_with_free_tier": 201.83,
+    "usd_per_organization_month": 0.0336
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 29.7,
+    "requests_per_month": 9918800,
+    "total_usd_month_with_free_tier": 31.7,
+    "total_usd_month_without_free_tier": 31.76,
+    "total_usd_year_with_free_tier": 380.36,
+    "usd_per_organization_month": 0.0317
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 148.71,
+    "requests_per_month": 49591600,
+    "total_usd_month_with_free_tier": 150.71,
+    "total_usd_month_without_free_tier": 150.77,
+    "total_usd_year_with_free_tier": 1808.58,
+    "usd_per_organization_month": 0.0301
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 297.49,
+    "requests_per_month": 99182600,
+    "total_usd_month_with_free_tier": 299.49,
+    "total_usd_month_without_free_tier": 299.55,
+    "total_usd_year_with_free_tier": 3593.85,
+    "usd_per_organization_month": 0.0299
+   }
+  ],
+  "light/mixed_70_alias_30_nimimalli_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 4442,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.01,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.06,
+    "requests_per_month": 39017,
+    "total_usd_month_with_free_tier": 2.06,
+    "total_usd_month_without_free_tier": 2.12,
+    "total_usd_year_with_free_tier": 24.68,
+    "usd_per_organization_month": 0.2057
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.52,
+    "requests_per_month": 192685,
+    "total_usd_month_with_free_tier": 2.52,
+    "total_usd_month_without_free_tier": 2.58,
+    "total_usd_year_with_free_tier": 30.22,
+    "usd_per_organization_month": 0.0504
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 1.09,
+    "requests_per_month": 384770,
+    "total_usd_month_with_free_tier": 3.09,
+    "total_usd_month_without_free_tier": 3.15,
+    "total_usd_year_with_free_tier": 37.13,
+    "usd_per_organization_month": 0.0309
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 5.7,
+    "requests_per_month": 1921450,
+    "total_usd_month_with_free_tier": 7.7,
+    "total_usd_month_without_free_tier": 7.76,
+    "total_usd_year_with_free_tier": 92.45,
+    "usd_per_organization_month": 0.0154
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 11.47,
+    "requests_per_month": 3842300,
+    "total_usd_month_with_free_tier": 13.47,
+    "total_usd_month_without_free_tier": 13.53,
+    "total_usd_year_with_free_tier": 161.6,
+    "usd_per_organization_month": 0.0135
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 57.57,
+    "requests_per_month": 19209100,
+    "total_usd_month_with_free_tier": 59.57,
+    "total_usd_month_without_free_tier": 59.63,
+    "total_usd_year_with_free_tier": 714.81,
+    "usd_per_organization_month": 0.0119
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 115.19,
+    "requests_per_month": 38417600,
+    "total_usd_month_with_free_tier": 117.19,
+    "total_usd_month_without_free_tier": 117.25,
+    "total_usd_year_with_free_tier": 1406.31,
+    "usd_per_organization_month": 0.0117
+   }
+  ],
+  "light/nimimalli_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 15988,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.05,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.4,
+    "requests_per_month": 154480,
+    "total_usd_month_with_free_tier": 2.4,
+    "total_usd_month_without_free_tier": 2.46,
+    "total_usd_year_with_free_tier": 28.84,
+    "usd_per_organization_month": 0.2403
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 2.25,
+    "requests_per_month": 770000,
+    "total_usd_month_with_free_tier": 4.25,
+    "total_usd_month_without_free_tier": 4.31,
+    "total_usd_year_with_free_tier": 51.0,
+    "usd_per_organization_month": 0.085
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 4.56,
+    "requests_per_month": 1539400,
+    "total_usd_month_with_free_tier": 6.56,
+    "total_usd_month_without_free_tier": 6.62,
+    "total_usd_year_with_free_tier": 78.7,
+    "usd_per_organization_month": 0.0656
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 23.02,
+    "requests_per_month": 7694600,
+    "total_usd_month_with_free_tier": 25.02,
+    "total_usd_month_without_free_tier": 25.08,
+    "total_usd_year_with_free_tier": 300.29,
+    "usd_per_organization_month": 0.05
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 46.11,
+    "requests_per_month": 15388600,
+    "total_usd_month_with_free_tier": 48.11,
+    "total_usd_month_without_free_tier": 48.17,
+    "total_usd_year_with_free_tier": 577.27,
+    "usd_per_organization_month": 0.0481
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 230.76,
+    "requests_per_month": 76940600,
+    "total_usd_month_with_free_tier": 232.76,
+    "total_usd_month_without_free_tier": 232.82,
+    "total_usd_year_with_free_tier": 2793.14,
+    "usd_per_organization_month": 0.0466
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 461.58,
+    "requests_per_month": 153880600,
+    "total_usd_month_with_free_tier": 463.58,
+    "total_usd_month_without_free_tier": 463.64,
+    "total_usd_year_with_free_tier": 5562.98,
+    "usd_per_organization_month": 0.0464
+   }
+  ],
+  "light/nimimalli_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 6233,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.02,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.11,
+    "requests_per_month": 56930,
+    "total_usd_month_with_free_tier": 2.11,
+    "total_usd_month_without_free_tier": 2.17,
+    "total_usd_year_with_free_tier": 25.33,
+    "usd_per_organization_month": 0.2111
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.79,
+    "requests_per_month": 282250,
+    "total_usd_month_with_free_tier": 2.79,
+    "total_usd_month_without_free_tier": 2.85,
+    "total_usd_year_with_free_tier": 33.44,
+    "usd_per_organization_month": 0.0557
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 1.63,
+    "requests_per_month": 563900,
+    "total_usd_month_with_free_tier": 3.63,
+    "total_usd_month_without_free_tier": 3.69,
+    "total_usd_year_with_free_tier": 43.58,
+    "usd_per_organization_month": 0.0363
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 8.39,
+    "requests_per_month": 2817100,
+    "total_usd_month_with_free_tier": 10.39,
+    "total_usd_month_without_free_tier": 10.45,
+    "total_usd_year_with_free_tier": 124.7,
+    "usd_per_organization_month": 0.0208
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 16.84,
+    "requests_per_month": 5633600,
+    "total_usd_month_with_free_tier": 18.84,
+    "total_usd_month_without_free_tier": 18.9,
+    "total_usd_year_with_free_tier": 226.09,
+    "usd_per_organization_month": 0.0188
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 84.44,
+    "requests_per_month": 28165600,
+    "total_usd_month_with_free_tier": 86.44,
+    "total_usd_month_without_free_tier": 86.5,
+    "total_usd_year_with_free_tier": 1037.24,
+    "usd_per_organization_month": 0.0173
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 168.93,
+    "requests_per_month": 56330600,
+    "total_usd_month_with_free_tier": 170.93,
+    "total_usd_month_without_free_tier": 170.99,
+    "total_usd_year_with_free_tier": 2051.18,
+    "usd_per_organization_month": 0.0171
+   }
+  ],
+  "light/nimimalli_optimized_grouped": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 3944,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.01,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.04,
+    "requests_per_month": 34040,
+    "total_usd_month_with_free_tier": 2.04,
+    "total_usd_month_without_free_tier": 2.1,
+    "total_usd_year_with_free_tier": 24.51,
+    "usd_per_organization_month": 0.2042
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.44,
+    "requests_per_month": 167800,
+    "total_usd_month_with_free_tier": 2.44,
+    "total_usd_month_without_free_tier": 2.5,
+    "total_usd_year_with_free_tier": 29.32,
+    "usd_per_organization_month": 0.0489
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 0.95,
+    "requests_per_month": 335000,
+    "total_usd_month_with_free_tier": 2.95,
+    "total_usd_month_without_free_tier": 3.0,
+    "total_usd_year_with_free_tier": 35.34,
+    "usd_per_organization_month": 0.0295
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 4.96,
+    "requests_per_month": 1672600,
+    "total_usd_month_with_free_tier": 6.96,
+    "total_usd_month_without_free_tier": 7.02,
+    "total_usd_year_with_free_tier": 83.49,
+    "usd_per_organization_month": 0.0139
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 9.97,
+    "requests_per_month": 3344600,
+    "total_usd_month_with_free_tier": 11.97,
+    "total_usd_month_without_free_tier": 12.03,
+    "total_usd_year_with_free_tier": 143.69,
+    "usd_per_organization_month": 0.012
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 50.1,
+    "requests_per_month": 16720600,
+    "total_usd_month_with_free_tier": 52.1,
+    "total_usd_month_without_free_tier": 52.16,
+    "total_usd_year_with_free_tier": 625.22,
+    "usd_per_organization_month": 0.0104
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 100.26,
+    "requests_per_month": 33440600,
+    "total_usd_month_with_free_tier": 102.26,
+    "total_usd_month_without_free_tier": 102.32,
+    "total_usd_year_with_free_tier": 1227.14,
+    "usd_per_organization_month": 0.0102
+   }
+  ],
+  "light/v1_mfa_only": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 620,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.0,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 800,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.0,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.2
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 1600,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.0,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.04
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 2600,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.01,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.02
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 10600,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.03,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.004
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 20600,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.06,
+    "total_usd_year_with_free_tier": 24.02,
+    "usd_per_organization_month": 0.002
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 0.24,
+    "requests_per_month": 100600,
+    "total_usd_month_with_free_tier": 2.24,
+    "total_usd_month_without_free_tier": 2.3,
+    "total_usd_year_with_free_tier": 26.9,
+    "usd_per_organization_month": 0.0004
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 0.54,
+    "requests_per_month": 200600,
+    "total_usd_month_with_free_tier": 2.54,
+    "total_usd_month_without_free_tier": 2.6,
+    "total_usd_year_with_free_tier": 30.5,
+    "usd_per_organization_month": 0.0003
+   }
+  ],
+  "normal/alias_encrypted_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.23,
+    "requests_per_month": 95301,
+    "total_usd_month_with_free_tier": 2.23,
+    "total_usd_month_without_free_tier": 2.29,
+    "total_usd_year_with_free_tier": 26.71,
+    "usd_per_organization_month": 2.2259
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 2.77,
+    "requests_per_month": 942210,
+    "total_usd_month_with_free_tier": 4.77,
+    "total_usd_month_without_free_tier": 4.83,
+    "total_usd_year_with_free_tier": 57.2,
+    "usd_per_organization_month": 0.4767
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 14.06,
+    "requests_per_month": 4706250,
+    "total_usd_month_with_free_tier": 16.06,
+    "total_usd_month_without_free_tier": 16.12,
+    "total_usd_year_with_free_tier": 192.7,
+    "usd_per_organization_month": 0.3212
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 28.17,
+    "requests_per_month": 9411300,
+    "total_usd_month_with_free_tier": 30.17,
+    "total_usd_month_without_free_tier": 30.23,
+    "total_usd_year_with_free_tier": 362.09,
+    "usd_per_organization_month": 0.3017
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 141.1,
+    "requests_per_month": 47051700,
+    "total_usd_month_with_free_tier": 143.1,
+    "total_usd_month_without_free_tier": 143.16,
+    "total_usd_year_with_free_tier": 1717.14,
+    "usd_per_organization_month": 0.2862
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 282.25,
+    "requests_per_month": 94102200,
+    "total_usd_month_with_free_tier": 284.25,
+    "total_usd_month_without_free_tier": 284.31,
+    "total_usd_year_with_free_tier": 3410.96,
+    "usd_per_organization_month": 0.2842
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 1411.46,
+    "requests_per_month": 470506200,
+    "total_usd_month_with_free_tier": 1413.46,
+    "total_usd_month_without_free_tier": 1413.52,
+    "total_usd_year_with_free_tier": 16961.5,
+    "usd_per_organization_month": 0.2827
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 2822.97,
+    "requests_per_month": 941011200,
+    "total_usd_month_with_free_tier": 2824.97,
+    "total_usd_month_without_free_tier": 2825.03,
+    "total_usd_year_with_free_tier": 33899.68,
+    "usd_per_organization_month": 0.2825
+   }
+  ],
+  "normal/alias_encrypted_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.05,
+    "requests_per_month": 36764,
+    "total_usd_month_with_free_tier": 2.05,
+    "total_usd_month_without_free_tier": 2.11,
+    "total_usd_year_with_free_tier": 24.6,
+    "usd_per_organization_month": 2.0503
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 1.01,
+    "requests_per_month": 356840,
+    "total_usd_month_with_free_tier": 3.01,
+    "total_usd_month_without_free_tier": 3.07,
+    "total_usd_year_with_free_tier": 36.13,
+    "usd_per_organization_month": 0.3011
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 5.28,
+    "requests_per_month": 1779400,
+    "total_usd_month_with_free_tier": 7.28,
+    "total_usd_month_without_free_tier": 7.34,
+    "total_usd_year_with_free_tier": 87.34,
+    "usd_per_organization_month": 0.1456
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 10.61,
+    "requests_per_month": 3557600,
+    "total_usd_month_with_free_tier": 12.61,
+    "total_usd_month_without_free_tier": 12.67,
+    "total_usd_year_with_free_tier": 151.35,
+    "usd_per_organization_month": 0.1261
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 53.29,
+    "requests_per_month": 17783200,
+    "total_usd_month_with_free_tier": 55.29,
+    "total_usd_month_without_free_tier": 55.35,
+    "total_usd_year_with_free_tier": 663.48,
+    "usd_per_organization_month": 0.1106
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 106.64,
+    "requests_per_month": 35565200,
+    "total_usd_month_with_free_tier": 108.64,
+    "total_usd_month_without_free_tier": 108.7,
+    "total_usd_year_with_free_tier": 1303.63,
+    "usd_per_organization_month": 0.1086
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 533.4,
+    "requests_per_month": 177821200,
+    "total_usd_month_with_free_tier": 535.4,
+    "total_usd_month_without_free_tier": 535.46,
+    "total_usd_year_with_free_tier": 6424.84,
+    "usd_per_organization_month": 0.1071
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 1066.86,
+    "requests_per_month": 355641200,
+    "total_usd_month_with_free_tier": 1068.86,
+    "total_usd_month_without_free_tier": 1068.92,
+    "total_usd_year_with_free_tier": 12826.36,
+    "usd_per_organization_month": 0.1069
+   }
+  ],
+  "normal/alias_plain_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.08,
+    "requests_per_month": 47779,
+    "total_usd_month_with_free_tier": 2.08,
+    "total_usd_month_without_free_tier": 2.14,
+    "total_usd_year_with_free_tier": 25.0,
+    "usd_per_organization_month": 2.0833
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 1.34,
+    "requests_per_month": 466990,
+    "total_usd_month_with_free_tier": 3.34,
+    "total_usd_month_without_free_tier": 3.4,
+    "total_usd_year_with_free_tier": 40.09,
+    "usd_per_organization_month": 0.3341
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 6.93,
+    "requests_per_month": 2330150,
+    "total_usd_month_with_free_tier": 8.93,
+    "total_usd_month_without_free_tier": 8.99,
+    "total_usd_year_with_free_tier": 107.17,
+    "usd_per_organization_month": 0.1786
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 13.92,
+    "requests_per_month": 4659100,
+    "total_usd_month_with_free_tier": 15.92,
+    "total_usd_month_without_free_tier": 15.98,
+    "total_usd_year_with_free_tier": 191.01,
+    "usd_per_organization_month": 0.1592
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 69.81,
+    "requests_per_month": 23290700,
+    "total_usd_month_with_free_tier": 71.81,
+    "total_usd_month_without_free_tier": 71.87,
+    "total_usd_year_with_free_tier": 861.75,
+    "usd_per_organization_month": 0.1436
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 139.68,
+    "requests_per_month": 46580200,
+    "total_usd_month_with_free_tier": 141.68,
+    "total_usd_month_without_free_tier": 141.74,
+    "total_usd_year_with_free_tier": 1700.17,
+    "usd_per_organization_month": 0.1417
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 698.63,
+    "requests_per_month": 232896200,
+    "total_usd_month_with_free_tier": 700.63,
+    "total_usd_month_without_free_tier": 700.69,
+    "total_usd_year_with_free_tier": 8407.54,
+    "usd_per_organization_month": 0.1401
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 1397.31,
+    "requests_per_month": 465791200,
+    "total_usd_month_with_free_tier": 1399.31,
+    "total_usd_month_without_free_tier": 1399.37,
+    "total_usd_year_with_free_tier": 16791.76,
+    "usd_per_organization_month": 0.1399
+   }
+  ],
+  "normal/alias_plain_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 9745,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.03,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.2,
+    "requests_per_month": 86650,
+    "total_usd_month_with_free_tier": 2.2,
+    "total_usd_month_without_free_tier": 2.26,
+    "total_usd_year_with_free_tier": 26.4,
+    "usd_per_organization_month": 0.22
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 1.23,
+    "requests_per_month": 428450,
+    "total_usd_month_with_free_tier": 3.23,
+    "total_usd_month_without_free_tier": 3.29,
+    "total_usd_year_with_free_tier": 38.7,
+    "usd_per_organization_month": 0.0645
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 2.51,
+    "requests_per_month": 855700,
+    "total_usd_month_with_free_tier": 4.51,
+    "total_usd_month_without_free_tier": 4.57,
+    "total_usd_year_with_free_tier": 54.09,
+    "usd_per_organization_month": 0.0451
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 12.76,
+    "requests_per_month": 4273700,
+    "total_usd_month_with_free_tier": 14.76,
+    "total_usd_month_without_free_tier": 14.82,
+    "total_usd_year_with_free_tier": 177.13,
+    "usd_per_organization_month": 0.0295
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 25.58,
+    "requests_per_month": 8546200,
+    "total_usd_month_with_free_tier": 27.58,
+    "total_usd_month_without_free_tier": 27.64,
+    "total_usd_year_with_free_tier": 330.94,
+    "usd_per_organization_month": 0.0276
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 128.12,
+    "requests_per_month": 42726200,
+    "total_usd_month_with_free_tier": 130.12,
+    "total_usd_month_without_free_tier": 130.18,
+    "total_usd_year_with_free_tier": 1561.42,
+    "usd_per_organization_month": 0.026
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 256.29,
+    "requests_per_month": 85451200,
+    "total_usd_month_with_free_tier": 258.29,
+    "total_usd_month_without_free_tier": 258.35,
+    "total_usd_year_with_free_tier": 3099.52,
+    "usd_per_organization_month": 0.0258
+   }
+  ],
+  "normal/mixed_70_alias_30_nimimalli_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.3,
+    "requests_per_month": 121219,
+    "total_usd_month_with_free_tier": 2.3,
+    "total_usd_month_without_free_tier": 2.36,
+    "total_usd_year_with_free_tier": 27.64,
+    "usd_per_organization_month": 2.3037
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 3.54,
+    "requests_per_month": 1201386,
+    "total_usd_month_with_free_tier": 5.54,
+    "total_usd_month_without_free_tier": 5.6,
+    "total_usd_year_with_free_tier": 66.53,
+    "usd_per_organization_month": 0.5544
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 17.95,
+    "requests_per_month": 6002130,
+    "total_usd_month_with_free_tier": 19.95,
+    "total_usd_month_without_free_tier": 20.01,
+    "total_usd_year_with_free_tier": 239.36,
+    "usd_per_organization_month": 0.3989
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 35.95,
+    "requests_per_month": 12003060,
+    "total_usd_month_with_free_tier": 37.95,
+    "total_usd_month_without_free_tier": 38.01,
+    "total_usd_year_with_free_tier": 455.39,
+    "usd_per_organization_month": 0.3795
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 179.97,
+    "requests_per_month": 60010500,
+    "total_usd_month_with_free_tier": 181.97,
+    "total_usd_month_without_free_tier": 182.03,
+    "total_usd_year_with_free_tier": 2183.66,
+    "usd_per_organization_month": 0.3639
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 360.0,
+    "requests_per_month": 120019800,
+    "total_usd_month_with_free_tier": 362.0,
+    "total_usd_month_without_free_tier": 362.06,
+    "total_usd_year_with_free_tier": 4343.99,
+    "usd_per_organization_month": 0.362
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 1800.22,
+    "requests_per_month": 600094200,
+    "total_usd_month_with_free_tier": 1802.22,
+    "total_usd_month_without_free_tier": 1802.28,
+    "total_usd_year_with_free_tier": 21626.67,
+    "usd_per_organization_month": 0.3604
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 3600.5,
+    "requests_per_month": 1200187200,
+    "total_usd_month_with_free_tier": 3602.5,
+    "total_usd_month_without_free_tier": 3602.56,
+    "total_usd_year_with_free_tier": 43230.02,
+    "usd_per_organization_month": 0.3603
+   }
+  ],
+  "normal/mixed_70_alias_30_nimimalli_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.08,
+    "requests_per_month": 45348,
+    "total_usd_month_with_free_tier": 2.08,
+    "total_usd_month_without_free_tier": 2.14,
+    "total_usd_year_with_free_tier": 24.91,
+    "usd_per_organization_month": 2.076
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 1.27,
+    "requests_per_month": 442679,
+    "total_usd_month_with_free_tier": 3.27,
+    "total_usd_month_without_free_tier": 3.33,
+    "total_usd_year_with_free_tier": 39.22,
+    "usd_per_organization_month": 0.3268
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 6.57,
+    "requests_per_month": 2208595,
+    "total_usd_month_with_free_tier": 8.57,
+    "total_usd_month_without_free_tier": 8.63,
+    "total_usd_year_with_free_tier": 102.79,
+    "usd_per_organization_month": 0.1713
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 13.19,
+    "requests_per_month": 4415990,
+    "total_usd_month_with_free_tier": 15.19,
+    "total_usd_month_without_free_tier": 15.25,
+    "total_usd_year_with_free_tier": 182.26,
+    "usd_per_organization_month": 0.1519
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 66.17,
+    "requests_per_month": 22075150,
+    "total_usd_month_with_free_tier": 68.17,
+    "total_usd_month_without_free_tier": 68.23,
+    "total_usd_year_with_free_tier": 817.99,
+    "usd_per_organization_month": 0.1363
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 132.39,
+    "requests_per_month": 44149100,
+    "total_usd_month_with_free_tier": 134.39,
+    "total_usd_month_without_free_tier": 134.45,
+    "total_usd_year_with_free_tier": 1612.65,
+    "usd_per_organization_month": 0.1344
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 662.16,
+    "requests_per_month": 220740700,
+    "total_usd_month_with_free_tier": 664.16,
+    "total_usd_month_without_free_tier": 664.22,
+    "total_usd_year_with_free_tier": 7969.95,
+    "usd_per_organization_month": 0.1328
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 1324.38,
+    "requests_per_month": 441480200,
+    "total_usd_month_with_free_tier": 1326.38,
+    "total_usd_month_without_free_tier": 1326.44,
+    "total_usd_year_with_free_tier": 15916.57,
+    "usd_per_organization_month": 0.1326
+   }
+  ],
+  "normal/nimimalli_naive": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.49,
+    "requests_per_month": 181693,
+    "total_usd_month_with_free_tier": 2.49,
+    "total_usd_month_without_free_tier": 2.55,
+    "total_usd_year_with_free_tier": 29.82,
+    "usd_per_organization_month": 2.4851
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 5.36,
+    "requests_per_month": 1806130,
+    "total_usd_month_with_free_tier": 7.36,
+    "total_usd_month_without_free_tier": 7.42,
+    "total_usd_year_with_free_tier": 88.3,
+    "usd_per_organization_month": 0.7358
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 27.02,
+    "requests_per_month": 9025850,
+    "total_usd_month_with_free_tier": 29.02,
+    "total_usd_month_without_free_tier": 29.08,
+    "total_usd_year_with_free_tier": 348.21,
+    "usd_per_organization_month": 0.5804
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 54.09,
+    "requests_per_month": 18050500,
+    "total_usd_month_with_free_tier": 56.09,
+    "total_usd_month_without_free_tier": 56.15,
+    "total_usd_year_with_free_tier": 673.1,
+    "usd_per_organization_month": 0.5609
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 270.68,
+    "requests_per_month": 90247700,
+    "total_usd_month_with_free_tier": 272.68,
+    "total_usd_month_without_free_tier": 272.74,
+    "total_usd_year_with_free_tier": 3272.2,
+    "usd_per_organization_month": 0.5454
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 541.42,
+    "requests_per_month": 180494200,
+    "total_usd_month_with_free_tier": 543.42,
+    "total_usd_month_without_free_tier": 543.48,
+    "total_usd_year_with_free_tier": 6521.07,
+    "usd_per_organization_month": 0.5434
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 2707.34,
+    "requests_per_month": 902466200,
+    "total_usd_month_with_free_tier": 2709.34,
+    "total_usd_month_without_free_tier": 2709.4,
+    "total_usd_year_with_free_tier": 32512.06,
+    "usd_per_organization_month": 0.5419
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 5414.73,
+    "requests_per_month": 1804931200,
+    "total_usd_month_with_free_tier": 5416.73,
+    "total_usd_month_without_free_tier": 5416.79,
+    "total_usd_year_with_free_tier": 65000.8,
+    "usd_per_organization_month": 0.5417
+   }
+  ],
+  "normal/nimimalli_optimized": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.14,
+    "requests_per_month": 65377,
+    "total_usd_month_with_free_tier": 2.14,
+    "total_usd_month_without_free_tier": 2.2,
+    "total_usd_year_with_free_tier": 25.63,
+    "usd_per_organization_month": 2.1361
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 1.87,
+    "requests_per_month": 642970,
+    "total_usd_month_with_free_tier": 3.87,
+    "total_usd_month_without_free_tier": 3.93,
+    "total_usd_year_with_free_tier": 46.43,
+    "usd_per_organization_month": 0.3869
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 9.57,
+    "requests_per_month": 3210050,
+    "total_usd_month_with_free_tier": 11.57,
+    "total_usd_month_without_free_tier": 11.63,
+    "total_usd_year_with_free_tier": 138.84,
+    "usd_per_organization_month": 0.2314
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 19.2,
+    "requests_per_month": 6418900,
+    "total_usd_month_with_free_tier": 21.2,
+    "total_usd_month_without_free_tier": 21.26,
+    "total_usd_year_with_free_tier": 254.36,
+    "usd_per_organization_month": 0.212
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 96.21,
+    "requests_per_month": 32089700,
+    "total_usd_month_with_free_tier": 98.21,
+    "total_usd_month_without_free_tier": 98.27,
+    "total_usd_year_with_free_tier": 1178.51,
+    "usd_per_organization_month": 0.1964
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 192.47,
+    "requests_per_month": 64178200,
+    "total_usd_month_with_free_tier": 194.47,
+    "total_usd_month_without_free_tier": 194.53,
+    "total_usd_year_with_free_tier": 2333.7,
+    "usd_per_organization_month": 0.1945
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 962.6,
+    "requests_per_month": 320886200,
+    "total_usd_month_with_free_tier": 964.6,
+    "total_usd_month_without_free_tier": 964.66,
+    "total_usd_year_with_free_tier": 11575.18,
+    "usd_per_organization_month": 0.1929
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 1925.25,
+    "requests_per_month": 641771200,
+    "total_usd_month_with_free_tier": 1927.25,
+    "total_usd_month_without_free_tier": 1927.31,
+    "total_usd_year_with_free_tier": 23127.04,
+    "usd_per_organization_month": 0.1927
+   }
+  ],
+  "normal/nimimalli_optimized_grouped": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.05,
+    "requests_per_month": 37962,
+    "total_usd_month_with_free_tier": 2.05,
+    "total_usd_month_without_free_tier": 2.11,
+    "total_usd_year_with_free_tier": 24.65,
+    "usd_per_organization_month": 2.0539
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 1.05,
+    "requests_per_month": 368820,
+    "total_usd_month_with_free_tier": 3.05,
+    "total_usd_month_without_free_tier": 3.11,
+    "total_usd_year_with_free_tier": 36.56,
+    "usd_per_organization_month": 0.3046
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 5.46,
+    "requests_per_month": 1839300,
+    "total_usd_month_with_free_tier": 7.46,
+    "total_usd_month_without_free_tier": 7.52,
+    "total_usd_year_with_free_tier": 89.49,
+    "usd_per_organization_month": 0.1492
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 10.97,
+    "requests_per_month": 3677400,
+    "total_usd_month_with_free_tier": 12.97,
+    "total_usd_month_without_free_tier": 13.03,
+    "total_usd_year_with_free_tier": 155.67,
+    "usd_per_organization_month": 0.1297
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 55.09,
+    "requests_per_month": 18382200,
+    "total_usd_month_with_free_tier": 57.09,
+    "total_usd_month_without_free_tier": 57.15,
+    "total_usd_year_with_free_tier": 685.04,
+    "usd_per_organization_month": 0.1142
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 110.23,
+    "requests_per_month": 36763200,
+    "total_usd_month_with_free_tier": 112.23,
+    "total_usd_month_without_free_tier": 112.29,
+    "total_usd_year_with_free_tier": 1346.76,
+    "usd_per_organization_month": 0.1122
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 551.37,
+    "requests_per_month": 183811200,
+    "total_usd_month_with_free_tier": 553.37,
+    "total_usd_month_without_free_tier": 553.43,
+    "total_usd_year_with_free_tier": 6640.48,
+    "usd_per_organization_month": 0.1107
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 1102.8,
+    "requests_per_month": 367621200,
+    "total_usd_month_with_free_tier": 1104.8,
+    "total_usd_month_without_free_tier": 1104.86,
+    "total_usd_year_with_free_tier": 13257.64,
+    "usd_per_organization_month": 0.1105
+   }
+  ],
+  "normal/v1_mfa_only": [
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 1266,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.0,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 2.0
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 1860,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.01,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.2
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 50,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 4500,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.01,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.04
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 100,
+    "request_usd_with_free_tier": 0.0,
+    "requests_per_month": 7800,
+    "total_usd_month_with_free_tier": 2.0,
+    "total_usd_month_without_free_tier": 2.02,
+    "total_usd_year_with_free_tier": 24.0,
+    "usd_per_organization_month": 0.02
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 500,
+    "request_usd_with_free_tier": 0.04,
+    "requests_per_month": 34200,
+    "total_usd_month_with_free_tier": 2.04,
+    "total_usd_month_without_free_tier": 2.1,
+    "total_usd_year_with_free_tier": 24.51,
+    "usd_per_organization_month": 0.0041
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 1000,
+    "request_usd_with_free_tier": 0.14,
+    "requests_per_month": 67200,
+    "total_usd_month_with_free_tier": 2.14,
+    "total_usd_month_without_free_tier": 2.2,
+    "total_usd_year_with_free_tier": 25.7,
+    "usd_per_organization_month": 0.0021
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 5000,
+    "request_usd_with_free_tier": 0.93,
+    "requests_per_month": 331200,
+    "total_usd_month_with_free_tier": 2.93,
+    "total_usd_month_without_free_tier": 2.99,
+    "total_usd_year_with_free_tier": 35.2,
+    "usd_per_organization_month": 0.0006
+   },
+   {
+    "fixed_usd": 2.0,
+    "organizations": 10000,
+    "request_usd_with_free_tier": 1.92,
+    "requests_per_month": 661200,
+    "total_usd_month_with_free_tier": 3.92,
+    "total_usd_month_without_free_tier": 3.98,
+    "total_usd_year_with_free_tier": 47.08,
+    "usd_per_organization_month": 0.0004
+   }
+  ]
+ }
+}
