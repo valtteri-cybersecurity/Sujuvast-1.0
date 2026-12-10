@@ -756,10 +756,13 @@ import json
 import sys
 
 import carelog.profiles
+import carelog.profiles.alias_rules
 import carelog.profiles.contracts
 import carelog.profiles.definitions
 import carelog.profiles.errors
+import carelog.profiles.immutability
 import carelog.profiles.models
+import carelog.profiles.person_profile
 import carelog.profiles.policies
 import carelog.profiles.profile_types
 import carelog.profiles.registry
@@ -771,6 +774,8 @@ forbidden_roots = [
     "psycopg_pool",
     "fastapi",
     "starlette",
+    "pydantic",
+    "uvicorn",
     "boto3",
     "botocore",
     "dotenv",

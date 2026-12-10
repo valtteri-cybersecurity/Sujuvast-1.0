@@ -1,8 +1,16 @@
-"""Errors of the customer profile engine (PROFILE-01).
+"""Errors of the customer profile engine (PROFILE-01, PROFILE-03).
 
 Every refusal of the engine raises ProfileDeniedError with the same fixed
 message. The reason tells trusted server code which control refused, and it
 never contains an input value.
+
+The field validation rules of a profile (carelog/profiles/person_profile.py
+and carelog/profiles/alias_rules.py) raise ProfileFieldError. Its messages are
+fixed texts that never contain an input value, and the person rules keep the
+exact texts of carelog/services/clients.py. The profile package must not
+import carelog.services, so it cannot raise InputValidationError itself. The
+future service gate (I-07) translates a ProfileFieldError into an
+InputValidationError with the same message, which the API answers with 422.
 """
 
 from enum import Enum
@@ -41,3 +49,11 @@ class ProfileDeniedError(Exception):
     def reason(self) -> ProfileDenialReason:
         """Return the control that refused the profile."""
         return self._reason
+
+
+class ProfileFieldError(ValueError):
+    """A customer field was refused by the validation rules of a profile.
+
+    The message is always one of the fixed texts of the rules and never
+    contains an input value. It is a ValueError, like InputValidationError.
+    """
