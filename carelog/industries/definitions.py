@@ -8,8 +8,28 @@ never reaches an accepted definition.
 A capability in a definition is not a permission or an entitlement. It never
 grants access, never expresses a role and never overrides a customer profile
 policy or any other authorization rule.
+
+Defaults are applied only when a new setting or a new visit is created. They
+never overwrite an existing user setting or a historical visit. The engine
+has no write API: it only answers lookups, and applying a default is the job
+of the code that creates the new setting or visit.
+
+The display name and the terminology are plain text. They must always be
+rendered as text and never as HTML, so the user interface must escape them.
+check_text refuses characters of the Unicode categories Cc, Cf, Cs, Co and Cn,
+characters that str.isprintable refuses, text that is not in NFC form and
+text with leading or trailing white space. It does not refuse homoglyphs,
+combining marks or every filler character, because these texts come only from
+trusted server code. The Cn (unassigned) check depends on the Unicode database
+of the running interpreter. check_text is not an HTML sanitizer, and markup
+characters such as < and & are accepted as plain text.
+
+A definition is intentionally not hashable, not picklable and not deep
+copyable, because its read-only mappings refuse it. There is no use case for
+that today, and the immutability must not be weakened to allow it.
 """
 
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -62,18 +82,38 @@ TERM_ERROR = "term must be IndustryTerm"
 DEFAULT_KEY_ERROR = "key must be IndustryDefaultKey"
 
 
+# Unicode general categories that are never accepted in a text: control
+# characters (Cc, for example NUL), format characters (Cf, for example
+# zero-width and bidirectional controls), surrogates (Cs, a lone surrogate),
+# private use (Co) and unassigned code points (Cn).
+REFUSED_CHARACTER_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+
+
 def check_text(value: object, error: str) -> None:
-    """Refuse a value that is not a short, printable and trimmed exact str."""
+    """Refuse a value that is not a short, visible, trimmed NFC exact str.
+
+    Letters of every language are accepted, for example the Finnish ä, ö and
+    å. The accepted text is plain text and must be rendered as text, never as
+    HTML.
+    """
     if type(value) is not str:
         raise TypeError(error)
     if len(value) == 0 or len(value) > MAX_TEXT_LENGTH:
         raise ValueError(error)
+    for character in value:
+        if unicodedata.category(character) in REFUSED_CHARACTER_CATEGORIES:
+            raise ValueError(error)
+    # isprintable also refuses line and paragraph separators and every space
+    # character other than the ASCII space.
+    if not value.isprintable():
+        raise ValueError(error)
+    # A decomposed text looks the same as its composed form, so only the
+    # composed (NFC) form is accepted.
+    if not unicodedata.is_normalized("NFC", value):
+        raise ValueError(error)
     if value.strip() == "":
         raise ValueError(error)
     if value != value.strip():
-        raise ValueError(error)
-    # isprintable refuses NUL, other control characters and line breaks.
-    if not value.isprintable():
         raise ValueError(error)
 
 
@@ -145,12 +185,13 @@ class IndustryDefinition:
     """One industry as trusted server code registers it."""
 
     industry_id: IndustryId
-    # The Finnish name of the industry for the user interface.
+    # The Finnish name of the industry for the user interface. Plain text.
     display_name: str
-    # The Finnish word of every IndustryTerm.
+    # The Finnish word of every IndustryTerm. Plain text.
     terminology: Mapping[IndustryTerm, str]
     # Product features only. Not permissions or entitlements.
     capabilities: frozenset[IndustryCapability]
+    # Used only when a new setting or a new visit is created.
     defaults: Mapping[IndustryDefaultKey, bool | int]
 
     def __post_init__(self) -> None:
@@ -176,7 +217,11 @@ class IndustryDefinition:
         return capability in self.capabilities
 
     def default_value(self, key: object) -> bool | int:
-        """Return the default of exactly this key."""
+        """Return the default of exactly this key.
+
+        The value is meant only for a new setting or a new visit. It never
+        replaces an existing user setting or a historical visit.
+        """
         if type(key) is not IndustryDefaultKey:
             raise TypeError(DEFAULT_KEY_ERROR)
         return self.defaults[key]

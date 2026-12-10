@@ -6,8 +6,10 @@ example change the defaults of an accepted industry. This protects against
 accidental change by in-process code. It cannot stop hostile in-process code,
 which can always call object.__setattr__.
 
-This is a copy of the helper of the customer profile engine, so that the
-industry engine does not depend on carelog.profiles.
+This is an intentional copy of the helper of the customer profile engine. The
+duplication keeps the packages independent: the industry engine must not
+depend on carelog.profiles, so either package can be moved or released
+without the other. A change to one copy should be reviewed for the other.
 """
 
 from functools import wraps

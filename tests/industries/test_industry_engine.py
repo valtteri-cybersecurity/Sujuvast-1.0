@@ -8,10 +8,12 @@ network or environment variables.
 import copy
 import dataclasses
 import pickle
+import unicodedata
 from types import MappingProxyType
 
 import pytest
 
+import carelog.industries.definitions as definitions_module
 from carelog.industries.definitions import CAPABILITIES_ERROR
 from carelog.industries.definitions import CAPABILITY_OF_ENABLED_DEFAULT
 from carelog.industries.definitions import DEFAULT_CAPABILITY_ERROR
@@ -26,11 +28,13 @@ from carelog.industries.definitions import INTEGER_DEFAULT_BOUNDS
 from carelog.industries.definitions import MAX_TEXT_LENGTH
 from carelog.industries.definitions import MAX_VISIT_DURATION_MINUTES
 from carelog.industries.definitions import MIN_VISIT_DURATION_MINUTES
+from carelog.industries.definitions import REFUSED_CHARACTER_CATEGORIES
 from carelog.industries.definitions import TERM_ERROR
 from carelog.industries.definitions import TERMINOLOGY_INCOMPLETE_ERROR
 from carelog.industries.definitions import TERMINOLOGY_TEXT_ERROR
 from carelog.industries.definitions import TERMINOLOGY_TYPE_ERROR
 from carelog.industries.definitions import IndustryDefinition
+from carelog.industries.definitions import check_text
 from carelog.industries.errors import INDUSTRY_DENIED_ERROR
 from carelog.industries.errors import IndustryDenialReason
 from carelog.industries.errors import IndustryDeniedError
@@ -47,7 +51,9 @@ from carelog.industries.registry import DUPLICATE_DEFINITION_ERROR
 from carelog.industries.registry import REGISTRY_CHANGE_ERROR
 from carelog.industries.registry import REGISTRY_COPY_ERROR
 from carelog.industries.registry import IndustryRegistry
+from carelog.industries.standard import CLEANING_VISIT_DURATION_MINUTES
 from carelog.industries.standard import STANDARD_VISIT_DURATION_MINUTES
+from carelog.industries.standard import build_cleaning_definition
 from carelog.industries.standard import build_home_assistance_definition
 from carelog.industries.standard import build_other_definition
 from carelog.industries.standard import build_standard_registry
@@ -490,6 +496,178 @@ def test_replace_validates_the_new_definition() -> None:
     with pytest.raises(ValueError) as caught:
         dataclasses.replace(definition, display_name=" " + CANARY)
     assert_fixed_error(caught.value, DISPLAY_NAME_ERROR)
+
+
+# Text safety
+
+# One refused character of each kind, with the Unicode category it must have.
+REFUSED_CHARACTERS = [
+    ("\x00", "Cc"),
+    ("\x1b", "Cc"),
+    ("\x7f", "Cc"),
+    ("\x85", "Cc"),
+    ("\u200b", "Cf"),
+    ("\u200c", "Cf"),
+    ("\u200d", "Cf"),
+    ("\u2060", "Cf"),
+    ("\ufeff", "Cf"),
+    ("\u00ad", "Cf"),
+    ("\u061c", "Cf"),
+    ("\u200e", "Cf"),
+    ("\u200f", "Cf"),
+    ("\u202a", "Cf"),
+    ("\u202e", "Cf"),
+    ("\u2066", "Cf"),
+    ("\u2069", "Cf"),
+    ("\U000e0041", "Cf"),
+    ("\ud800", "Cs"),
+    ("\udfff", "Cs"),
+    ("\ue000", "Co"),
+    ("\U000f0000", "Co"),
+    ("\u0378", "Cn"),
+    ("\U000e0080", "Cn"),
+]
+# Separators other than the ASCII space are refused as well.
+REFUSED_SEPARATORS = ["\u00a0", "\u2028", "\u2029", "\u3000"]
+# Words of Finnish, Swedish, Sami, Russian and Greek. All are NFC.
+ACCEPTED_WORDS = [
+    "siivouskäynti",
+    "Ääkköset öö",
+    "työntekijä",
+    "Åbo hemtjänst",
+    "städning",
+    "bálvalus",
+    "čorgen ja đ ŋ ŧ ž",
+    "Anárašgiella â",
+    "уборка",
+    "клиент",
+    "καθαρισμός",
+]
+# Markup characters are plain text. The user interface must escape them.
+MARKUP_TEXTS = [
+    "<b>asiakas</b>",
+    "<script>x</script>",
+    "Siivous & kotiapu",
+    '"lainaus"',
+    "'heittomerkki'",
+    "a > b < c",
+]
+
+
+def test_refused_characters_have_the_expected_categories() -> None:
+    assert REFUSED_CHARACTER_CATEGORIES == frozenset(
+        {"Cc", "Cf", "Cs", "Co", "Cn"}
+    )
+    categories = set()
+    for character, category in REFUSED_CHARACTERS:
+        assert unicodedata.category(character) == category
+        categories.add(category)
+    assert categories == set(REFUSED_CHARACTER_CATEGORIES)
+
+
+@pytest.mark.parametrize("character, category", REFUSED_CHARACTERS)
+def test_text_refuses_every_refused_category(character: str, category: str) -> None:
+    texts = [CANARY + character + "x", character + CANARY, CANARY + character]
+    for text in texts:
+        with pytest.raises(ValueError) as caught:
+            check_text(text, DISPLAY_NAME_ERROR)
+        assert_fixed_error(caught.value, DISPLAY_NAME_ERROR)
+        assert_definition_refused(
+            {"display_name": text}, ValueError, DISPLAY_NAME_ERROR
+        )
+        assert_definition_refused(
+            {"terminology": terminology_with(IndustryTerm.VISIT, text)},
+            ValueError,
+            TERMINOLOGY_TEXT_ERROR,
+        )
+
+
+def test_text_refuses_a_lone_surrogate_alone() -> None:
+    for surrogate in ("\ud800", "\udbff", "\udc00", "\udfff"):
+        assert_definition_refused(
+            {"display_name": surrogate}, ValueError, DISPLAY_NAME_ERROR
+        )
+
+
+@pytest.mark.parametrize("separator", REFUSED_SEPARATORS)
+def test_text_refuses_separators_other_than_the_ascii_space(separator: str) -> None:
+    assert_definition_refused(
+        {"display_name": CANARY + separator + "x"}, ValueError, DISPLAY_NAME_ERROR
+    )
+
+
+def test_text_refuses_decomposed_letters() -> None:
+    decomposed = "a\u0308"
+    assert unicodedata.normalize("NFD", "ä") == decomposed
+    assert unicodedata.normalize("NFC", decomposed) == "ä"
+    texts = [decomposed, CANARY + decomposed, "siivouska\u0308ynti"]
+    for text in texts:
+        assert_definition_refused(
+            {"display_name": text}, ValueError, DISPLAY_NAME_ERROR
+        )
+        assert_definition_refused(
+            {"terminology": terminology_with(IndustryTerm.CUSTOMER, text)},
+            ValueError,
+            TERMINOLOGY_TEXT_ERROR,
+        )
+
+
+@pytest.mark.parametrize("word", ACCEPTED_WORDS)
+def test_text_accepts_letters_of_other_languages(word: str) -> None:
+    assert unicodedata.is_normalized("NFC", word)
+    check_text(word, DISPLAY_NAME_ERROR)
+    definition = make_definition(
+        {
+            "display_name": word,
+            "terminology": terminology_with(IndustryTerm.EMPLOYEE, word),
+        }
+    )
+    assert definition.display_name == word
+    assert definition.term(IndustryTerm.EMPLOYEE) == word
+
+
+@pytest.mark.parametrize("text", MARKUP_TEXTS)
+def test_text_accepts_markup_characters_as_plain_text(text: str) -> None:
+    # The engine is no HTML sanitizer. The text is kept exactly as given and
+    # the user interface must render it as text.
+    definition = make_definition(
+        {
+            "display_name": text,
+            "terminology": terminology_with(IndustryTerm.VISIT, text),
+        }
+    )
+    assert definition.display_name == text
+    assert definition.term(IndustryTerm.VISIT) == text
+
+
+def test_plain_text_rule_is_documented() -> None:
+    flat = " ".join(definitions_module.__doc__.split())
+    assert "plain text" in flat
+    assert "never as HTML" in flat
+    assert "must escape" in flat
+
+
+# Definitions: intentionally not hashable, picklable or deep copyable
+
+
+def test_definition_is_not_hashable() -> None:
+    definition = make_definition({})
+    with pytest.raises(TypeError):
+        hash(definition)
+    with pytest.raises(TypeError):
+        frozenset({definition})
+
+
+def test_definition_cannot_be_pickled() -> None:
+    for definition in (make_definition({}), build_cleaning_definition()):
+        with pytest.raises(TypeError):
+            pickle.dumps(definition)
+
+
+def test_definition_cannot_be_deep_copied() -> None:
+    for definition in (make_definition({}), build_home_assistance_definition()):
+        with pytest.raises(TypeError):
+            copy.deepcopy(definition)
 
 
 # Definitions: refused values
@@ -955,29 +1133,38 @@ def test_registry_without_the_generic_industry_refuses_it() -> None:
 # Standard definitions
 
 
-def test_standard_registry_has_exactly_the_implemented_industries() -> None:
+def test_standard_registry_has_the_industries_in_order() -> None:
     registry = build_standard_registry()
     industry_ids = []
     for definition in registry.definitions:
         industry_ids.append(definition.industry_id)
-    assert industry_ids == [OTHER, HOME]
+    assert industry_ids == [OTHER, HOME, CLEANING]
 
 
-def test_cleaning_is_known_but_not_registered() -> None:
-    assert parse_industry_id("cleaning") is CLEANING
+def test_standard_registry_registers_exactly_every_industry_id() -> None:
     registry = build_standard_registry()
-    with pytest.raises(IndustryDeniedError) as caught:
-        registry.get_definition(CLEANING)
-    assert_denied(caught, IndustryDenialReason.NOT_REGISTERED)
+    registered = []
+    for definition in registry.definitions:
+        registered.append(definition.industry_id)
+    known = []
+    for industry_id in IndustryId:
+        known.append(industry_id)
+        assert registry.get_definition(industry_id).industry_id is industry_id
+    assert len(registered) == len(known)
+    assert set(registered) == set(known)
 
 
 def test_parsed_stored_values_resolve_without_fallback() -> None:
     registry = build_standard_registry()
     other = registry.get_definition(parse_industry_id("other"))
     home = registry.get_definition(parse_industry_id("home_assistance"))
+    cleaning = registry.get_definition(parse_industry_id("cleaning"))
     assert other.industry_id is OTHER
     assert home.industry_id is HOME
+    assert cleaning.industry_id is CLEANING
     assert other is not home
+    assert other is not cleaning
+    assert home is not cleaning
 
 
 def test_generic_definition_is_neutral_and_conservative() -> None:
@@ -1002,8 +1189,42 @@ def test_home_assistance_definition_follows_the_product_rules() -> None:
     assert definition.default_value(DURATION) == 60
 
 
+def test_cleaning_definition_follows_the_product_rules() -> None:
+    definition = build_cleaning_definition()
+    assert definition.industry_id is CLEANING
+    assert definition.display_name == "Siivouspalvelu"
+    expected_terms = {
+        IndustryTerm.CUSTOMER: "asiakas",
+        IndustryTerm.CUSTOMERS: "asiakkaat",
+        IndustryTerm.VISIT: "siivouskäynti",
+        IndustryTerm.VISITS: "siivouskäynnit",
+        IndustryTerm.EMPLOYEE: "siivooja",
+        IndustryTerm.EMPLOYEES: "siivoojat",
+        IndustryTerm.SERVICE: "siivouspalvelu",
+        IndustryTerm.SERVICES: "siivouspalvelut",
+    }
+    assert dict(definition.terminology) == expected_terms
+    assert definition.capabilities == all_capabilities()
+    assert definition.default_value(TRIP_ENABLED) is True
+    assert definition.has_capability(IndustryCapability.TRIP_LOGGING) is True
+    assert CLEANING_VISIT_DURATION_MINUTES == 120
+    assert definition.default_value(DURATION) == CLEANING_VISIT_DURATION_MINUTES
+
+
+def test_generic_definition_offers_every_implemented_feature() -> None:
+    # Capabilities are implemented features, not permissions, so the generic
+    # industry offers all of them while trip logging stays off by default.
+    definition = build_other_definition()
+    assert definition.capabilities == all_capabilities()
+    assert definition.default_value(TRIP_ENABLED) is False
+
+
 def test_built_in_terms_are_finnish_words_not_enum_values() -> None:
-    definitions = [build_other_definition(), build_home_assistance_definition()]
+    definitions = [
+        build_other_definition(),
+        build_home_assistance_definition(),
+        build_cleaning_definition(),
+    ]
     for definition in definitions:
         assert len(definition.terminology) == len(IndustryTerm)
         for term in IndustryTerm:
@@ -1030,3 +1251,4 @@ def test_standard_definitions_are_deterministic_and_new_on_each_call() -> None:
         )
         index = index + 1
     assert first.get_definition(HOME) is first.get_definition(HOME)
+    assert first.get_definition(CLEANING) is not second.get_definition(CLEANING)
