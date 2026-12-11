@@ -1,0 +1,125 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "KeyAdministrationWithoutUse",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-key-admin"
+      },
+      "Action": [
+        "kms:DescribeKey",
+        "kms:GetKeyPolicy",
+        "kms:PutKeyPolicy",
+        "kms:GetKeyRotationStatus",
+        "kms:EnableKeyRotation",
+        "kms:ListResourceTags",
+        "kms:TagResource",
+        "kms:CancelKeyDeletion",
+        "kms:ScheduleKeyDeletion",
+        "kms:DisableKey",
+        "kms:EnableKey"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "UseApiIdentity",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-identity"
+      },
+      "Action": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:app": "CareLog",
+          "kms:EncryptionContext:purpose": "authenticator-seed"
+        }
+      }
+    },
+    {
+      "Sid": "UseEnvelopeVerifierAuthenticatorSeed",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-envelope-verifier-authenticator-seed"
+      },
+      "Action": [
+        "kms:Decrypt"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:app": "CareLog",
+          "kms:EncryptionContext:purpose": "authenticator-seed"
+        }
+      }
+    },
+    {
+      "Sid": "UseKeyMaintenance",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-maintenance"
+      },
+      "Action": [
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:app": "CareLog",
+          "kms:EncryptionContext:purpose": "authenticator-seed"
+        },
+        "Bool": {
+          "kms:ReEncryptOnSameKey": "true"
+        }
+      }
+    },
+    {
+      "Sid": "NoCryptoForAnyoneElse",
+      "Effect": "Deny",
+      "Principal": {
+        "AWS": "*"
+      },
+      "Action": [
+        "kms:Decrypt",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "kms:CreateGrant"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-identity",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-envelope-verifier-authenticator-seed",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-maintenance"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "NoReEncryptToAnotherKey",
+      "Effect": "Deny",
+      "Principal": {
+        "AWS": "*"
+      },
+      "Action": [
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "kms:ReEncryptOnSameKey": "false"
+        }
+      }
+    }
+  ]
+}

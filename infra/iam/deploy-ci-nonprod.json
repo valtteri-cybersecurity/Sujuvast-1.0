@@ -1,0 +1,182 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SstStateOfThisStage",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::sst-state-${AccountId}-${Region}",
+        "arn:aws:s3:::sst-state-${AccountId}-${Region}/app/sujuvast/${Stage}*",
+        "arn:aws:s3:::sujuvast-${Stage}-web",
+        "arn:aws:s3:::sujuvast-${Stage}-web/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceAccount": "${AccountId}"
+        }
+      }
+    },
+    {
+      "Sid": "SstParametersOfThisStage",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:PutParameter"
+      ],
+      "Resource": "arn:aws:ssm:${Region}:${AccountId}:parameter/sst/sujuvast/${Stage}/*"
+    },
+    {
+      "Sid": "ApplicationFunctions",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:PutFunctionConcurrency",
+        "lambda:TagResource",
+        "lambda:ListVersionsByFunction",
+        "lambda:PublishVersion",
+        "lambda:DeleteFunction"
+      ],
+      "Resource": [
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-api-business",
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-api-identity",
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-api-activation",
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-scheduled-cleanup"
+      ]
+    },
+    {
+      "Sid": "PassPrecreatedRolesToLambdaOnly",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Resource": [
+        "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-business",
+        "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-identity",
+        "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-activation",
+        "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-scheduled-cleanup"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "lambda.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "StageHttpApi",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:GET",
+        "apigateway:POST",
+        "apigateway:PATCH",
+        "apigateway:PUT",
+        "apigateway:DELETE"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:${Region}::/apis/${ApiId}",
+        "arn:aws:apigateway:${Region}::/apis/${ApiId}/*"
+      ]
+    },
+    {
+      "Sid": "StageLogGroups",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:PutRetentionPolicy",
+        "logs:DescribeLogGroups",
+        "logs:TagResource",
+        "logs:DeleteLogGroup"
+      ],
+      "Resource": [
+        "arn:aws:logs:${Region}:${AccountId}:log-group:/aws/lambda/sujuvast-${Stage}-api-business",
+        "arn:aws:logs:${Region}:${AccountId}:log-group:/aws/lambda/sujuvast-${Stage}-api-identity",
+        "arn:aws:logs:${Region}:${AccountId}:log-group:/aws/lambda/sujuvast-${Stage}-api-activation",
+        "arn:aws:logs:${Region}:${AccountId}:log-group:/aws/lambda/sujuvast-${Stage}-scheduled-cleanup"
+      ]
+    },
+    {
+      "Sid": "StageDistributionInvalidation",
+      "Effect": "Allow",
+      "Action": [
+        "cloudfront:CreateInvalidation",
+        "cloudfront:GetDistribution",
+        "cloudfront:GetInvalidation"
+      ],
+      "Resource": "arn:aws:cloudfront::${AccountId}:distribution/${DistributionId}"
+    },
+    {
+      "Sid": "NeverIdentityKeysOrAudit",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreateRole",
+        "iam:PutRolePolicy",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:DeleteRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:CreatePolicy",
+        "iam:CreatePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:CreateUser",
+        "iam:CreateAccessKey",
+        "iam:CreateLoginProfile",
+        "iam:CreateOpenIDConnectProvider",
+        "iam:UpdateOpenIDConnectProviderThumbprint",
+        "iam:AddClientIDToOpenIDConnectProvider",
+        "iam:DeleteOpenIDConnectProvider",
+        "kms:CreateKey",
+        "kms:PutKeyPolicy",
+        "kms:CreateGrant",
+        "kms:ScheduleKeyDeletion",
+        "kms:DisableKey",
+        "kms:DisableKeyRotation",
+        "kms:Decrypt",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "rds:DeleteDBCluster",
+        "rds:DeleteDBInstance",
+        "rds:ModifyDBCluster",
+        "rds-db:connect",
+        "route53:ChangeResourceRecordSets",
+        "organizations:LeaveOrganization",
+        "cloudtrail:StopLogging",
+        "cloudtrail:DeleteTrail",
+        "cloudtrail:UpdateTrail",
+        "cloudtrail:PutEventSelectors",
+        "lambda:AddPermission"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NoCodeUpdateOfPrivilegedFunctions",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:AddPermission",
+        "lambda:CreateFunction"
+      ],
+      "NotResource": [
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-api-business",
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-api-identity",
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-api-activation",
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-scheduled-cleanup"
+      ]
+    }
+  ]
+}
