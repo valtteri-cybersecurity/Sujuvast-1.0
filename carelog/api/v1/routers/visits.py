@@ -405,6 +405,7 @@ def change_worker_of_visit(
 )
 def list_client_visits(
     client_id: int = Path(gt=0, le=2147483647),
+    service_id: int | None = Query(default=None, gt=0, le=2147483647),
     visit_status: str | None = Query(default=None, alias="status"),
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
@@ -415,6 +416,7 @@ def list_client_visits(
     visits = get_client_visits(
         access=access,
         client_id=client_id,
+        service_id=service_id,
         status=visit_status,
         start_date=start_date,
         end_date=end_date,

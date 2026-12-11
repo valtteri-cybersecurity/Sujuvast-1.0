@@ -92,6 +92,7 @@ class VisitSearchQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     client_id: int | None = Field(default=None, gt=0, le=MAX_INT_VALUE)
+    service_id: int | None = Field(default=None, gt=0, le=MAX_INT_VALUE)
     status: Literal["planned", "completed", "cancelled"] | None = None
     start_date: date | None = None
     end_date: date | None = None
