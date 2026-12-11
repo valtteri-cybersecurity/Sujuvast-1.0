@@ -1,3 +1,4 @@
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -10,7 +11,11 @@ from carelog.database.repositories.complete_visit import complete_visit_record
 from carelog.database.repositories.insert_visit import insert_visit
 from carelog.database.repositories.insert_visit_note import insert_visit_note
 from carelog.database.repositories.select_client import select_client
-from carelog.database.repositories.select_client_visits import select_client_visits
+from carelog.database.repositories.select_client_visits import (
+    VISIT_SORT_DIRECTIONS,
+    select_client_visits,
+    select_visit_summaries,
+)
 from carelog.database.repositories.select_planned_visits import select_planned_visits
 from carelog.database.repositories.select_service import select_service
 from carelog.database.repositories.select_visit import select_visit
@@ -52,6 +57,11 @@ MAX_INT_VALUE = 2147483647
 
 # The statuses of the visits table (CHECK constraint chk_visits_status)
 VISIT_STATUSES = ("planned", "completed", "cancelled")
+
+MAX_SEARCH_DAYS = 366
+MAX_SEARCH_LIMIT = 100
+MAX_SEARCH_OFFSET = 10_000
+DEFAULT_SEARCH_LIMIT = 50
 
 # The foreign keys of visits.service_id: to services.id, and the one that
 # keeps the visit in the organization of its service. A service of another
@@ -617,6 +627,84 @@ def get_visit(access, visit_id: int) -> dict | None:
             connection.close()
 
 
+def _validate_visit_filters(
+    status: str | None, start_date: date | None, end_date: date | None,
+) -> None:
+    # A datetime is also a date in Python, so type() is used to reject it.
+
+    if status is not None and status not in VISIT_STATUSES:
+        raise InputValidationError("Invalid visit status")
+
+    if start_date is not None and type(start_date) is not date:
+        raise InputValidationError("Start date must be a date")
+
+    if end_date is not None and type(end_date) is not date:
+        raise InputValidationError("End date must be a date")
+
+    if start_date is not None and end_date is not None:
+        if start_date > end_date:
+            raise InputValidationError("Start date cannot be after end date")
+
+
+def _search_dates(start_date: date | None, end_date: date | None) -> tuple[date, date]:
+    if start_date is None and end_date is None:
+        today = datetime.now(LOCAL_TIMEZONE).date()
+        last_day = monthrange(today.year, today.month)[1]
+        return today.replace(day=1), today.replace(day=last_day)
+
+    # One supplied boundary selects 31 inclusive days, within the date domain.
+    if start_date is None:
+        start_date = date.fromordinal(max(date.min.toordinal(), end_date.toordinal() - 30))
+    if end_date is None:
+        end_date = date.fromordinal(min(date.max.toordinal(), start_date.toordinal() + 30))
+    if (end_date - start_date).days >= MAX_SEARCH_DAYS:
+        raise InputValidationError("Visit search period is too long")
+    return start_date, end_date
+
+
+def search_visits(
+    access, *, client_id: int | None = None, status: str | None = None,
+    start_date: date | None = None, end_date: date | None = None,
+    sort: str = "newest", limit: int = DEFAULT_SEARCH_LIMIT, offset: int = 0,
+) -> list[dict]:
+    validate_access(access)
+    if client_id is not None:
+        if type(client_id) is not int or not 1 <= client_id <= MAX_INT_VALUE:
+            raise InputValidationError("Invalid client ID")
+    _validate_visit_filters(status, start_date, end_date)
+    start_date, end_date = _search_dates(start_date, end_date)
+    if type(sort) is not str or sort not in VISIT_SORT_DIRECTIONS:
+        raise InputValidationError("Invalid visit order")
+    if type(limit) is not int or not 1 <= limit <= MAX_SEARCH_LIMIT:
+        raise InputValidationError("Invalid visit limit")
+    if type(offset) is not int or not 0 <= offset <= MAX_SEARCH_OFFSET:
+        raise InputValidationError("Invalid visit offset")
+
+    # Database operation. A read only search: nothing is committed.
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_postgres_connection()
+        cursor = connection.cursor()
+
+        actor = authorize_read(cursor, access)
+        owner_user_id = get_owner_filter(actor, None)
+
+        return select_visit_summaries(
+            cursor, actor["organization_id"], owner_user_id,
+            client_id=client_id, status=status, start_date=start_date,
+            end_date=end_date, sort=sort, limit=limit, offset=offset,
+        )
+
+    finally:
+        if cursor is not None:
+            cursor.close()
+
+        if connection is not None:
+            connection.close()
+
+
 def get_client_visits(
     access,
     client_id: int,
@@ -646,22 +734,7 @@ def get_client_visits(
     if client_id <= 0:
         raise InputValidationError("Client ID must be positive")
 
-    # Filter validation
-    # A datetime is also a date in Python, so type() is used to reject it.
-
-    if status is not None and status not in VISIT_STATUSES:
-        raise InputValidationError("Invalid visit status")
-
-    if start_date is not None and type(start_date) is not date:
-        raise InputValidationError("Start date must be a date")
-
-    if end_date is not None and type(end_date) is not date:
-        raise InputValidationError("End date must be a date")
-
-    if start_date is not None and end_date is not None:
-
-        if start_date > end_date:
-            raise InputValidationError("Start date cannot be after end date")
+    _validate_visit_filters(status, start_date, end_date)
 
     filters = {}
 

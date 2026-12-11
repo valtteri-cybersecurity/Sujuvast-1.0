@@ -898,6 +898,7 @@ def build_route_cases(ids):
         ("GET", base + "/trips/{trip_id}", None, None),
         ("PATCH", base + "/trips/{trip_id}", None, {"destination": "Changed"}),
         ("DELETE", base + "/trips/{trip_id}", None, None),
+        ("GET", base + "/visits", report_query, None),
         ("GET", base + "/visits/planned", None, None),
         (
             "POST",

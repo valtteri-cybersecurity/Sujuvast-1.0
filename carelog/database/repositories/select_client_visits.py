@@ -64,6 +64,53 @@ def select_client_visits(
 
     values = [client_id, organization_id]
 
+    return _read_visits(
+        cursor, sql, values, owner_user_id, status, start_date, end_date,
+        sort="newest", limit=None, offset=0,
+    )
+
+
+# Only these fixed SQL keywords can reach ORDER BY.
+VISIT_SORT_DIRECTIONS = {"newest": "DESC", "oldest": "ASC"}
+
+
+def select_visit_summaries(
+    cursor: Cursor,
+    organization_id: int,
+    owner_user_id: int | None,
+    *,
+    client_id: int | None,
+    status: str | None,
+    start_date: date,
+    end_date: date,
+    sort: str,
+    limit: int,
+    offset: int,
+) -> list[dict]:
+    sql = """
+        SELECT id, client_id, service_id, status, planned_week,
+               planned_at, started_at, ended_at, planned_duration_minutes,
+               duration_minutes, price, distance_km,
+    """ + VISIT_DAY_SQL + """ AS visit_date
+        FROM visits
+        WHERE organization_id = %s
+    """
+    values = [organization_id]
+    if client_id is not None:
+        sql += " AND client_id = %s"
+        values.append(client_id)
+
+    return _read_visits(
+        cursor, sql, values, owner_user_id, status, start_date, end_date,
+        sort=sort, limit=limit, offset=offset,
+    )
+
+
+def _read_visits(
+    cursor: Cursor, sql: str, values: list, owner_user_id: int | None,
+    status: str | None, start_date: date | None, end_date: date | None,
+    *, sort: str, limit: int | None, offset: int,
+) -> list[dict]:
     # With owner_user_id only the visits of that worker are returned
     if owner_user_id is not None:
         sql += " AND user_id = %s"
@@ -88,13 +135,17 @@ def select_client_visits(
         ) <= %s"""
         values.append(end_date)
 
-    sql += " ORDER BY COALESCE(" + VISIT_DAY_SQL + """,
-            planned_week, DATE(created_at)
-        ) DESC,
-        COALESCE(started_at, planned_at) DESC NULLS LAST,
-        created_at DESC,
-        id DESC
+    # Within one day, rows without started_at and planned_at come last in
+    # both directions (NULLS LAST), so "oldest" is not an exact mirror of
+    # "newest" for such rows. The id keeps every order deterministic.
+    direction = VISIT_SORT_DIRECTIONS[sort]
+    sql += f""" ORDER BY COALESCE({VISIT_DAY_SQL}, planned_week, DATE(created_at)) {direction},
+        COALESCE(started_at, planned_at) {direction} NULLS LAST,
+        created_at {direction}, id {direction}
     """
+    if limit is not None:
+        sql += " LIMIT %s OFFSET %s"
+        values.extend((limit, offset))
 
     cursor.execute(sql, tuple(values))
 

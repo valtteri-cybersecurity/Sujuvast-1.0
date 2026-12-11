@@ -1,8 +1,10 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
+
+from carelog.services.visits import DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET
 
 
 # Largest value of an INT column.
@@ -86,6 +88,42 @@ class VisitCreateResponse(BaseModel):
     id: int
 
 
+class VisitSearchQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: int | None = Field(default=None, gt=0, le=MAX_INT_VALUE)
+    status: Literal["planned", "completed", "cancelled"] | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+    sort: Literal["newest", "oldest"] = "newest"
+    limit: int = Field(default=DEFAULT_SEARCH_LIMIT, ge=1, le=MAX_SEARCH_LIMIT)
+    offset: int = Field(default=0, ge=0, le=MAX_SEARCH_OFFSET)
+
+
+def _mark_as_utc(value: datetime) -> datetime:
+    # Visit timestamp columns hold UTC without a time zone.
+    return value.replace(tzinfo=timezone.utc)
+
+
+VisitTimestamp = Annotated[datetime, AfterValidator(_mark_as_utc)]
+
+
+class VisitSearchResult(BaseModel):
+    id: int
+    client_id: int
+    service_id: int
+    status: Literal["planned", "completed", "cancelled"]
+    planned_week: date | None
+    visit_date: date | None
+    planned_at: VisitTimestamp | None
+    started_at: VisitTimestamp | None
+    ended_at: VisitTimestamp | None
+    price: Decimal | None
+    distance_km: Decimal | None
+    planned_duration_minutes: int | None
+    duration_minutes: int | None
+
+
 class PlannedVisitResponse(BaseModel):
     # Only these fields are returned; user IDs and audit columns of the row
     # are left out.
@@ -96,19 +134,10 @@ class PlannedVisitResponse(BaseModel):
     priority: int
     planned_week: date | None
     planned_date: date | None
-    planned_at: datetime | None
+    planned_at: VisitTimestamp | None
     planned_duration_minutes: int | None
     description: str | None
     price: Decimal | None
-
-    @field_validator("planned_at")
-    @classmethod
-    def mark_as_utc(cls, value: datetime | None) -> datetime | None:
-        # The database column holds UTC without a time zone.
-        if value is None:
-            return None
-
-        return value.replace(tzinfo=timezone.utc)
 
 
 class VisitResponse(PlannedVisitResponse):
@@ -116,17 +145,9 @@ class VisitResponse(PlannedVisitResponse):
     status: Literal["planned", "completed", "cancelled"]
     completed_date: date | None
     duration_minutes: int | None
-    started_at: datetime | None
-    ended_at: datetime | None
+    started_at: VisitTimestamp | None
+    ended_at: VisitTimestamp | None
     distance_km: Decimal | None
-
-    @field_validator("started_at", "ended_at")
-    @classmethod
-    def mark_actual_times_as_utc(cls, value: datetime | None) -> datetime | None:
-        if value is None:
-            return None
-
-        return value.replace(tzinfo=timezone.utc)
 
 
 class VisitNotFoundResponse(BaseModel):
