@@ -162,10 +162,13 @@ def test_service_filter_includes_history_and_combines_with_other_filters(
         )
         assert response.status_code == 200
         assert response.json() == []
-        response = api_client.get(
-            f"/api/v1/clients/{active_client}/visits", params={"service_id": "0"}
-        )
-        assert response.status_code == 422
+        for invalid_service in ("0", "2147483648", "PrivateProbe"):
+            response = api_client.get(
+                f"/api/v1/clients/{active_client}/visits",
+                params={"service_id": invalid_service},
+            )
+            assert response.status_code == 422
+            assert response.json() == {"detail": "Invalid input"}
 
 
 def test_service_filter_is_applied_before_pagination(api_client, as_user, visit_db, user_ids):

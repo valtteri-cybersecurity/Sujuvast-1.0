@@ -20,8 +20,10 @@ from carelog.services.visits import (
     get_planned_visits,
     get_visit,
     get_week_visits,
+    search_visits,
     update_visit,
 )
+from carelog.services.exceptions import InputValidationError
 from tests.postgres_helpers import (
     start_in_thread,
     wait_until_waiting_for_lock,
@@ -1342,6 +1344,17 @@ def test_get_client_visits_rejects_invalid_client_id():
     for client_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
             get_client_visits(make_access(1, 1), client_id)
+
+
+def test_visit_searches_reject_invalid_service_id():
+    # The service layer checks the service filter itself, before any
+    # database connection, also when it is not called through the API.
+    for service_id in ("1", True, 1.0, 0, -1, 2147483648):
+        with pytest.raises(InputValidationError, match="Invalid service ID"):
+            get_client_visits(make_access(1, 1), 1, service_id=service_id)
+
+        with pytest.raises(InputValidationError, match="Invalid service ID"):
+            search_visits(make_access(1, 1), service_id=service_id)
 
 
 def test_get_client_visits_returns_empty_list(
