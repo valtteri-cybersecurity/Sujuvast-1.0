@@ -327,3 +327,45 @@ Behaviour changes, intended:
 On DSQL: not active. No DSQL connection can open (gate above), and agent A's
 engine guard will refuse every protected write on DSQL until A approves the
 timeout compensation (TO-01/TO-02).
+
+## 11. DSQL-LITE-03B closure (2026-12-12)
+
+**Tests.** The user ran the targeted PostgreSQL suite of DSQL-LITE-02B on the
+host: 629 passed, 0 failed, 525.22 s, four workers, no timeout changes, no
+skips. Approved by the user. The full backend regression and the remaining
+API tests run on the common integration base, not here.
+
+**Integration-ready commits on `dsql/backend`** (base `501d2e0`, in order):
+
+| Commit | Content |
+| --- | --- |
+| `a892801b2c9adbab6ed7fe46b38c97270261f01f` | engine setting `CARELOG_DB_ENGINE`, DSQL settings and connection rules |
+| `ec8928651cff1e4ae261a87cb7044b41a5ee3724` | security contract v1.1; `get_database_engine()` |
+| `b479cf8d14f6b321f99a957754b41c9f5179f3e5` | botocore token provider behind a closed gate; hash-pinned dependencies; C4 import test |
+| `a65fb4920e6469a7a02722d724f0c16c04043968` | N1: 19 business writes on `run_protected_transaction`; outcome tests section 8 (security A option B) |
+
+**Gates, all closed and pinned by tests:**
+`database_settings.DSQL_PRODUCTION_ENABLED = False`
+(`test_dsql_production_gate_is_shipped_closed`),
+`postgres_connection.DSQL_RUNTIME_PROVIDER_ENABLED = False`
+(`test_runtime_provider_gate_is_shipped_closed`),
+`PRODUCTION_APPROVED_ROOT_FINGERPRINTS = frozenset()`. The runtime gate is
+opened only together with, or after, agent A's engine guard in the three
+transaction runners; the production gate only after the release gate.
+
+**Parity migration, additional inputs:**
+- *Alias adapter* (PROFILE line, `carelog/profiles`, Kutsumanimimalli): the
+  DSQL baseline must carry `clients.profile_type` (v025) and every alias
+  column the PROFILE line adds before the baseline is cut. An alias column
+  that needs a UNIQUE or an index must not be `bytea` on DSQL (use the hex
+  pattern of §5 of this handover); encrypted values without an index can stay
+  `bytea`. The person adapter's columns stay as they are.
+- *Business adapter*: no module, table or design document with this name was
+  found in the code base at `501d2e0` or in `docs/`. Its schema effects are
+  OPEN; the owner of the business adapter must list its tables, columns,
+  unique keys and triggers before the parity migration is written.
+- The parity migration is written only after the DG, DF, PR-05 and MG probe
+  results of agent D and after F-R04 (agent A, v026); its number follows v026.
+
+**Not started, by instruction:** no speculative DSQL implementation before
+agent D's AWS results; no AWS operation; no merge.
