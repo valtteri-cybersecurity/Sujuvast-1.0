@@ -28,7 +28,8 @@ def select_client_visits(
     owner_user_id: int | None = None,
     status: str | None = None,
     start_date: date | None = None,
-    end_date: date | None = None
+    end_date: date | None = None,
+    service_id: int | None = None,
 ) -> list[dict]:
 
     # Newest first by the visit day (VISIT_DAY_SQL), then the planned week.
@@ -66,7 +67,7 @@ def select_client_visits(
 
     return _read_visits(
         cursor, sql, values, owner_user_id, status, start_date, end_date,
-        sort="newest", limit=None, offset=0,
+        sort="newest", limit=None, offset=0, service_id=service_id,
     )
 
 
@@ -80,6 +81,7 @@ def select_visit_summaries(
     owner_user_id: int | None,
     *,
     client_id: int | None,
+    service_id: int | None = None,
     status: str | None,
     start_date: date,
     end_date: date,
@@ -102,19 +104,23 @@ def select_visit_summaries(
 
     return _read_visits(
         cursor, sql, values, owner_user_id, status, start_date, end_date,
-        sort=sort, limit=limit, offset=offset,
+        sort=sort, limit=limit, offset=offset, service_id=service_id,
     )
 
 
 def _read_visits(
     cursor: Cursor, sql: str, values: list, owner_user_id: int | None,
     status: str | None, start_date: date | None, end_date: date | None,
-    *, sort: str, limit: int | None, offset: int,
+    *, sort: str, limit: int | None, offset: int, service_id: int | None = None,
 ) -> list[dict]:
     # With owner_user_id only the visits of that worker are returned
     if owner_user_id is not None:
         sql += " AND user_id = %s"
         values.append(owner_user_id)
+
+    if service_id is not None:
+        sql += " AND service_id = %s"
+        values.append(service_id)
 
     if status is not None:
         sql += " AND status = %s"

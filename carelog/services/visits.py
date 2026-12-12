@@ -663,7 +663,7 @@ def _search_dates(start_date: date | None, end_date: date | None) -> tuple[date,
 
 
 def search_visits(
-    access, *, client_id: int | None = None, status: str | None = None,
+    access, *, client_id: int | None = None, service_id: int | None = None, status: str | None = None,
     start_date: date | None = None, end_date: date | None = None,
     sort: str = "newest", limit: int = DEFAULT_SEARCH_LIMIT, offset: int = 0,
 ) -> list[dict]:
@@ -671,6 +671,9 @@ def search_visits(
     if client_id is not None:
         if type(client_id) is not int or not 1 <= client_id <= MAX_INT_VALUE:
             raise InputValidationError("Invalid client ID")
+    if service_id is not None:
+        if type(service_id) is not int or not 1 <= service_id <= MAX_INT_VALUE:
+            raise InputValidationError("Invalid service ID")
     _validate_visit_filters(status, start_date, end_date)
     start_date, end_date = _search_dates(start_date, end_date)
     if type(sort) is not str or sort not in VISIT_SORT_DIRECTIONS:
@@ -693,7 +696,7 @@ def search_visits(
 
         return select_visit_summaries(
             cursor, actor["organization_id"], owner_user_id,
-            client_id=client_id, status=status, start_date=start_date,
+            client_id=client_id, service_id=service_id, status=status, start_date=start_date,
             end_date=end_date, sort=sort, limit=limit, offset=offset,
         )
 
@@ -711,7 +714,8 @@ def get_client_visits(
     user_id: int | None = None,
     status: str | None = None,
     start_date: date | None = None,
-    end_date: date | None = None
+    end_date: date | None = None,
+    service_id: int | None = None,
 ) -> list[dict]:
 
     # A worker gets only their own visits of the client. An admin gets
@@ -734,9 +738,16 @@ def get_client_visits(
     if client_id <= 0:
         raise InputValidationError("Client ID must be positive")
 
+    if service_id is not None:
+        if type(service_id) is not int or not 1 <= service_id <= MAX_INT_VALUE:
+            raise InputValidationError("Invalid service ID")
+
     _validate_visit_filters(status, start_date, end_date)
 
     filters = {}
+
+    if service_id is not None:
+        filters["service_id"] = service_id
 
     if status is not None:
         filters["status"] = status

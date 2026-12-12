@@ -104,6 +104,101 @@ def test_search_filters_and_minimal_response(api_client, as_user, visit_db, user
         assert set(row) == set(all_rows[0])
 
 
+def test_service_filter_includes_history_and_combines_with_other_filters(
+    api_client, as_user, visit_db, user_ids
+):
+    worker = user_ids["worker"]
+    organization_id = user_ids.organization_id
+    archived_client = insert_client(visit_db, worker)
+    active_client = insert_client(visit_db, worker)
+    first_service = insert_service(visit_db, worker)
+    second_service = insert_service(visit_db, worker)
+    foreign_organization = insert_organization(visit_db, "Other service org")
+    insert_membership(visit_db, foreign_organization, worker)
+    foreign_client = insert_client(visit_db, worker, foreign_organization)
+    foreign_service = insert_service(visit_db, worker, foreign_organization)
+
+    first_history = add_visit(
+        visit_db, organization_id, worker, archived_client, first_service,
+        status="completed", completed_date=date(2026, 12, 14),
+    )
+    first_planned = add_visit(
+        visit_db, organization_id, worker, active_client, first_service,
+        planned_date=date(2026, 12, 12),
+    )
+    second_history = add_visit(
+        visit_db, organization_id, worker, active_client, second_service,
+        status="completed", completed_date=date(2026, 12, 10),
+    )
+    add_visit(
+        visit_db, foreign_organization, worker, foreign_client, foreign_service,
+        planned_date=date(2026, 12, 11),
+    )
+    visit_db.execute(
+        "UPDATE clients SET archived_at = CURRENT_TIMESTAMP WHERE id = %s",
+        (archived_client,),
+    )
+
+    with as_user(worker):
+        assert visit_ids(search(api_client, service_id=first_service, **DECEMBER)) == [
+            first_history, first_planned,
+        ]
+        assert visit_ids(search(api_client, client_id=active_client, service_id=first_service,
+                                **DECEMBER)) == [first_planned]
+        assert visit_ids(search(api_client, status="completed", service_id=second_service,
+                                **DECEMBER)) == [second_history]
+        assert search(api_client, service_id=foreign_service, **DECEMBER) == []
+        assert search(api_client, client_id=active_client, service_id=foreign_service, **DECEMBER) == []
+        assert search(api_client, client_id=foreign_client, service_id=first_service, **DECEMBER) == []
+        missing_service = max(first_service, second_service, foreign_service) + 1
+        assert search(api_client, service_id=missing_service, **DECEMBER) == []
+        response = api_client.get(
+            f"/api/v1/clients/{active_client}/visits", params={"service_id": first_service}
+        )
+        assert response.status_code == 200
+        assert visit_ids(response.json()) == [first_planned]
+        response = api_client.get(
+            f"/api/v1/clients/{active_client}/visits", params={"service_id": foreign_service}
+        )
+        assert response.status_code == 200
+        assert response.json() == []
+        for invalid_service in ("0", "2147483648", "PrivateProbe"):
+            response = api_client.get(
+                f"/api/v1/clients/{active_client}/visits",
+                params={"service_id": invalid_service},
+            )
+            assert response.status_code == 422
+            assert response.json() == {"detail": "Invalid input"}
+
+
+def test_service_filter_is_applied_before_pagination(api_client, as_user, visit_db, user_ids):
+    worker = user_ids["worker"]
+    organization_id = user_ids.organization_id
+    client_id = insert_client(visit_db, worker)
+    selected_service = insert_service(visit_db, worker)
+    other_service = insert_service(visit_db, worker)
+    selected_ids = []
+    for day in (10, 12, 14):
+        visit_id = add_visit(
+            visit_db, organization_id, worker, client_id, selected_service,
+            planned_date=date(2026, 12, day),
+        )
+        selected_ids.append(visit_id)
+    add_visit(
+        visit_db, organization_id, worker, client_id, other_service,
+        planned_date=date(2026, 12, 11),
+    )
+
+    with as_user(worker):
+        first_page = search(api_client, service_id=selected_service, limit=2, **DECEMBER)
+        second_page = search(api_client, service_id=selected_service, limit=2, offset=2,
+                             **DECEMBER)
+        assert visit_ids(first_page) == selected_ids[2:0:-1]
+        assert visit_ids(second_page) == selected_ids[:1]
+        assert search(api_client, service_id=selected_service, limit=2, offset=3,
+                      **DECEMBER) == []
+
+
 def test_date_filters_use_local_time_and_week_overlap(api_client, as_user, visit_db, user_ids):
     worker = user_ids["worker"]
     common = (visit_db, user_ids.organization_id, worker,
@@ -203,8 +298,26 @@ def test_organization_and_worker_visibility(api_client, as_user, visit_db, user_
     with as_user(worker, first_org):
         assert visit_ids(search(api_client, **DECEMBER)) == [own]
         assert visit_ids(search(api_client, client_id=local_client, **DECEMBER)) == [own]
+        assert visit_ids(search(api_client, service_id=local_service, **DECEMBER)) == [own]
+        response = api_client.get(
+            f"/api/v1/clients/{local_client}/visits", params={"service_id": local_service}
+        )
+        assert response.status_code == 200
+        assert visit_ids(response.json()) == [own]
     with as_user(admin, first_org):
         assert visit_ids(search(api_client, **DECEMBER)) == [coworker, own]
+        assert visit_ids(search(api_client, service_id=local_service, **DECEMBER)) == [coworker, own]
+        assert search(api_client, service_id=foreign_service, **DECEMBER) == []
+        response = api_client.get(
+            f"/api/v1/clients/{local_client}/visits", params={"service_id": local_service}
+        )
+        assert response.status_code == 200
+        assert visit_ids(response.json()) == [coworker, own]
+        response = api_client.get(
+            f"/api/v1/clients/{local_client}/visits", params={"service_id": foreign_service}
+        )
+        assert response.status_code == 200
+        assert response.json() == []
         missing = max(local_client, foreign_client) + 1
         assert search(api_client, client_id=foreign_client, **DECEMBER) == []
         assert search(api_client, client_id=missing, **DECEMBER) == []
@@ -234,6 +347,8 @@ def test_search_requires_authentication(api_client):
 
 @pytest.mark.parametrize("params", [
     {"client_id": "0"}, {"client_id": "2147483648"},
+    {"service_id": "0"}, {"service_id": "2147483648"},
+    {"service_id": "PrivateProbe"},
     {"status": "PrivateProbe"}, {"start_date": "PrivateProbe"},
     {"start_date": "2026-12-02", "end_date": "2026-12-01"},
     {"start_date": "2024-01-01", "end_date": "2025-01-01"},
