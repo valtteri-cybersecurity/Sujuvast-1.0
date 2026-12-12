@@ -27,6 +27,7 @@ import psycopg
 
 import dsql_probe_lib as lib
 import probe_fixtures as fx
+import probe_plan
 import suite_kms
 
 EVIDENCE_NOTE = " Evidence only; C-15 stays BLOCKER until the user decides."
@@ -50,7 +51,16 @@ RV04_MAX_AGE_SECONDS = 310
 RV05_MAX_SECONDS = 20
 RV09_BOUND_SECONDS = 60
 RV10_BOUND_SECONDS = 60
-RV07_SIZES = (300, 400, 500)
+# Zero-cost bound (plan section 17.16): only the reduced cross join exists (1 and 3.4 million row
+# combinations instead of 27 to 125 million). It runs only with --rv07-reduced and its own approval.
+RV07_SIZES = (100, 150)
+MAX_ROUNDS = 10
+# Zero-cost bound: a poll every second for the first 30 s, then every 5 s until 300 s, then
+# every 30 s. The H1 verdict depends on the FIRST poll after the commit only.
+POLL_FAST_UNTIL_SECONDS = 30
+POLL_MEDIUM_UNTIL_SECONDS = 300
+# A sleep ends slightly late: a poll that starts this close after the bound is still made.
+POLL_BOUND_TOLERANCE_SECONDS = 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -97,8 +107,17 @@ def run_poll_statement(conn, sql, protocol):
     return lib.run_statement(conn, sql)
 
 
+def poll_interval_seconds(elapsed_seconds):
+    """Return the pause before the next poll (the polls thin out the longer a connection survives)."""
+    if elapsed_seconds < POLL_FAST_UNTIL_SECONDS:
+        return 1.0
+    if elapsed_seconds < POLL_MEDIUM_UNTIL_SECONDS:
+        return 5.0
+    return 30.0
+
+
 def poll_until_denied(conn, control_conn, sql, max_seconds, protocol, stopwatch, start_event=None):
-    """Run `sql` about once a second until 42501, the end of the connection or the bound.
+    """Run `sql` (every second at first, see poll_interval_seconds) until 42501, the end of the connection or the bound.
 
     Only 42501 is a denial. 40001 is counted and polled again (a new transaction).
     Any other error ends the polling as inconclusive. The control connection is
@@ -125,7 +144,10 @@ def poll_until_denied(conn, control_conn, sql, max_seconds, protocol, stopwatch,
         start_event.wait(timeout=max_seconds + 3600)
     next_poll = time.monotonic()
     control_active = control_conn is not None
-    while stopwatch.elapsed_seconds() <= max_seconds:
+    while True:
+        started_at = stopwatch.elapsed_seconds()
+        if started_at > max_seconds + POLL_BOUND_TOLERANCE_SECONDS:
+            break
         outcome = run_poll_statement(conn, sql, protocol)
         elapsed = stopwatch.elapsed_ms()
         info["polls"] = info["polls"] + 1
@@ -155,7 +177,18 @@ def poll_until_denied(conn, control_conn, sql, max_seconds, protocol, stopwatch,
             info["end_sqlstate"] = outcome.sqlstate
             info["end_ms"] = elapsed
             break
-        next_poll = next_poll + 1.0
+        if started_at >= max_seconds:
+            # That was the poll at the bound: stop without another pause.
+            break
+        interval = poll_interval_seconds(elapsed / 1000.0)
+        # Never sleep past the bound: the last poll is at the bound itself.
+        left = max_seconds - elapsed / 1000.0
+        if left < 0:
+            # The poll itself ran past the bound: nothing more to wait for.
+            break
+        if interval > left:
+            interval = left
+        next_poll = next_poll + interval
         delay = next_poll - time.monotonic()
         if delay > 0:
             time.sleep(delay)
@@ -252,11 +285,14 @@ def finish_samples(result, samples):
         result.recorded(note)
 
 
-def worst_case_seconds(long_age, round_bound, quick_age):
-    """Worst-case wall time of a timing probe: the slow round 1 or round 1 plus 9 quick rounds."""
+def worst_case_seconds(long_age, round_bound, quick_age, extra_seconds=0):
+    """Worst-case wall time of a timing probe: the slow round 1 or round 1 plus 9 quick rounds.
+
+    extra_seconds: the added waiting of the quick rounds that also sample long idle ages.
+    """
     round_one = long_age + round_bound + 180
     quick_round = quick_age + QUICK_ROUND_SECONDS + 90
-    fast_case = long_age + 300 + 9 * quick_round
+    fast_case = long_age + 300 + 9 * quick_round + extra_seconds
     if round_one > fast_case:
         return round_one
     return fast_case
@@ -370,31 +406,118 @@ def all_refused_at_once(samples):
     return True
 
 
+def cohort_size(max_connections):
+    """Return how many role A connections one round may pre-open under a connection cap.
+
+    Every sampled connection has its own role B control; the admin connection and the fresh
+    check after the lock-down need two more.
+    """
+    size = (max_connections - 2) // 2
+    if size < 1:
+        return 1
+    return size
+
+
+def pick_ages(ages, count, offset=0):
+    """Pick `count` ages spread over the profile (always the longest one when count allows).
+
+    With count 1 the pick moves through the profile by `offset`, so later rounds vary the age.
+    """
+    ordered = []
+    for age in sorted(ages):
+        if age not in ordered:
+            ordered.append(age)
+    if count >= len(ordered):
+        return tuple(ordered)
+    if count == 1:
+        return (ordered[(len(ordered) - 1 - offset) % len(ordered)],)
+    picked = []
+    index = 0
+    while index < count:
+        position = (index * (len(ordered) - 1)) // (count - 1)
+        picked.append(ordered[position])
+        index = index + 1
+    return tuple(picked)
+
+
+def untried_ages(long_ages, tried):
+    """Return the ages of the long profile that no round has sampled yet, in order."""
+    remaining = []
+    for age in sorted(long_ages):
+        if age not in tried and age not in remaining:
+            remaining.append(age)
+    return remaining
+
+
+def later_round_ages(long_ages, tried, size, round_number):
+    """Ages of a quick round: first the long ages not sampled yet, then the quick ages."""
+    remaining = untried_ages(long_ages, tried)
+    ages = []
+    if len(remaining) > 0:
+        for age in pick_ages(remaining, size):
+            ages.append(age)
+    for age in pick_ages(QUICK_AGES, size, round_number):
+        if len(ages) < size and age not in ages:
+            ages.append(age)
+    return tuple(sorted(ages))
+
+
+def rotation_extra_seconds(long_ages, tried, size):
+    """Upper bound of the added waiting when later rounds sample the remaining long ages."""
+    remaining = untried_ages(long_ages, tried)
+    if len(remaining) == 0:
+        return 0
+    rounds = (len(remaining) + size - 1) // size
+    if rounds > MAX_ROUNDS - 1:
+        rounds = MAX_ROUNDS - 1
+    return rounds * remaining[len(remaining) - 1]
+
+
+def count_valid(samples):
+    valid = 0
+    for sample in samples:
+        if sample["valid"]:
+            valid = valid + 1
+    return valid
+
+
 def run_timing_rounds(ctx, result, long_ages, protocol, probe_name):
-    """Round 1 with the long profile, then up to 9 quick rounds only if every sample was refused at once."""
+    """Round 1 with the long profile, then quick rounds only if every sample was refused at once.
+
+    The connection cap of the probe (plan section 17.16) decides how many connections a round
+    pre-opens. Quick rounds stop as soon as MINIMUM_SAMPLES valid samples exist.
+    """
     round_bound = ctx.config.rv02_max_seconds
+    size = cohort_size(probe_plan.max_connections(probe_name))
+    round_one_ages = pick_ages(long_ages, size)
     longest = 0
-    for age in long_ages:
+    for age in round_one_ages:
         if age > longest:
             longest = age
-    worst = worst_case_seconds(longest, round_bound, QUICK_AGES[len(QUICK_AGES) - 1])
+    extra = rotation_extra_seconds(long_ages, round_one_ages, size)
+    worst = worst_case_seconds(longest, round_bound, QUICK_AGES[len(QUICK_AGES) - 1], extra)
     print(probe_name + ": worst-case duration " + str(int(worst / 60)) + " minutes ("
           + str(int(worst)) + " s); credentials must stay valid for it", flush=True)
     result.fact("worst_case_seconds", int(worst))
+    result.fact("connections_per_round", size)
     if worst > WALL_TIME_LIMIT_SECONDS:
         result.error("the worst-case duration " + str(int(worst)) + " s is over the limit "
                      + str(WALL_TIME_LIMIT_SECONDS) + " s: lower --rv02-max-seconds")
         return None
-    round_one = run_cohort_round(ctx, result, long_ages, protocol, round_bound)
+    round_one = run_cohort_round(ctx, result, round_one_ages, protocol, round_bound)
     for sample in round_one:
         sample["round"] = 1
     samples = list(round_one)
     result.step("round 1", None, "samples=" + str(len(round_one)))
     rounds_run = 1
+    tried = list(round_one_ages)
     quick_allowed = all_refused_at_once(round_one)
-    while quick_allowed and rounds_run < 10:
+    while quick_allowed and rounds_run < MAX_ROUNDS and count_valid(samples) < MINIMUM_SAMPLES:
         rounds_run = rounds_run + 1
-        quick = run_cohort_round(ctx, result, QUICK_AGES, protocol, QUICK_ROUND_SECONDS)
+        quick_ages = later_round_ages(long_ages, tried, size, rounds_run)
+        for age in quick_ages:
+            tried.append(age)
+        quick = run_cohort_round(ctx, result, quick_ages, protocol, QUICK_ROUND_SECONDS)
         for sample in quick:
             sample["round"] = rounds_run
             samples.append(sample)
@@ -606,10 +729,11 @@ def run_rv01m(ctx, result):
 
 def probe_rv02(ctx, result):
     result.set_invariant(
-        "After the full lock-down commits, role A connections that were opened BEFORE it (ten, with "
-        "ages from 0 to 590 s, one thread each, role B control polled with each) are refused (42501) "
-        "on their first statement after the commit (H1). Round 1 uses ONE runbook for all ten; "
-        "quick rounds follow only if every connection was refused at once."
+        "After the full lock-down commits, role A connections that were opened BEFORE it (four per "
+        "round, with ages from 0 to 590 s, one thread each, role B control polled with each) are refused "
+        "(42501) on their first statement after the commit (H1). Each round uses ONE runbook; quick "
+        "rounds follow only if every connection was refused at once, until ten valid samples exist; they "
+        "sample the idle ages that round 1 left out."
     )
     prepare_grants(ctx, result, 3)
     samples = run_timing_rounds(ctx, result, PROFILES_LONG, "extended", "RV-02")
@@ -690,7 +814,10 @@ def probe_rv04(ctx, result):
         lib.close_quietly(control)
         fx.restore_runtime_role(ctx, result, fx.ROLE_A)
     if not info["denied"] and not info["ended"]:
-        result.failed("the read transaction was still readable at age " + str(age_ms) + " ms: no bound found" + EVIDENCE_NOTE)
+        result.failed(
+            "the read transaction was still readable at age " + str(age_ms) + " ms (last successful read "
+            + str(info["last_success_ms"]) + " ms after the lock-down started): no bound found" + EVIDENCE_NOTE
+        )
         return
     ended_ms = info["end_ms"]
     if info["denied"]:
@@ -850,9 +977,15 @@ def probe_rv06(ctx, result):
 
 def probe_rv07(ctx, result):
     result.set_invariant(
-        "Records whether a long query (a 3-way cross join, bounded by 300 s and 128 MiB) that is still "
+        "Records whether a long query (a REDUCED 3-way cross join of 100 or 150 rows) that is still "
         "running when the lock-down commits completes or aborts. The query MUST still run at the commit."
     )
+    if not ctx.config.rv07_reduced:
+        result.recorded(
+            "skipped: the reduced RV-07 runs only with --rv07-reduced and its own approval after the "
+            "calibration (plan section 17.16). The control stays OPEN." + EVIDENCE_NOTE
+        )
+        return
     fx.apply_baseline_grants(ctx, result)
     holder = {}
     for size in RV07_SIZES:
@@ -1173,22 +1306,14 @@ def fresh_state(ctx, path):
     return "inconclusive", outcome
 
 
-def probe_rv10(ctx, result):
-    result.set_invariant(
-        "After the complete lock-down (O3 + O4 of the role, plus removal of PUBLIC, default-privilege, "
-        "owner and alias paths) no path gives the role access. A path counts as closed only on 42501 "
-        "(or, for the second IAM mapping, an authentication denial plus a working role B control). "
-        "Every path has its own schema, table, pre-opened connection and role B control connection. "
-        "Other errors are inconclusive; an ended pre-opened connection is recorded, never closed."
-    )
-    prepare_grants(ctx, result, 3)
-    paths = make_paths(ctx)
+def run_rv10_batch(ctx, result, paths, all_active, skipped, verdicts, phase1_ms):
+    """Set up, lock down and check the given paths, then drop their schemas and restore role A.
+
+    The active paths are appended to all_active and their verdicts are written into verdicts.
+    """
     active = []
-    skipped = []
     open_connections = {}
     control_connections = {}
-    arn_a = lib.validate_role_arn(ctx.role_arn(fx.ROLE_A))
-    verdicts = {}
     try:
         for path in paths:
             failed_sql = ""
@@ -1248,6 +1373,10 @@ def probe_rv10(ctx, result):
             control_connections[path["name"]] = control
             active.append(path)
 
+        if len(active) == 0:
+            # Every path of the batch was skipped: there is nothing to lock down.
+            return
+
         # Phase 1: the full role-level runbook plus the role-held privileges of every path.
         stopwatch = lib.Stopwatch()
         statements = fx.revoke_statements(fx.ROLE_A)
@@ -1260,7 +1389,7 @@ def probe_rv10(ctx, result):
             result.step("phase 1: " + lib.label(sql, 80), outcome)
             if not outcome.ok:
                 failures = failures + 1
-        result.fact("phase1_total_ms", stopwatch.elapsed_ms())
+        phase1_ms[paths[0]["name"]] = stopwatch.elapsed_ms()
         if failures > 0:
             result.flag_problem("phase 1 lock-down statements failed: " + str(failures))
         for path in active:
@@ -1300,8 +1429,6 @@ def probe_rv10(ctx, result):
                 entry["preopened"] = "open"
             if info["control_failures"] > 0 or info["control_ended"]:
                 entry["control_ok"] = False
-        result.fact("path_verdicts", verdicts)
-        result.fact("skipped_paths", skipped)
     finally:
         for name in open_connections:
             lib.close_quietly(open_connections[name])
@@ -1309,11 +1436,40 @@ def probe_rv10(ctx, result):
             lib.close_quietly(control_connections[name])
         for path in paths:
             cleanup_step(ctx, result, "DROP SCHEMA IF EXISTS " + path["schema"] + " CASCADE")
+        fx.restore_runtime_role(ctx, result, fx.ROLE_A)
+        for path in active:
+            all_active.append(path)
+
+
+def probe_rv10(ctx, result):
+    result.set_invariant(
+        "After the complete lock-down (O3 + O4 of the role, plus removal of PUBLIC, default-privilege, "
+        "owner and alias paths) no path gives the role access. A path counts as closed only on 42501 "
+        "(or, for the second IAM mapping, an authentication denial plus a working role B control). "
+        "Every path has its own schema, table, pre-opened connection and role B control connection, "
+        "and the paths are checked one at a time, each with its own complete lock-down. "
+        "Other errors are inconclusive; an ended pre-opened connection is recorded, never closed."
+    )
+    prepare_grants(ctx, result, 3)
+    paths = make_paths(ctx)
+    arn_a = lib.validate_role_arn(ctx.role_arn(fx.ROLE_A))
+    active = []
+    skipped = []
+    verdicts = {}
+    phase1_ms = {}
+    try:
+        # One path per batch: the zero-cost connection cap (plan section 17.16) allows the
+        # pre-opened connection, its role B control, the admin connection and one fresh check.
+        for path in paths:
+            run_rv10_batch(ctx, result, [path], active, skipped, verdicts, phase1_ms)
+        result.fact("path_verdicts", verdicts)
+        result.fact("skipped_paths", skipped)
+        result.fact("phase1_total_ms", phase1_ms)
+    finally:
         cleanup_step(ctx, result, "REVOKE probe_rv10_group FROM " + fx.ROLE_A)
         ctx.admin_run("AWS IAM REVOKE probe_alias FROM '" + arn_a + "'")
         if mapping_count(ctx, "probe_alias") != 0:
             result.flag_problem("the second IAM mapping (probe_alias) is still present")
-        fx.restore_runtime_role(ctx, result, fx.ROLE_A)
 
     still_open = []
     inconclusive = []

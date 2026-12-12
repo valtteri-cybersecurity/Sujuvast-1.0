@@ -5,12 +5,15 @@ psycopg.Error with a class level `sqlstate`, because the library reads
 `error.sqlstate`.
 """
 
+import datetime
 import time
 
 import psycopg
 
+import cost_gate
 import dsql_probe_lib as lib
 import probe_fixtures as fx
+import probe_plan
 
 ACCOUNT = "123456789012"
 OTHER_ACCOUNT = "210987654321"
@@ -276,3 +279,41 @@ def admin_sql_starting_with(ctx, prefix):
         if sql.startswith(prefix):
             found.append(sql)
     return found
+
+
+# ---------------------------------------------------------------------------
+# Budget ledger for the tests of run_probes.main
+# ---------------------------------------------------------------------------
+
+TEST_TODAY = datetime.date(2026, 12, 12)
+TEST_PRICES = {"connect": 0.5, "read": 0.5, "write": 1.0, "ddl": 2.0}
+
+
+def make_calibrated_ledger(cluster_id, u0=0.0):
+    """Return a ledger of TEST_TODAY whose calibration is recorded and whose phase P1C is closed."""
+    ledger = cost_gate.new_ledger(u0, TEST_TODAY, cluster_id)
+    ledger["calibration"]["state"] = cost_gate.CALIBRATION_RECORDED
+    ledger["calibration"]["d"] = dict(TEST_PRICES)
+    ledger["calibration"]["counts"] = {"connect": 6, "read": 30, "write": 30, "ddl": 11, "other": 0}
+    ledger["closed_phases"][cost_gate.CALIBRATION_PHASE] = {"closed_at": "test"}
+    return ledger
+
+
+def write_approved_ledger(cluster_id, phase, probe_ids=None, optional_ids=None):
+    """Save a ledger in which every earlier phase is closed and `phase` is approved for TEST_TODAY."""
+    ledger = make_calibrated_ledger(cluster_id)
+    for name in cost_gate.earlier_phases(phase):
+        ledger["closed_phases"][name] = {"closed_at": "test"}
+    if phase == cost_gate.CALIBRATION_PHASE:
+        ledger["calibration"] = {"state": cost_gate.CALIBRATION_NONE, "counts": {}, "d": {}, "idle_metered": False}
+        ledger["closed_phases"] = {}
+    if optional_ids is None:
+        optional_ids = []
+    if probe_ids is None:
+        probe_ids = probe_plan.phase_probe_ids(phase, (probe_plan.STATE_ACTIVE,))
+        for probe_id in optional_ids:
+            probe_ids.append(probe_id)
+    caps = probe_plan.approval_caps(probe_ids)
+    cost_gate.add_approval(ledger, phase, probe_ids, optional_ids, caps, 0.0, 0.0, TEST_TODAY)
+    cost_gate.save_ledger(ledger)
+    return ledger

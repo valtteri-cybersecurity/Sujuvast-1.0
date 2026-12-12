@@ -12,6 +12,7 @@ from probe_test_fakes import ACCOUNT
 from probe_test_fakes import ARN_A
 from probe_test_fakes import ARN_B
 from probe_test_fakes import OTHER_ACCOUNT
+from probe_test_fakes import write_approved_ledger
 
 CLUSTER_ID = "abcdefghijklmnop"
 ENDPOINT = CLUSTER_ID + ".dsql.eu-north-1.on.aws"
@@ -45,7 +46,8 @@ def recorder(monkeypatch):
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    """A temporary results root, a root certificate file and the valid option set."""
+    """A temporary results root, a root certificate file, an approved budget ledger and the valid option set."""
+    write_approved_ledger(CLUSTER_ID, "P1")
     results_root = os.path.realpath(os.path.join(str(tmp_path), "results"))
     monkeypatch.setattr(run_probes, "RESULTS_ROOT", results_root)
     cert = os.path.join(str(tmp_path), "root.pem")
@@ -59,6 +61,7 @@ def env(monkeypatch, tmp_path):
         "--root-cert": [cert],
         "--confirm-account": [ACCOUNT],
         "--i-have-approval": [],
+        "--phase": ["P1"],
         "--suite": ["setup"],
         "--results-dir": [os.path.join(results_root, "run1")],
     }
@@ -275,11 +278,33 @@ def test_role_arn_of_another_account_is_refused(monkeypatch, recorder, env, caps
     assert recorder.open_calls == []
 
 
-def test_kms_suite_needs_the_outage_flag(monkeypatch, recorder, env, capsys):
+def test_kms_and_limits_suites_and_suite_all_are_always_refused(monkeypatch, recorder, env, capsys):
+    """RV-11 and LM-01 are removed from the zero-cost plan; no flag brings them back."""
     assert_refused(
         monkeypatch, capsys, recorder, env, {"--suite": ["kms"]},
-        "--allow-cluster-outage is required", 0,
+        "kms suite (RV-11) is removed from the active plan", 0,
     )
+    assert_refused(
+        monkeypatch, capsys, recorder, env, {"--suite": ["limits"]},
+        "limits suite (LM-01) is removed from the active plan", 0,
+    )
+    assert_refused(
+        monkeypatch, capsys, recorder, env, {"--suite": ["all"]},
+        "--suite all mixes the phases", 0,
+    )
+
+
+def test_the_old_kms_flags_do_not_exist_any_more(monkeypatch, recorder, env, capsys):
+    for option in ("--allow-cluster-outage", "--kms-key-id"):
+        changes = {"--suite": ["kms"], option: []}
+        if option == "--kms-key-id":
+            changes[option] = ["some-key"]
+        code = run_main(monkeypatch, build_argv(env, changes))
+        captured = capsys.readouterr()
+        assert code == 2
+        assert "unrecognized arguments" in captured.err
+    assert recorder.aws_calls == []
+    assert recorder.open_calls == []
 
 
 def test_results_dir_outside_the_results_root_is_refused(monkeypatch, recorder, env, capsys):
@@ -328,12 +353,14 @@ def test_results_dir_check_accepts_the_root_and_children(monkeypatch, env):
 
 
 def test_valid_arguments_pass_the_gate_with_one_identity_call(monkeypatch, recorder, env, capsys):
-    """A complete valid call reaches the probe loop; with no probe selected nothing connects."""
+    """A complete valid call reaches the probe loop; with no probe registered nothing connects."""
+    write_approved_ledger(CLUSTER_ID, "P2")
+    monkeypatch.setitem(run_probes.SUITE_PROBES, "catalog", ())
     changes = {
         "--runtime-a-role-arn": [ARN_A],
         "--runtime-b-role-arn": [ARN_B],
-        "--suite": ["limits"],
-        "--probe-ids": ["NO-SUCH-PROBE"],
+        "--phase": ["P2"],
+        "--suite": ["catalog"],
     }
 
     def fake_marker_present(ctx):
@@ -356,7 +383,8 @@ def test_suite_other_than_setup_refuses_without_the_marker(monkeypatch, recorder
         return False
 
     monkeypatch.setattr(lib, "marker_present", fake_marker_present)
-    code = run_main(monkeypatch, build_argv(env, {"--suite": ["revocation"]}))
+    write_approved_ledger(CLUSTER_ID, "P5")
+    code = run_main(monkeypatch, build_argv(env, {"--suite": ["revocation"], "--phase": ["P5"]}))
     out = capsys.readouterr().out
     assert code == 2
     assert "needs probe.phase0_marker" in out

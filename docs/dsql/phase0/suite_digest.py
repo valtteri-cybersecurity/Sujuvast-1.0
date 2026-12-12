@@ -16,8 +16,10 @@ FALLBACK_TABLE = "probe.dg_fallback"
 BIG_TABLE = "probe.dg05_rows"
 ROUNDS = 5
 CONTROL_ROUNDS = 10
-BIG_ROWS = 1000
-LOOKUPS = 100
+# Zero-cost bound (plan section 17.16): 500 rows and 10 lookups per predicate. The verdict
+# comes from the EXPLAIN plan, not from the number of lookups.
+BIG_ROWS = 500
+LOOKUPS = 10
 BIG_CHUNK = 500
 
 
@@ -234,7 +236,7 @@ def probe_dg04(ctx, result):
 
 
 def seed_big_table(ctx, result):
-    """Create probe.dg05_rows with BIG_ROWS (1,000) rows and an index on d_hex."""
+    """Create probe.dg05_rows with BIG_ROWS rows and an index on d_hex."""
     ctx.admin_run("DROP TABLE IF EXISTS " + BIG_TABLE)
     create = ctx.admin_run(
         "CREATE TABLE " + BIG_TABLE + " (id bigint PRIMARY KEY, d bytea NOT NULL, d_hex text NOT NULL)"
@@ -275,10 +277,10 @@ def plan_text(ctx, result, label, sql, params):
 def probe_dg05(ctx, result):
     result.set_invariant(
         "The hex predicate d_hex = encode($1, 'hex') uses the index; the bytea predicate is "
-        "recorded for comparison. The cost of 100 lookups of unknown tokens on 1,000 rows is recorded (small on purpose: DPU cost)."
+        "recorded for comparison. The cost of 10 lookups of unknown tokens on 500 rows is recorded (small on purpose: DPU cost)."
     )
     if not seed_big_table(ctx, result):
-        result.error("could not build the 1,000 row table (generate_series or ASYNC index refused?)")
+        result.error("could not build the lookup table (generate_series or ASYNC index refused?)")
         return
     token = os.urandom(32)
     hex_sql = "SELECT id FROM " + BIG_TABLE + " WHERE d_hex = encode(%s::bytea, 'hex')"

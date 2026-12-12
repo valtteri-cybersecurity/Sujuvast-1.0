@@ -1,0 +1,153 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateTheOneTaggedClusterInStockholm",
+      "Effect": "Allow",
+      "Action": ["dsql:CreateCluster", "dsql:TagResource"],
+      "Resource": "arn:aws:dsql:eu-north-1:ACCOUNT_ID:cluster/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/purpose": "dsql-phase0",
+          "aws:RequestedRegion": "eu-north-1"
+        }
+      }
+    },
+    {
+      "Sid": "FirstClusterCreatesTheDsqlServiceLinkedRole",
+      "Effect": "Allow",
+      "Action": "iam:CreateServiceLinkedRole",
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/aws-service-role/dsql.amazonaws.com/AWSServiceRoleForAuroraDsql",
+      "Condition": {
+        "StringEquals": {
+          "iam:AWSServiceName": "dsql.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "UseAndDeleteTheOneCluster",
+      "Effect": "Allow",
+      "Action": [
+        "dsql:GetCluster",
+        "dsql:ListTagsForResource",
+        "dsql:DeleteCluster",
+        "dsql:DbConnectAdmin"
+      ],
+      "Resource": "CLUSTER_ARN",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/purpose": "dsql-phase0"
+        }
+      }
+    },
+    {
+      "Sid": "ListClustersToProveCleanup",
+      "Effect": "Allow",
+      "Action": "dsql:ListClusters",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "eu-north-1"
+        }
+      }
+    },
+    {
+      "Sid": "CreatePhase0RolesOnlyWithTheBoundary",
+      "Effect": "Allow",
+      "Action": ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy"],
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/dsql-phase0/*",
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "BOUNDARY_ARN"
+        }
+      }
+    },
+    {
+      "Sid": "ReadAssumeAndDeletePhase0Roles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole",
+        "iam:GetRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies",
+        "iam:DeleteRole",
+        "sts:AssumeRole"
+      ],
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/dsql-phase0/*"
+    },
+    {
+      "Sid": "ListRolesToProveCleanup",
+      "Effect": "Allow",
+      "Action": "iam:ListRoles",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ViewUsageAndCostInTheConsole",
+      "Effect": "Allow",
+      "Action": [
+        "billing:GetBillingData",
+        "billing:GetBillingViews",
+        "freetier:GetFreeTierUsage",
+        "budgets:ViewBudget",
+        "cloudwatch:ListMetrics",
+        "cloudwatch:GetMetricData",
+        "cloudwatch:GetMetricStatistics"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NeverMultiRegion",
+      "Effect": "Deny",
+      "Action": [
+        "dsql:PutMultiRegionProperties",
+        "dsql:PutWitnessRegion",
+        "dsql:AddPeerCluster"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NeverTheBilledExtras",
+      "Effect": "Deny",
+      "Action": [
+        "kms:CreateKey",
+        "kms:CreateAlias",
+        "ec2:CreateNatGateway",
+        "ec2:CreateVpcEndpoint",
+        "s3:CreateBucket",
+        "cloudtrail:CreateTrail",
+        "cloudtrail:PutEventSelectors",
+        "cloudwatch:PutDashboard",
+        "cloudwatch:PutMetricAlarm",
+        "cloudwatch:PutMetricStream",
+        "logs:CreateLogGroup",
+        "ce:*",
+        "backup:StartBackupJob",
+        "backup:PutBackupVault",
+        "backup:CreateBackupPlan"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NeverLoosenThePhase0Boundary",
+      "Effect": "Deny",
+      "Action": [
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:PutRolePermissionsBoundary",
+        "iam:AttachRolePolicy",
+        "iam:UpdateAssumeRolePolicy"
+      ],
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/dsql-phase0/*"
+    },
+    {
+      "Sid": "NeverChangeTheBoundaryPolicy",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicyVersion",
+        "iam:DeletePolicy"
+      ],
+      "Resource": "BOUNDARY_ARN"
+    }
+  ]
+}
