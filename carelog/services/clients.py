@@ -15,6 +15,8 @@ from carelog.services.authorization import authorize_read, authorize_write, vali
 from carelog.services.user_validation import is_admin
 from carelog.services.text_validation import reject_null_character
 from carelog.services.exceptions import AdminRequiredError, InputValidationError
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.services.profile_gate import require_business_profile
 
 
 def validate_postal_code(postal_code: str | None) -> str | None:
@@ -185,6 +187,8 @@ def add_client(
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can add clients")
 
+        require_business_profile(actor["organization_id"], CustomerOperation.CREATE)
+
         client_id = insert_client(cursor, actor["organization_id"], actor["id"], first_name, last_name, phone, email, street_address, postal_code, city, distance_from_home_km)
         return client_id
 
@@ -220,6 +224,7 @@ def get_client(access, client_id: int) -> dict | None:
         # Authorization, with the same cursor as the read below
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
 
         # Database operation
 
@@ -253,6 +258,7 @@ def get_clients(access) -> list[dict]:
         # Authorization, with the same cursor as the read below
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
 
         # Database operation
 
@@ -377,6 +383,8 @@ def update_client(access, client_id: int, changes: dict) -> bool:
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can update clients")
+
+        require_business_profile(actor["organization_id"], CustomerOperation.UPDATE)
 
         updated = update_client_record(
             cursor,

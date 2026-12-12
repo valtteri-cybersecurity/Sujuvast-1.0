@@ -25,6 +25,8 @@ from carelog.database.repositories.update_visit import (
     ALLOWED_FIELDS,
     update_visit_record,
 )
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.services.profile_gate import require_business_profile
 from carelog.services.exceptions import (
     AdminRequiredError,
     ClientNotFoundError,
@@ -789,6 +791,7 @@ def get_planned_visits(access, user_id: int | None = None) -> list[dict]:
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, user_id)
 
         visits = select_planned_visits(
@@ -869,6 +872,7 @@ def get_week_visits(
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, user_id)
 
         # Cancelled visits are asked for only when they are needed.

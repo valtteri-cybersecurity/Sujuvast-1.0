@@ -48,6 +48,8 @@ from carelog.security.session_service import SessionCommitUnknownError
 from carelog.security.session_service import SessionUnavailableError
 from carelog.services.authorization import CommitUnknownError
 from carelog.services.exceptions import (
+    AliasStorageUnavailableError,
+    CustomerProfileRefusedError,
     InactiveUserError,
     InvalidUserRoleError,
     UserNotFoundError,
@@ -411,6 +413,10 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(UserNotFoundError, user_not_found_handler)
     app.add_exception_handler(AdminRequiredError, forbidden_handler)
     app.add_exception_handler(OrganizationAccessDeniedError, forbidden_handler)
+    # A profile that this deployment or organization may not use, and an alias
+    # storage that does not exist yet. Both bodies are the fixed ones.
+    app.add_exception_handler(CustomerProfileRefusedError, forbidden_handler)
+    app.add_exception_handler(AliasStorageUnavailableError, service_unavailable_handler)
     # PlatformAccessDeniedError is a subclass: the same 403, stated here so that a
     # change of the hierarchy cannot turn it into something else.
     app.add_exception_handler(PlatformAccessDeniedError, forbidden_handler)

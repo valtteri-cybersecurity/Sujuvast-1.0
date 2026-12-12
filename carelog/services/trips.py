@@ -15,6 +15,8 @@ from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
 from carelog.services.user_validation import get_owner_filter
 from carelog.services.text_validation import reject_null_character
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.services.profile_gate import require_business_profile
 from carelog.services.exceptions import ClientNotFoundError, InputValidationError
 
 # The foreign keys of trips.client_id: to clients.id, and the one that keeps
@@ -237,6 +239,7 @@ def add_trip(
     # unknown commit result is never retried.
     def work(cursor):
         actor = authorize_write(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.WRITE_ROUTE_TEXT)
 
         try:
             trip_id = insert_trip(
@@ -292,6 +295,7 @@ def get_trip(access, trip_id: int) -> dict | None:
         # Authorization, with the same cursor as the read below
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
 
         trip = select_trip(cursor, actor["organization_id"], trip_id)
 
@@ -333,6 +337,7 @@ def get_trips(access, client_id: int) -> list[dict]:
         # Authorization, with the same cursor as the read below
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
 
         trips = select_trips(cursor, actor["organization_id"], client_id)
 
@@ -411,6 +416,7 @@ def update_trip(access, trip_id: int, changes: dict) -> bool:
     # unknown commit result is never retried.
     def work(cursor):
         actor = authorize_write(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.WRITE_ROUTE_TEXT)
 
         updated = update_trip_record(
             cursor,

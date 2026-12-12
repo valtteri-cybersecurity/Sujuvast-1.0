@@ -1,0 +1,75 @@
+"""The server side gate of the business (Nimimalli) customer profile.
+
+Every service that reads or writes person data of a customer (names, contact
+details, address, distance or route text) calls require_business_profile in
+its own transaction, after it has authorized the actor. The deployment policy
+of the process is the ceiling: under production-v1 the business profile is
+refused, so no request, role, industry or organization grant can activate it
+in a 1.0 production environment.
+
+Archiving a client and deleting a saved trip are not gated. They store no new
+content and return none, and they stay available for data minimisation.
+
+The database holds no profile type and no profile grant yet (the migrations
+belong to the database line), so every stored customer row is a business row.
+"""
+
+from carelog.profiles.errors import ProfileDeniedError
+from carelog.profiles.policies import OrganizationProfilePolicy
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.profiles.profile_types import ProfileType
+from carelog.services.exceptions import CustomerProfileRefusedError
+from carelog.services.profile_runtime import build_profile_resolver
+
+# The only customer rows of the current schema are business rows, so every
+# organization holds this grant until a grant table exists. The deployment
+# policy still decides: a grant never widens it. The alias profile is not
+# granted here, so it stays refused for every organization.
+LEGACY_ORGANIZATION_GRANT = frozenset({ProfileType.PERSON})
+
+# The message is fixed: it names no profile, organization or policy.
+PROFILE_REFUSED_ERROR = "Customer profile is not available"
+
+
+def load_organization_profile_policy(
+    organization_id: int,
+) -> OrganizationProfilePolicy:
+    """Return the profiles granted to one organization.
+
+    The grant table of the database replaces this function when it exists.
+    """
+    return OrganizationProfilePolicy(
+        organization_id=organization_id,
+        allowed_profiles=LEGACY_ORGANIZATION_GRANT,
+    )
+
+
+def require_business_profile(
+    organization_id: int, operation: CustomerOperation
+) -> None:
+    """Refuse the operation unless the business profile may be used.
+
+    organization_id is the one of the authorized actor, never one of a
+    request. Raises CustomerProfileRefusedError, and ConfigurationError when
+    the runtime mode or the profile policy of the process is missing or not
+    allowed. Both refuse the operation.
+    """
+    resolver = build_profile_resolver()
+    organization_policy = load_organization_profile_policy(organization_id)
+
+    try:
+        if operation is CustomerOperation.CREATE:
+            resolver.resolve_new_customer(
+                requested_profile=ProfileType.PERSON,
+                organization_id=organization_id,
+                organization_policy=organization_policy,
+            )
+        else:
+            resolver.resolve_profile_operation(
+                requested_profile=ProfileType.PERSON,
+                operation=operation,
+                organization_id=organization_id,
+                organization_policy=organization_policy,
+            )
+    except ProfileDeniedError:
+        raise CustomerProfileRefusedError(PROFILE_REFUSED_ERROR) from None

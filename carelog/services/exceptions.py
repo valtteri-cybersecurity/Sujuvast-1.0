@@ -31,6 +31,20 @@ class InputValidationError(ValueError):
     pass
 
 
+# Raised when the customer profile that an operation needs may not be used in
+# this deployment or organization (carelog/services/profile_gate.py). The
+# message is fixed.
+class CustomerProfileRefusedError(PermissionError):
+    pass
+
+
+# Raised when the protected storage of the alias nickname is not available: no
+# approved encryption or storage exists. Nothing was saved. The message is
+# fixed.
+class AliasStorageUnavailableError(RuntimeError):
+    pass
+
+
 # Raised when a record refers to a client that does not exist.
 class ClientNotFoundError(ValueError):
     pass

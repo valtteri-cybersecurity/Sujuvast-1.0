@@ -17,7 +17,8 @@ A refusal raises ProfileFieldError (carelog/profiles/errors.py) with the same
 message text as the client service. The future service gate (I-07) translates
 it into InputValidationError, which the API answers with 422.
 
-Nothing here is wired into a route or a service yet.
+The client services still run their own copies of these checks. The gate of
+carelog/services/profile_gate.py decides whether they may run at all.
 """
 
 from collections.abc import Mapping

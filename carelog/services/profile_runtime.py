@@ -27,7 +27,8 @@ SEC-V1-05 exists, even though its validation rules exist
 (carelog/profiles/alias/alias_rules.py). The industry of an organization is not an
 input of anything here.
 
-Nothing here is wired into a route or a service yet.
+The services use it through carelog/services/profile_gate.py (business
+profile) and carelog/services/alias_clients.py (alias profile).
 """
 
 from collections.abc import Mapping

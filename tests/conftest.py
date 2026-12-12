@@ -19,6 +19,11 @@ from tests.postgres_helpers import insert_test_users
 # unless the environment already names a mode. Individual tests override it.
 os.environ.setdefault("CARELOG_ENV", "development")
 
+# The customer profile policy is mandatory too. The services of the business
+# profile are allowed only under the development policy. The tests of the
+# production refusal set the production policy themselves.
+os.environ.setdefault("CARELOG_CUSTOMER_PROFILE_POLICY", "development")
+
 
 # PostgreSQL fixtures. Every test gets its own temporary database named
 # carelog_test_*, which is dropped after the test. Use a separate,
