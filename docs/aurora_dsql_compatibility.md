@@ -1,5 +1,9 @@
 # CareLog ja Amazon Aurora DSQL – yhteensopivuusarvio
 
+> **Korvattu 11.12.2026:** ajantasainen analyysi on
+> `docs/dsql/DSQL-ARCH-01-compatibility.md`. Tämä tiedosto on säilytetty
+> historiaa varten, eikä sen johtopäätöksiin pidä enää nojata.
+
 Päivitetty 23.11.2026. Arvio koskee CareLogin PostgreSQL 16 -toteutusta
 (`carelog/database/postgres_*`, repositoryt ja service-kerros). Aurora DSQL:ään
 ei ole tehty käyttöönottoa eikä testejä; arvio perustuu AWS:n dokumentaatioon
