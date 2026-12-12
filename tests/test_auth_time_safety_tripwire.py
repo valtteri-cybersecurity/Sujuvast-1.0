@@ -856,9 +856,13 @@ TIME_USES = {
     SVC + "planning.py": {
         "get_overdue_planned_visits": [("datetime.now", 1, "BUSINESS", "business reference date")],
     },
+    SVC + "report_engine.py": {
+        "get_current_time": [("datetime.now", 1, "BUSINESS", "reference day of a report period; the data source authorizes the access separately")],
+    },
     SVC + "visits.py": {
         "validate_completed_times": [("datetime.now", 2, "BUSINESS", "business time checks of a visit")],
         "complete_visit": [("datetime.now", 1, "BUSINESS", "default completion date")],
+        "_search_dates": [("datetime.now", 1, "BUSINESS", "default month of a visit search; the access is authorized separately")],
     },
 }
 
