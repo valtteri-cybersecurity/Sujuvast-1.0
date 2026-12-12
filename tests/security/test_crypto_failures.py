@@ -1303,6 +1303,18 @@ def test_import_detector_finds_each_import_form(source):
 # code shape only through carelog.security.mfa_policy. Each entry is one exact
 # (file, name) pair, so a new use needs its own reviewed line.
 APPROVED_APPLICATION_LAYER_REFERENCES = [
+    # DSQL-LITE-02A: the application start installs the local security
+    # runtime of development and test on request. The API keeps the parts
+    # opaque: it names no key, provider or primitive, only the builder and its
+    # opt-in check, which refuse every production and staging mode.
+    (
+        "carelog/api/main.py",
+        "carelog.security.local_runtime.build_local_runtime_parts",
+    ),
+    (
+        "carelog/api/main.py",
+        "carelog.security.local_runtime.is_local_runtime_requested",
+    ),
     (
         "carelog/services/authorization.py",
         "carelog.security.security_context.SecurityContext",
