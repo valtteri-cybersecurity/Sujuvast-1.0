@@ -24,9 +24,13 @@
 # Every alias column has its own IS NOT NULL: a comparison with NULL is NULL,
 # and a CHECK that is NULL passes.
 #
-# Uniqueness: UNIQUE (organization_id, alias_lookup_digest). Person rows have
-# NULL there, and NULLs never collide, so no partial index is needed. Alias
-# rows cannot have NULL (the CHECK). An archived row keeps its digest, so its
+# Uniqueness: UNIQUE (organization_id, alias_lookup_digest_hex), where the hex
+# column is generated from the digest. It is the indexable digest pattern that
+# DSQL-ARCH-02 section 6.4 chose for every digest (bytea is not indexable on
+# Aurora DSQL): encode(..., 'hex') is injective, so uniqueness is the same as
+# on the bytes, and the same schema serves both engines. Person rows have NULL
+# there, and NULLs never collide, so no partial index is needed. Alias rows
+# cannot have NULL (the CHECK). An archived row keeps its digest, so its
 # nickname stays reserved. The constraint decides also for concurrent writers.
 #
 # The lookup key of every organization: table alias_lookup_keys, one row per
@@ -36,11 +40,17 @@
 # working; the alias store always writes 'alias'. Whether the default is
 # dropped is the decision of the final migration (agent A).
 #
-# Aurora DSQL, not verified (AWS evidence pending, P1 probe list):
-#     - the unique index becomes CREATE UNIQUE INDEX ASYNC in the baseline
-#     - a BYTEA key of a unique index, and the multi-column row CHECK
-#     - DSQL has no sequences: reserving a client id before the encryption
-#       (reserve_client_id) needs another source of ids there
+# Aurora DSQL (AWS documentation read 2026-12-13; nothing run on DSQL):
+#     - documented: bytea is not indexable, so the unique index is on the
+#       generated hex column; generated STORED columns, CHECK and UNIQUE in
+#       CREATE TABLE, foreign keys and SELECT ... FOR UPDATE are supported;
+#       sequences are BIGINT and nextval() needs USAGE or UPDATE on them
+#     - on DSQL the columns and the CHECK go into CREATE TABLE of the baseline
+#       and the unique index is CREATE UNIQUE INDEX ASYNC (agent A, B, D)
+#     - not stated by the documentation, so P1 probes: the multi-column row
+#       CHECK, a generated column in a unique index, pg_get_serial_sequence
+#     - reserving a client id before the encryption (reserve_client_id) needs
+#       a privilege that the runtime account does not have on either engine
 
 PERSON_COLUMNS = (
     "first_name",
@@ -124,7 +134,9 @@ def upgrade(cursor):
             ADD COLUMN nickname_kek_version INT NULL,
             ADD COLUMN nickname_wrapped_key BYTEA NULL,
             ADD COLUMN nickname_payload BYTEA NULL,
-            ADD COLUMN alias_lookup_digest BYTEA NULL
+            ADD COLUMN alias_lookup_digest BYTEA NULL,
+            ADD COLUMN alias_lookup_digest_hex TEXT
+                GENERATED ALWAYS AS (encode(alias_lookup_digest, 'hex')) STORED
     """)
 
     cursor.execute("ALTER TABLE clients DROP CONSTRAINT " + TYPE_CHECK)
@@ -138,7 +150,7 @@ def upgrade(cursor):
     )
     cursor.execute(
         "CREATE UNIQUE INDEX " + UNIQUE_INDEX
-        + " ON clients (organization_id, alias_lookup_digest)"
+        + " ON clients (organization_id, alias_lookup_digest_hex)"
     )
 
     cursor.execute("""
@@ -201,7 +213,7 @@ def validate(cursor):
     # nickname of an archived client; an invalid one checks nothing.
     if unique is not True or valid is not True or not_partial is not True:
         raise RuntimeError(INDEX_ERROR)
-    if not definition.endswith("USING btree (organization_id, alias_lookup_digest)"):
+    if not definition.endswith("USING btree (organization_id, alias_lookup_digest_hex)"):
         raise RuntimeError(INDEX_ERROR)
 
     cursor.execute(

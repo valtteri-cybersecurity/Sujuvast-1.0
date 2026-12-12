@@ -425,7 +425,7 @@ def test_the_validator_refuses_a_partial_unique_index(alias_database):
     cursor.execute("DROP INDEX " + alias_storage_candidate.UNIQUE_INDEX)
     cursor.execute(
         "CREATE UNIQUE INDEX " + alias_storage_candidate.UNIQUE_INDEX
-        + " ON clients (organization_id, alias_lookup_digest) WHERE archived_at IS NULL"
+        + " ON clients (organization_id, alias_lookup_digest_hex) WHERE archived_at IS NULL"
     )
     with pytest.raises(RuntimeError):
         alias_storage_candidate.validate(cursor)
@@ -442,3 +442,116 @@ def test_the_validator_refuses_a_check_without_a_not_null(alias_database):
     )
     with pytest.raises(RuntimeError):
         alias_storage_candidate.validate(cursor)
+
+
+# Adversarial: direct writes around the application, concurrency, failures
+
+
+def alias_row(cursor, client_id):
+    cursor.execute(
+        "SELECT alias_lookup_digest, alias_lookup_digest_hex FROM clients WHERE id = %s",
+        (client_id,),
+    )
+    return cursor.fetchone()
+
+
+def test_the_hex_column_is_generated_and_cannot_be_written(alias_database):
+    shared = components()
+    client_id = alias_clients.add_alias_client(
+        alias_database.access(), {"nickname": "Hilma"}, shared
+    )
+    digest, digest_hex = alias_row(alias_database.cursor, client_id)
+    assert digest_hex == bytes(digest).hex()
+    assert len(digest_hex) == 64
+
+    with pytest.raises(psycopg.errors.GeneratedAlways):
+        alias_database.cursor.execute(
+            "UPDATE clients SET alias_lookup_digest_hex = %s WHERE id = %s",
+            ("0" * 64, client_id),
+        )
+
+
+def test_copying_a_digest_to_another_row_is_refused(alias_database):
+    shared = components()
+    first = alias_clients.add_alias_client(alias_database.access(), {"nickname": "Eka"}, shared)
+    second = alias_clients.add_alias_client(alias_database.access(), {"nickname": "Toka"}, shared)
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        alias_database.cursor.execute(
+            "UPDATE clients SET alias_lookup_digest = "
+            "(SELECT alias_lookup_digest FROM clients WHERE id = %s) WHERE id = %s",
+            (first, second),
+        )
+
+
+def test_clearing_a_digest_directly_is_refused(alias_database):
+    shared = components()
+    client_id = alias_clients.add_alias_client(
+        alias_database.access(), {"nickname": "Hilma"}, shared
+    )
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        alias_database.cursor.execute(
+            "UPDATE clients SET alias_lookup_digest = NULL WHERE id = %s", (client_id,)
+        )
+
+
+def test_switching_a_row_to_the_business_profile_is_refused(alias_database):
+    shared = components()
+    client_id = alias_clients.add_alias_client(
+        alias_database.access(), {"nickname": "Hilma"}, shared
+    )
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        alias_database.cursor.execute(
+            "UPDATE clients SET profile_type = 'person', first_name = 'A', last_name = 'B' "
+            "WHERE id = %s",
+            (client_id,),
+        )
+
+
+def test_two_concurrent_renames_to_the_same_nickname(alias_database):
+    shared = components()
+    first = alias_clients.add_alias_client(alias_database.access(), {"nickname": "Eka"}, shared)
+    second = alias_clients.add_alias_client(alias_database.access(), {"nickname": "Toka"}, shared)
+
+    def rename(client_id, nickname):
+        try:
+            alias_clients.update_alias_client(
+                alias_database.access(), client_id, {"nickname": nickname}, shared
+            )
+            return "renamed"
+        except AliasNicknameTakenError:
+            return "taken"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one = pool.submit(rename, first, "Sama")
+        two = pool.submit(rename, second, "sama")
+        results = [one.result(timeout=30), two.result(timeout=30)]
+
+    assert results.count("taken") == 1
+    alias_database.cursor.execute(
+        "SELECT count(DISTINCT alias_lookup_digest_hex) FROM clients "
+        "WHERE profile_type = 'alias'"
+    )
+    assert alias_database.cursor.fetchone()[0] == 2
+
+
+class FailingAfterInsertStore(PostgresAliasClientStore):
+    """Fails in the same transaction after the row was written."""
+
+    def insert(self, cursor, **values):
+        super().insert(cursor, **values)
+        raise RuntimeError("synthetic failure after the insert")
+
+
+def test_a_failed_transaction_leaves_no_row_and_no_reservation(alias_database):
+    failing = build_test_components(store=FailingAfterInsertStore())
+
+    with pytest.raises(RuntimeError):
+        alias_clients.add_alias_client(alias_database.access(), {"nickname": "Hilma"}, failing)
+
+    assert count_alias_rows(alias_database.cursor) == 0
+    # The nickname was not reserved by the failed attempt.
+    alias_clients.add_alias_client(alias_database.access(), {"nickname": "Hilma"}, components())
+    assert count_alias_rows(alias_database.cursor) == 1
