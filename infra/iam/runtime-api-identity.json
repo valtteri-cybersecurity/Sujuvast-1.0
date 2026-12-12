@@ -55,7 +55,8 @@
       "Condition": {
         "StringEquals": {
           "kms:EncryptionContext:app": "CareLog",
-          "kms:EncryptionContext:purpose": "authenticator-seed"
+          "kms:EncryptionContext:purpose": "authenticator-seed",
+          "aws:SourceVpc": "${VpcId}"
         }
       }
     },
@@ -80,10 +81,14 @@
       "Action": [
         "ses:SendEmail"
       ],
-      "Resource": "${SesIdentityArn}",
+      "Resource": [
+        "${SesIdentityArn}",
+        "${SesConfigurationSetArn}"
+      ],
       "Condition": {
         "StringEquals": {
-          "ses:FromAddress": "no-reply@${WebDomain}"
+          "ses:FromAddress": "no-reply@${WebDomain}",
+          "aws:SourceVpc": "${VpcId}"
         }
       }
     }

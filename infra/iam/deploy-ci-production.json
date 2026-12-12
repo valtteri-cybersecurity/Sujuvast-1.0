@@ -185,6 +185,67 @@
         "s3:DeleteBucket"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "FunctionsOnlyInTheStageVpc",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "lambda:VpcIds": "${VpcId}"
+        }
+      }
+    },
+    {
+      "Sid": "FunctionsNeverWithoutVpc",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "lambda:VpcIds": "true"
+        }
+      }
+    },
+    {
+      "Sid": "FunctionsOnlyInPrivateSubnets",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "lambda:SubnetIds": [
+            "${PrivateSubnetIdA}",
+            "${PrivateSubnetIdB}"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "FunctionsOnlyWithTheLambdaSecurityGroup",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "lambda:SecurityGroupIds": [
+            "${LambdaSecurityGroupId}"
+          ]
+        }
+      }
     }
   ]
 }

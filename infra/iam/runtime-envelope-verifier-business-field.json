@@ -11,6 +11,40 @@
       "Resource": "arn:aws:logs:${Region}:${AccountId}:log-group:/aws/lambda/sujuvast-${Stage}-envelope-verifier-business-field:*"
     },
     {
+      "Sid": "VpcNetworkInterfaces",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DeleteNetworkInterface",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${Region}"
+        }
+      }
+    },
+    {
+      "Sid": "NoEniFromFunctionCode",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DeleteNetworkInterface",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnLike": {
+          "lambda:SourceFunctionArn": "arn:aws:lambda:${Region}:${AccountId}:function:*"
+        }
+      }
+    },
+    {
       "Sid": "UnwrapOnly",
       "Effect": "Allow",
       "Action": [
@@ -20,7 +54,8 @@
       "Condition": {
         "StringEquals": {
           "kms:EncryptionContext:app": "CareLog",
-          "kms:EncryptionContext:purpose": "business-field"
+          "kms:EncryptionContext:purpose": "business-field",
+          "aws:SourceVpc": "${VpcId}"
         }
       }
     }

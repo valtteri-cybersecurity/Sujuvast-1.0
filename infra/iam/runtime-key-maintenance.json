@@ -55,7 +55,8 @@
       "Condition": {
         "StringEquals": {
           "kms:EncryptionContext:app": "CareLog",
-          "kms:EncryptionContext:purpose": "business-field"
+          "kms:EncryptionContext:purpose": "business-field",
+          "aws:SourceVpc": "${VpcId}"
         },
         "Bool": {
           "kms:ReEncryptOnSameKey": "true"
@@ -73,7 +74,8 @@
       "Condition": {
         "StringEquals": {
           "kms:EncryptionContext:app": "CareLog",
-          "kms:EncryptionContext:purpose": "authenticator-seed"
+          "kms:EncryptionContext:purpose": "authenticator-seed",
+          "aws:SourceVpc": "${VpcId}"
         },
         "Bool": {
           "kms:ReEncryptOnSameKey": "true"
@@ -88,17 +90,6 @@
       ],
       "Resource": [
         "arn:aws:rds-db:${Region}:${AccountId}:dbuser:${DbResourceId}/carelog_mfa_maintenance"
-      ]
-    },
-    {
-      "Sid": "InvokeVerifiersOnly",
-      "Effect": "Allow",
-      "Action": [
-        "lambda:InvokeFunction"
-      ],
-      "Resource": [
-        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-envelope-verifier-business-field",
-        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-envelope-verifier-authenticator-seed"
       ]
     }
   ]

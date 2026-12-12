@@ -1,6 +1,6 @@
 // API workloads of one stage (DEPLOY-01, DEPLOY-03).
-// Three API functions share the code but not the identity (D1-architecture.md
-// section 4): api-identity (authentication, MFA, email; seed key),
+// Three API functions share the code but not the identity (infra/design/architecture.md
+// section 5): api-identity (authentication, MFA, email; seed key),
 // api-activation (A's "activation" capability; no key) and api-business
 // (every other route; business field key). The ASGI handler module is a
 // change request to agents A and B and does not exist yet.

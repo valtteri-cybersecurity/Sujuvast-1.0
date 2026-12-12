@@ -1,0 +1,21 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SchedulerOfThisSchedule",
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "scheduler.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "aws:SourceAccount": "${AccountId}"
+        },
+        "ArnEquals": {
+          "aws:SourceArn": "arn:aws:scheduler:${Region}:${AccountId}:schedule/default/sujuvast-${Stage}-cleanup"
+        }
+      }
+    }
+  ]
+}

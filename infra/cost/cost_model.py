@@ -30,11 +30,15 @@ ALARM_MONTH = 0.10  # EUN1-CW:AlarmMonitorUsage
 SECRET_MONTH = 0.40  # EUN1-AWSSecretsManager-Secrets
 HOSTED_ZONE = 0.50  # HostedZone (global), first 25 zones
 INTERNET_OUT_GB = 0.09  # EUN1-DataTransfer-Out-Bytes, first 10 TB
+DNS_FIREWALL_QUERY = 0.0000006  # EUN1-DNS-FirewallQueries, first 1 billion
+DNS_FIREWALL_DOMAIN = 0.0005  # EUN1-DNS-FirewallDomainName, per domain and month
+# OPEN: Step Functions state transitions (key rotation, a few dozen a month)
+# were not read for eu-north-1; the volume stays inside the free allowance.
 # OPEN: S3 Standard first 50 TB and CloudFront are not in the files read.
 # Their use stays inside the always-free allowances in every scenario here.
 # Not counted: the existing hosted zone sujuvast.fi (already paid, 0.50),
 # the SST state bucket and parameters (well below one cent), KMS key
-# rotations (+1.00 per key and rotation, see D1R-handover-A-kms-cost.md).
+# rotations (+1.00 per key and rotation, see infra/design/handover-agent-a.md).
 
 # Always-free monthly allowances.
 LAMBDA_FREE_REQUESTS = 1000000
@@ -54,6 +58,8 @@ LOG_BYTES_PER_REQUEST = 2048
 EMAILS_PER_USER = 5
 EGRESS_BYTES_PER_REQUEST = 50000
 DATA_GB_PER_USER = 0.02
+DNS_QUERIES_PER_REQUEST = 3
+DNS_ALLOWLIST_DOMAINS = 10
 
 # Active Aurora hours per month and average ACU while active. The pause comes
 # 5 minutes after the last connection, so every session adds that tail.
@@ -121,6 +127,17 @@ def aurora_costs(users: int, hours_factor: float) -> dict:
     return costs
 
 
+def dns_firewall_costs(users: int, hours: float) -> dict:
+    """Return the DNS Firewall cost (allowlist, every other name blocked)."""
+    costs = {}
+    queries = users * REQUESTS_PER_USER * DNS_QUERIES_PER_REQUEST
+    costs["dns_firewall"] = (
+        queries * DNS_FIREWALL_QUERY
+        + DNS_ALLOWLIST_DOMAINS * DNS_FIREWALL_DOMAIN * hours / HOURS_PER_MONTH
+    )
+    return costs
+
+
 def endpoint_costs(az_count: int, hours: float) -> dict:
     """Return the cost of the KMS and SES interface endpoints.
 
@@ -155,13 +172,14 @@ def total(costs: dict) -> float:
 def option_costs(option: str, users: int) -> dict:
     """Return the monthly costs of one option for a number of active users."""
     application = application_costs(users)
+    dns = dns_firewall_costs(users, HOURS_PER_MONTH)
     if option == "A":
-        return merge([application, aurora_costs(users, 1.0), endpoint_costs(1, HOURS_PER_MONTH)])
+        return merge([application, aurora_costs(users, 1.0), endpoint_costs(1, HOURS_PER_MONTH), dns])
     if option == "B":
-        return merge([application, aurora_costs(users, 1.0), endpoint_costs(2, HOURS_PER_MONTH)])
+        return merge([application, aurora_costs(users, 1.0), endpoint_costs(2, HOURS_PER_MONTH), dns])
     if option == "C":
-        # Egress-only internet gateway: no hourly charge.
-        return merge([application, aurora_costs(users, 1.0)])
+        # REJECTED in D1-R2 (IPv6 egress). Kept only for the comparison.
+        return merge([application, aurora_costs(users, 1.0), dns])
     if option == "D":
         # The stage exists 60 h a month; the keys stay.
         up_hours = 60.0
@@ -171,7 +189,7 @@ def option_costs(option: str, users: int) -> dict:
         aurora = aurora_costs(users, factor)
         aurora["aurora_storage"] = aurora["aurora_storage"] * up_hours / HOURS_PER_MONTH
         aurora["master_secret"] = SECRET_MONTH * up_hours / HOURS_PER_MONTH
-        return merge([application, aurora, endpoint_costs(1, up_hours)])
+        return merge([application, aurora, endpoint_costs(1, up_hours), dns_firewall_costs(users, up_hours)])
     if option == "E":
         # Local PostgreSQL. AWS integration tests 4 x 2 h a month.
         test_hours = 8.0
@@ -181,7 +199,7 @@ def option_costs(option: str, users: int) -> dict:
         aurora["master_secret"] = SECRET_MONTH * test_hours / HOURS_PER_MONTH
         keys = {}
         keys["kms_keys"] = KMS_KEYS * KMS_KEY_VERSION
-        return merge([keys, aurora, endpoint_costs(1, test_hours)])
+        return merge([keys, aurora, endpoint_costs(1, test_hours), dns_firewall_costs(0, test_hours)])
     raise ValueError("unknown option")
 
 
@@ -193,6 +211,12 @@ def main() -> None:
             cells.append("%.2f" % total(option_costs(option, users)))
         print(option + " | " + " | ".join(cells))
     print("VAT %.1f %% is added on top of every figure." % (FINNISH_VAT * 100))
+    print("Budgets: development 15.00, production 30.00 (alerts, not caps).")
+    for users in USER_COUNTS:
+        with_vat = total(option_costs("A", users)) * (1 + FINNISH_VAT)
+        print("production A with VAT, %d users: %.2f" % (users, with_vat))
+    print("development E with VAT: %.2f" % (total(option_costs("E", 1)) * (1 + FINNISH_VAT)))
+    print("development D with VAT, 1 user: %.2f" % (total(option_costs("D", 1)) * (1 + FINNISH_VAT)))
     print("A, 1 user:", option_costs("A", 1))
 
 

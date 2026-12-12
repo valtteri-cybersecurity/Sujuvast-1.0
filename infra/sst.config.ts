@@ -5,7 +5,7 @@
 // provider does not cover the SST bootstrap (state bucket, parameters), so the
 // bootstrap is a separate, human-run D2 step. Roles, keys, key policies, VPC,
 // database, certificates and DNS belong to the human-run foundation stack,
-// never to this CI-deployed application stack (D1-architecture.md, AD-03).
+// never to this CI-deployed application stack (infra/design/architecture.md, ADR-03).
 // No command of this file may be run before D2 is approved.
 
 export default $config({
