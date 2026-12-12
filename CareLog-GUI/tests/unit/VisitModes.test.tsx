@@ -1349,7 +1349,7 @@ describe('the detailed view after a failed save', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('Sinulla ei ole oikeutta tähän toimintoon.');
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
       const revealed = scrollIntoView.mock.contexts[scrollIntoView.mock.contexts.length - 1] as HTMLElement;
-      expect(revealed).toHaveClass('visit-form__actions');
+      expect(revealed).toHaveClass('action-bar');
       expect(within(revealed).getByRole('button', { name: 'Tallenna käynti' })).toBeInTheDocument();
     } finally {
       delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;

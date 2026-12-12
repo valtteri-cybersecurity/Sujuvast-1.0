@@ -128,7 +128,9 @@ test('the visit view has no bottom bar and shows the whole form at once', async 
 });
 
 test('the header menu of the visit view reaches every destination it lists', async ({ page }) => {
-  const labels = ['Etusivu', 'Viikkosuunnitelma', 'Asiakkaat', 'Palvelut', 'Reitit', 'Raportit', 'Asetukset', 'Kirjaudu ulos'];
+  // Every viewport opens each implemented view, the visits view included.
+  test.setTimeout(120000);
+  const labels = ['Etusivu', 'Käynnit', 'Asiakkaat', 'Palvelut', 'Reitit', 'Raportit', 'Asetukset', 'Kirjaudu ulos'];
   for (const viewport of viewports) {
     const label = `${viewport.width}x${viewport.height}`;
     await page.setViewportSize(viewport);
@@ -139,11 +141,35 @@ test('the header menu of the visit view reaches every destination it lists', asy
       await expect(menu.getByRole('button', { name }), `${label} ${name}`).toBeInViewport();
     }
 
-    for (const name of ['Viikkosuunnitelma', 'Asiakkaat', 'Palvelut', 'Reitit', 'Raportit', 'Asetukset']) {
+    for (const name of ['Asetukset']) {
       await menu.getByRole('button', { name }).click();
       await expect(page.getByRole('status'), label).toContainText(`Toiminto '${name}' otetaan käyttöön`);
       await page.getByRole('button', { name: 'Avaa valikko' }).click();
     }
+    // The visits, client, service, route and report views are implemented: the menu opens them.
+    await menu.getByRole('button', { name: 'Käynnit' }).click();
+    await expect(page, label).toHaveURL(/kaynnit$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Käynnit' }), label).toBeAttached();
+    await page.goto('/luo-kaynti');
+    await page.getByRole('button', { name: 'Avaa valikko' }).click();
+    await menu.getByRole('button', { name: 'Asiakkaat' }).click();
+    await expect(page, label).toHaveURL(/asiakkaat$/);
+    await page.goto('/luo-kaynti');
+    await page.getByRole('button', { name: 'Avaa valikko' }).click();
+    await menu.getByRole('button', { name: 'Palvelut' }).click();
+    await expect(page, label).toHaveURL(/palvelut$/);
+    await page.goto('/luo-kaynti');
+    await page.getByRole('button', { name: 'Avaa valikko' }).click();
+    await menu.getByRole('button', { name: 'Reitit' }).click();
+    await expect(page, label).toHaveURL(/reitit$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Reitit' }), label).toBeAttached();
+    await page.goto('/luo-kaynti');
+    await page.getByRole('button', { name: 'Avaa valikko' }).click();
+    await menu.getByRole('button', { name: 'Raportit' }).click();
+    await expect(page, label).toHaveURL(/raportit$/);
+    await expect(page.getByRole('heading', { level: 1, name: 'Raportit' }), label).toBeAttached();
+    await page.goto('/luo-kaynti');
+    await page.getByRole('button', { name: 'Avaa valikko' }).click();
     await menu.getByRole('button', { name: 'Kirjaudu ulos' }).click();
     await expect(page, label).toHaveURL(/kirjaudu$/);
 
@@ -283,7 +309,7 @@ test('compact visit creation has no visible page heading', async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.goto('/luo-kaynti');
     await expect(page.getByRole('heading', { level: 1, name: 'Luo käynti' })).toHaveCount(1);
-    const heading = await box(page.locator('.visit-heading'));
+    const heading = await box(page.locator('.page-header'));
     expect(heading.width).toBeLessThanOrEqual(1);
     expect(heading.height).toBeLessThanOrEqual(1);
   }
@@ -365,11 +391,12 @@ test('desktop visit creation uses the same two steps inside the form', async ({ 
 test('the bar shows visible focus and brings its feedback into view', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/etusivu');
-  const reports = page.locator('.bottom-nav').getByRole('button', { name: 'Raportit' });
-  await reports.focus();
+  // Luo matka is not implemented yet, so Enter gives the feedback this test is about.
+  const trip = page.locator('.bottom-nav').getByRole('button', { name: 'Luo matka' });
+  await trip.focus();
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
-  const outline = await reports.evaluate((element) => window.getComputedStyle(element).outlineStyle);
+  const outline = await trip.evaluate((element) => window.getComputedStyle(element).outlineStyle);
   expect(outline).toBe('solid');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('status')).toBeInViewport();

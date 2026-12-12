@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { CircleCheck, Clock3, ListChecks, MessageSquare, Settings } from 'lucide-react';
+import { ActionBar } from '../../components/ActionBar';
 import { Button } from '../../components/Button';
+import { FormGrid } from '../../components/FormGrid';
+import { FormSection } from '../../components/FormSection';
 import { StatusBanner } from '../../components/StatusBanner';
 import { useCompactLayout } from '../../hooks/useCompactLayout';
 import type {
@@ -26,7 +29,6 @@ import { PlannedVisitPicker } from './components/PlannedVisitPicker';
 import { ReceiptField } from './components/ReceiptField';
 import { TimeField } from './components/TimeField';
 import { TripFields } from './components/TripFields';
-import { VisitSection } from './components/VisitSection';
 import { VisitSummary } from './components/VisitSummary';
 import {
   TRIP_PREFIX,
@@ -692,7 +694,7 @@ export function CompleteVisitForm({
   let times;
   if (manual) {
     selection = (
-      <VisitSection title="Käynnin tiedot" icon={ListChecks} className="visit-complete__visits">
+      <FormSection title="Käynnin tiedot" icon={ListChecks} className="visit-complete__visits">
         {manualToggle}
         <ManualVisitFields
           options={options}
@@ -705,10 +707,10 @@ export function CompleteVisitForm({
           onDate={(date) => changeManual({ date }, [manualFieldIds.date])}
         />
         {clearedMessage}
-      </VisitSection>
+      </FormSection>
     );
     times = (
-      <VisitSection title="Työaika" icon={Clock3} className="visit-complete__times visit-manual__times">
+      <FormSection title="Työaika" icon={Clock3} className="visit-complete__times visit-manual__times">
         <div className="visit-manual__start">
           <TimeField
             id={manualFieldIds.startTime}
@@ -730,7 +732,7 @@ export function CompleteVisitForm({
           />
         </div>
         {durationText}
-      </VisitSection>
+      </FormSection>
     );
   } else {
     const picker = (
@@ -760,13 +762,13 @@ export function CompleteVisitForm({
       );
     }
     selection = (
-      <VisitSection title="Valitse käynti" icon={ListChecks} className="visit-complete__visits">
+      <FormSection title="Valitse käynti" icon={ListChecks} className="visit-complete__visits">
         {choices}
         {clearedMessage}
-      </VisitSection>
+      </FormSection>
     );
     times = (
-      <VisitSection title="Työaika" icon={Clock3} className="visit-complete__times">
+      <FormSection title="Työaika" icon={Clock3} className="visit-complete__times">
         <MomentFields
           id={completionFieldIds.startTime}
           dateLabel="Alkamispäivä"
@@ -793,7 +795,7 @@ export function CompleteVisitForm({
         />
         {endMissingMessage}
         {durationText}
-      </VisitSection>
+      </FormSection>
     );
   }
 
@@ -814,7 +816,7 @@ export function CompleteVisitForm({
     <form className="visit-form visit-complete" onSubmit={handleSubmit} noValidate aria-label="Merkitse toteutuneeksi">
       <fieldset className="visit-form__lock" disabled={isSaving}>
         <legend className="sr-only">Käynnin tiedot</legend>
-        <div className="visit-form__selection">
+        <FormGrid columns={2} className="visit-form__selection">
           {selection}
 
           <div className="visit-complete__side">
@@ -841,24 +843,24 @@ export function CompleteVisitForm({
               </div>
             </div>
           </div>
-        </div>
+        </FormGrid>
 
-        <VisitSection title="Muistiinpanot" icon={MessageSquare} className="visit-section--note">
+        <FormSection title="Muistiinpanot" icon={MessageSquare} className="form-section--note">
           <NoteField
             value={draft.note}
             error={errors[completionFieldIds.note]}
             onChange={(note) => changeField({ note }, [completionFieldIds.note])}
           />
-        </VisitSection>
+        </FormSection>
       </fieldset>
       {saveErrorMessage}
       {duplicateMessage}
-      <div className="visit-form__actions">
+      <ActionBar>
         {acknowledgeButton}
         <Button type="submit" icon={CircleCheck} className="visit-form__save" disabled={isSaving || needsCheck}>
           {saveLabel}
         </Button>
-      </div>
+      </ActionBar>
     </form>
   );
 }

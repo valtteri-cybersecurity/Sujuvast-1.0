@@ -1,0 +1,163 @@
+# Generates tests/unit/measurement/fixtures/geodesyReference.ts.
+# Reference values come from the Vincenty 1975 inverse formula on the WGS84
+# ellipsoid. This is an independent algorithm: production code uses a local
+# ellipsoidal approximation and never calls this script.
+# Synthetic coordinates only. No real customer locations are used.
+# Run: python3 generate_vincenty_reference.py > ../geodesyReference.ts
+
+import math
+
+A = 6378137.0
+F = 1.0 / 298.257223563
+B = A * (1.0 - F)
+
+
+def vincenty_inverse(lat1_deg, lon1_deg, lat2_deg, lon2_deg):
+    if lat1_deg == lat2_deg and lon1_deg == lon2_deg:
+        return 0.0
+    u1 = math.atan((1.0 - F) * math.tan(math.radians(lat1_deg)))
+    u2 = math.atan((1.0 - F) * math.tan(math.radians(lat2_deg)))
+    big_l = math.radians(lon2_deg - lon1_deg)
+    lam = big_l
+    sin_u1 = math.sin(u1)
+    cos_u1 = math.cos(u1)
+    sin_u2 = math.sin(u2)
+    cos_u2 = math.cos(u2)
+    for _ in range(1000):
+        sin_lam = math.sin(lam)
+        cos_lam = math.cos(lam)
+        sin_sigma = math.sqrt((cos_u2 * sin_lam) ** 2 + (cos_u1 * sin_u2 - sin_u1 * cos_u2 * cos_lam) ** 2)
+        if sin_sigma == 0.0:
+            return 0.0
+        cos_sigma = sin_u1 * sin_u2 + cos_u1 * cos_u2 * cos_lam
+        sigma = math.atan2(sin_sigma, cos_sigma)
+        sin_alpha = cos_u1 * cos_u2 * sin_lam / sin_sigma
+        cos_sq_alpha = 1.0 - sin_alpha ** 2
+        if cos_sq_alpha != 0.0:
+            cos_2sm = cos_sigma - 2.0 * sin_u1 * sin_u2 / cos_sq_alpha
+        else:
+            cos_2sm = 0.0
+        c = F / 16.0 * cos_sq_alpha * (4.0 + F * (4.0 - 3.0 * cos_sq_alpha))
+        lam_prev = lam
+        lam = big_l + (1.0 - c) * F * sin_alpha * (
+            sigma + c * sin_sigma * (cos_2sm + c * cos_sigma * (-1.0 + 2.0 * cos_2sm ** 2)))
+        if abs(lam - lam_prev) < 1e-12:
+            break
+    u_sq = cos_sq_alpha * (A * A - B * B) / (B * B)
+    big_a = 1.0 + u_sq / 16384.0 * (4096.0 + u_sq * (-768.0 + u_sq * (320.0 - 175.0 * u_sq)))
+    big_b = u_sq / 1024.0 * (256.0 + u_sq * (-128.0 + u_sq * (74.0 - 47.0 * u_sq)))
+    delta_sigma = big_b * sin_sigma * (cos_2sm + big_b / 4.0 * (
+        cos_sigma * (-1.0 + 2.0 * cos_2sm ** 2)
+        - big_b / 6.0 * cos_2sm * (-3.0 + 4.0 * sin_sigma ** 2) * (-3.0 + 4.0 * cos_2sm ** 2)))
+    return B * big_a * (sigma - delta_sigma)
+
+
+# Each case: id, lat1, lon1, lat2, lon2 (synthetic or published geodesy test points)
+CASES = [
+    ('identical_65', 65.0, 25.0, 65.0, 25.0),
+    ('ns_1m', 65.0, 25.0, 65.0 + 0.000009, 25.0),
+    ('ns_10m', 65.0, 25.0, 65.0 + 0.00009, 25.0),
+    ('ns_50m', 65.0, 25.0, 65.0 + 0.00045, 25.0),
+    ('ns_100m', 65.0, 25.0, 65.0 + 0.0009, 25.0),
+    ('ns_1km', 65.0, 25.0, 65.0 + 0.009, 25.0),
+    ('ns_10km', 65.0, 25.0, 65.0 + 0.09, 25.0),
+    ('ns_99km', 65.0, 25.0, 65.0 + 0.89, 25.0),
+    ('ns_over_limit_105km', 65.0, 25.0, 65.0 + 0.95, 25.0),
+    ('ns_south_10km', 65.0, 25.0, 65.0 - 0.09, 25.0),
+    ('ew_1m_65', 65.0, 25.0, 65.0, 25.0 + 0.000009 / math.cos(math.radians(65.0))),
+    ('ew_10m_65', 65.0, 25.0, 65.0, 25.0 + 0.00009 / math.cos(math.radians(65.0))),
+    ('ew_100m_65', 65.0, 25.0, 65.0, 25.0 + 0.0009 / math.cos(math.radians(65.0))),
+    ('ew_1km_65', 65.0, 25.0, 65.0, 25.0 + 0.009 / math.cos(math.radians(65.0))),
+    ('ew_10km_65', 65.0, 25.0, 65.0, 25.0 + 0.09 / math.cos(math.radians(65.0))),
+    ('ew_10km_west_65', 65.0, 25.0, 65.0, 25.0 - 0.09 / math.cos(math.radians(65.0))),
+    ('ew_10km_0', 0.0, 25.0, 0.0, 25.0 + 0.09),
+    ('diag_10km_60', 60.0, 25.0, 60.0 + 0.0636, 25.0 + 0.1273),
+    ('north_lapland_10km', 67.9, 26.5, 67.9 + 0.09, 26.5),
+    ('north_lapland_diag_1km', 67.9, 26.5, 67.9 + 0.0063, 26.5 + 0.0167),
+    ('north_lapland_100m', 68.2, 24.2, 68.2 + 0.0009, 24.2 + 0.0023),
+    ('date_line_west_east', 65.0, 179.9995, 65.0, -179.9995),
+    ('date_line_east_west', 65.0, -179.9995, 65.0, 179.9995),
+    ('date_line_100m', 65.0, 179.9990, 65.0009, -179.9990),
+    ('near_pole_1km_84', 84.0, 10.0, 84.009, 10.0),
+    ('near_pole_10km_84_80', 84.0, 80.0, 84.09, 80.0),
+    ('near_pole_10km_84_lon', 84.0, 10.0, 84.0, 10.0 + 0.09 / math.cos(math.radians(84.0))),
+    ('high_lat_85_edge_1km', 84.991, 10.0, 85.0, 10.0),
+    ('high_lat_84_99km', 84.0, 10.0, 84.0 + 0.89, 10.0),
+    ('long_80_99km', 80.0, 25.0, 80.0 + 0.89, 25.0),
+    ('flinders_buninyong_publ', -37.95103341666667, 144.42486788888888, -37.65282113888889, 143.92649552777777),
+    ('sym_a', 66.3, 23.1, 66.4, 23.9),
+    ('sym_b', 66.4, 23.9, 66.3, 23.1),
+]
+
+
+# Meridian path: start, end and step count. The reference is the Vincenty distance
+# between start and end (same meridian, so it equals the arc length of the route).
+PATH_CASES = [
+    ('meridian_99km_1000_steps', 65.0, 25.0, 65.0 + 0.89, 25.0, 1000),
+    ('meridian_99km_100_steps', 65.0, 25.0, 65.0 + 0.89, 25.0, 100),
+]
+
+
+def fmt(value):
+    return repr(float(value))
+
+
+def main():
+    lines = []
+    lines.append('// GENERATED by tests/unit/measurement/fixtures/generate_vincenty_reference.py.')
+    lines.append('// Do not edit by hand. Values are Vincenty 1975 inverse results on WGS84, in metres.')
+    lines.append('// Synthetic coordinates only.')
+    lines.append('')
+    lines.append('export interface ReferenceCase {')
+    lines.append('  id: string;')
+    lines.append('  latitude1Deg: number;')
+    lines.append('  longitude1Deg: number;')
+    lines.append('  latitude2Deg: number;')
+    lines.append('  longitude2Deg: number;')
+    lines.append('  vincentyDistanceM: number;')
+    lines.append('}')
+    lines.append('')
+    lines.append('export const GEODESY_REFERENCE_CASES: ReferenceCase[] = [')
+    for case in CASES:
+        cid, la1, lo1, la2, lo2 = case
+        dist = vincenty_inverse(la1, lo1, la2, lo2)
+        lines.append('  {')
+        lines.append(f"    id: '{cid}',")
+        lines.append(f'    latitude1Deg: {fmt(la1)},')
+        lines.append(f'    longitude1Deg: {fmt(lo1)},')
+        lines.append(f'    latitude2Deg: {fmt(la2)},')
+        lines.append(f'    longitude2Deg: {fmt(lo2)},')
+        lines.append(f'    vincentyDistanceM: {fmt(dist)},')
+        lines.append('  },')
+    lines.append('];')
+    lines.append('')
+    lines.append('export interface PathReferenceCase {')
+    lines.append('  id: string;')
+    lines.append('  startLatitudeDeg: number;')
+    lines.append('  startLongitudeDeg: number;')
+    lines.append('  endLatitudeDeg: number;')
+    lines.append('  endLongitudeDeg: number;')
+    lines.append('  steps: number;')
+    lines.append('  vincentyDistanceM: number;')
+    lines.append('}')
+    lines.append('')
+    lines.append('export const GEODESY_PATH_REFERENCE_CASES: PathReferenceCase[] = [')
+    for path in PATH_CASES:
+        pid, la1, lo1, la2, lo2, steps = path
+        dist = vincenty_inverse(la1, lo1, la2, lo2)
+        lines.append('  {')
+        lines.append(f"    id: '{pid}',")
+        lines.append(f'    startLatitudeDeg: {fmt(la1)},')
+        lines.append(f'    startLongitudeDeg: {fmt(lo1)},')
+        lines.append(f'    endLatitudeDeg: {fmt(la2)},')
+        lines.append(f'    endLongitudeDeg: {fmt(lo2)},')
+        lines.append(f'    steps: {steps},')
+        lines.append(f'    vincentyDistanceM: {fmt(dist)},')
+        lines.append('  },')
+    lines.append('];')
+    lines.append('')
+    print('\n'.join(lines), end='')
+
+
+if __name__ == '__main__':
+    main()

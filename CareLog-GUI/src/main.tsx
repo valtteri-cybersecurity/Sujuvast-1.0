@@ -7,6 +7,10 @@ import './styles/visits.css';
 import './styles/mobile.css';
 import './styles/visitModes.css';
 import './styles/visitPlanning.css';
+import './styles/directory.css';
+import './styles/calendar.css';
+import './styles/routes.css';
+import './styles/reports.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

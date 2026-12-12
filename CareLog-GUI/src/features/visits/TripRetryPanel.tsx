@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { RotateCcw } from 'lucide-react';
+import { ActionBar } from '../../components/ActionBar';
 import { Button } from '../../components/Button';
 import { StatusBanner } from '../../components/StatusBanner';
 import type { FieldErrors, RouteLegDraft, VisitTripRequest } from '../../types/visit';
@@ -106,14 +107,14 @@ export function TripRetryPanel({ legs, error, isSaving, onLegsChange, onRetry, o
         />
       </div>
       {missingMessage}
-      <div className="visit-form__actions">
+      <ActionBar>
         <Button variant="secondary" onClick={onSkip} disabled={isSaving}>
           Jatka tallentamatta matkaa
         </Button>
         <Button type="submit" icon={RotateCcw} className="visit-form__save" disabled={isSaving}>
           {retryLabel}
         </Button>
-      </div>
+      </ActionBar>
     </form>
   );
 }
