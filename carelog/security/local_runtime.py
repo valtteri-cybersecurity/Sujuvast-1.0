@@ -197,8 +197,14 @@ def build_local_runtime_parts(
         for capability in LOCAL_CAPABILITIES:
             connects[capability] = connect_for(capability)
 
+    # Every account is checked on its own connection, and no two
+    # capabilities may log in as the same account.
+    accounts = []
     for capability in LOCAL_CAPABILITIES:
-        check_capability_account(connects[capability], capability)
+        account = check_capability_account(connects[capability], capability)
+        if account in accounts:
+            raise ConfigurationError(CHECK_ERROR)
+        accounts.append(account)
 
     keyring = DevKeyring(environment=mode, keys=_new_keys())
     key_provider = DevKeyProvider(keyring=keyring)
@@ -250,14 +256,17 @@ def build_local_runtime_parts(
     }
 
 
-def check_capability_account(connect: Callable, capability: str) -> None:
+def check_capability_account(connect: Callable, capability: str) -> str:
     """Check one capability account on its own connection, or raise.
+
+    Returns the name of the account that the factory logged in as.
 
     The account is the one that the factory logs in as (current_user), so a
     factory that logs in as another account is checked as that account and
     refused for the privileges it holds. Any failure is the fixed CHECK_ERROR.
     """
     passed = False
+    role_user = None
     try:
         connection = connect()
         try:
@@ -275,6 +284,7 @@ def check_capability_account(connect: Callable, capability: str) -> None:
         passed = False
     if not passed:
         raise ConfigurationError(CHECK_ERROR)
+    return role_user
 
 
 def _require_local_mode() -> str:

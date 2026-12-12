@@ -10,8 +10,10 @@ returned, and that no password is kept or shown.
 import pickle
 
 import pytest
+from fastapi.testclient import TestClient
 from psycopg import sql
 
+from carelog.api import main
 from carelog.api.security_runtime import SecurityRuntime
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
@@ -278,3 +280,67 @@ def test_an_account_with_an_excess_privilege_is_refused(
         local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR
+
+
+def test_two_capabilities_that_log_in_as_one_account_are_refused(
+    monkeypatch, runtime_roles  # noqa: F811
+):
+    # Each account passes its own check, but the factories must not share one
+    owner, create_role = runtime_roles
+    roles, connects = make_role_set(create_role)
+    set_mode(monkeypatch, "test")
+    checked = []
+
+    def check_only_the_name(connect, capability):
+        checked.append(capability)
+        return "carelog_shared_account"
+
+    monkeypatch.setattr(local_runtime, "check_capability_account", check_only_the_name)
+
+    def connect_for(capability):
+        return connects[capability]
+
+    with pytest.raises(ConfigurationError) as raised:
+        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+
+    assert str(raised.value) == local_runtime.CHECK_ERROR
+    assert checked == ["auth", "auth_state"]
+
+
+# THE APPLICATION START
+
+
+def test_a_failed_local_runtime_stops_the_application_start(monkeypatch):
+    def requested():
+        return True
+
+    def failing_build():
+        raise ConfigurationError(local_runtime.CHECK_ERROR)
+
+    monkeypatch.setattr(main, "is_local_runtime_requested", requested)
+    monkeypatch.setattr(main, "build_local_runtime_parts", failing_build)
+    before = getattr(main.app.state, "security_runtime", None)
+
+    with pytest.raises(ConfigurationError):
+        with TestClient(main.app):
+            pass
+
+    assert getattr(main.app.state, "security_runtime", None) is before
+
+
+def test_the_application_start_builds_nothing_without_the_opt_in(monkeypatch):
+    built = []
+
+    def not_requested():
+        return False
+
+    def build():
+        built.append(True)
+        return {}
+
+    monkeypatch.setattr(main, "is_local_runtime_requested", not_requested)
+    monkeypatch.setattr(main, "build_local_runtime_parts", build)
+
+    main.install_local_runtime(main.app)
+
+    assert built == []
