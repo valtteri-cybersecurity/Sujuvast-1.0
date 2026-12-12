@@ -861,7 +861,9 @@ TIME_USES = {
     },
     SVC + "visits.py": {
         "validate_completed_times": [("datetime.now", 2, "BUSINESS", "business time checks of a visit")],
-        "complete_visit": [("datetime.now", 1, "BUSINESS", "default completion date")],
+        # N1: the default day is chosen inside the unit of work, so every
+        # attempt reads the clock again.
+        "complete_visit.work": [("datetime.now", 1, "BUSINESS", "default completion date")],
         "_search_dates": [("datetime.now", 1, "BUSINESS", "default month of a visit search; the access is authorized separately")],
     },
 }

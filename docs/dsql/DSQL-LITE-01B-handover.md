@@ -252,3 +252,78 @@ error. Corrections, all applied and covered by tests:
 Known limit kept: for a hand-built settings object the connection function
 does not check the host or read the root file again; both are checked by the
 settings loader, which is the only producer of settings in the application.
+
+## 10. DSQL-LITE-02B (2026-12-12)
+
+### 10.1 Token provider (L3) – commit `b479cf8`
+
+- `carelog/database/dsql_credentials.py`: `DsqlCredentialProvider` signs the
+  non-admin token (`DbConnect`) with botocore's
+  `generate_db_connect_auth_token(Hostname, Region, ExpiresIn=900)`. Signing
+  is local (AWS documentation, "Generating an authentication token"). Only
+  the three variables of temporary credentials are used, passed explicitly
+  (no credential search); a key id that does not start with `ASIA` is
+  refused; the client is rebuilt when a SHA-256 digest of the three values
+  changes; the `botocore` and `botocore.auth` loggers are kept at WARNING.
+- Runtime gate: `postgres_connection.DSQL_RUNTIME_PROVIDER_ENABLED = False`.
+  While False, a DSQL connection without a given provider fails with
+  `CredentialError`. It is flipped only together with, or after, agent A's
+  engine guard in the three transaction runners (C6).
+- Dependencies (`requirements-hashes.txt`, `--require-hashes --no-deps`):
+  botocore 1.44.23, jmespath 1.1.0, python-dateutil 2.9.0.post0, six 1.17.0,
+  urllib3 2.8.0. No boto3.
+- C4 static test `tests/test_dsql_runtime_imports.py`: ast-only import
+  closure of `carelog.api.main`; refuses administrator database modules and
+  the admin signer; refuses `importlib`/`__import__` in the package; a
+  subprocess proves the API start loads no botocore. A Lambda handler must be
+  added to `RUNTIME_ENTRY_POINTS` when it is created.
+- Agent A review: GO, no findings to change.
+
+### 10.2 N1 – business writes on `run_protected_transaction`
+
+All 19 direct commit sites of the seven services now run as one unit of work:
+`run_protected_transaction(get_postgres_connection, work)`. Checked per
+function (static check over the converted code):
+
+| Property | How it holds |
+| --- | --- |
+| Transaction boundary | one unit per function, unchanged content; the runner commits once |
+| Authorization | `authorize_write` is the first call of every unit and runs again in every attempt |
+| Atomicity | unchanged: all writes of the unit in one transaction |
+| Values of a failed attempt | none kept: three places that wrote outer variables now use locals per attempt (`visit_price` in both add-visit functions, `visit_completed_date` in `complete_visit`, a copy `attempt_changes` in `update_visit`) |
+| Bounded retry | runner limits: 3 attempts, operation budget, backoff with jitter |
+| Certain rollback vs unknown commit | 40001/40P01 at a statement or COMMIT → retry; other COMMIT failure → `CommitUnknownError` (outcome unknown), never retried |
+| Outside side effects | none in the seven services (checked: no notification, outbox, HTTP or file call) |
+| Operation budget | the runner's budget gate before every attempt and before COMMIT |
+
+Behaviour changes, intended:
+- A driver error before COMMIT is now reported as a certain rollback (503)
+  instead of "outcome unknown"; nothing was committed.
+- An early "not found" return (`expenses.py` update, `visit_trips.py` save,
+  `visits.py` update, complete and change worker) now commits its unit, so
+  the actor's membership fence counter (`fence_version`) rises; before, that
+  transaction ended without COMMIT. A `False` from a record function already
+  committed before. This matches the existing users of the runner
+  (organizations, users, invitations); no test counts these fence versions.
+- Sixteen unit tests with a fake connection were adapted: the fake cursor
+  accepts the runner's statement-timeout statement, and the assertion "the
+  cursor was closed" was dropped, because the runner closes the connection
+  (which closes its cursors) and not the cursor. Where a test had no rollback
+  assertion, one was added (5 tests); in the other 11 the existing rollback
+  and close assertions remain.
+- `tests/test_auth_time_safety_tripwire.py`: the `datetime.now` of
+  `complete_visit` is now classified under `complete_visit.work`.
+- `tests/test_http_outcome_model_attacks.py` section 8 and the comment in
+  `carelog/api/errors.py`: contract updated to `run_protected_transaction`
+  (security A approved option B). Every M1 case keeps a test with the new
+  outcome: a statement error is 503 "Service unavailable" with nothing
+  written; 40001/40P01 at a statement or COMMIT are retried (two connections,
+  one effect); a conflict on every attempt is 503 with nothing written; any
+  other COMMIT failure, also an InterfaceError, is "Outcome unknown" with no
+  retry, logged as `CommitUnknownError`; an InterfaceError at a statement
+  stays "Outcome unknown". All leak assertions are kept. These tests need
+  PostgreSQL and have not run yet.
+
+On DSQL: not active. No DSQL connection can open (gate above), and agent A's
+engine guard will refuse every protected write on DSQL until A approves the
+timeout compensation (TO-01/TO-02).
