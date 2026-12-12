@@ -565,6 +565,17 @@ def _check_dsql_settings(
         _read_checked_root_certificate(sslrootcert)
 
 
+def get_dsql_endpoint_region(host: str) -> str:
+    """Return the region of an Aurora DSQL cluster endpoint host name.
+
+    The host must pass the same check as the settings, so the region is always
+    an approved one. Any other host raises ConfigurationError.
+    """
+    if type(host) is not str or not _is_dsql_endpoint_host(host):
+        raise ConfigurationError(DSQL_HOST_ERROR)
+    return host.split(".")[2]
+
+
 def _is_dsql_endpoint_host(host: str) -> bool:
     """Tell whether the host is a cluster endpoint in an approved region.
 

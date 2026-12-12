@@ -5,6 +5,7 @@ from dotenv import dotenv_values
 import psycopg
 
 from carelog.config.errors import ConfigurationError
+from carelog.config.errors import CredentialError
 from carelog.config.errors import DatabaseConnectionError
 from carelog.config.operation_budget import get_current_budget
 from carelog.config.runtime_mode import get_runtime_mode
@@ -22,6 +23,7 @@ from carelog.database.database_settings import build_development_settings
 from carelog.database.database_settings import load_production_database_settings
 from carelog.database.workload_credentials import DSQL_MAX_CREDENTIAL_LIFETIME
 from carelog.database.workload_credentials import MAX_CREDENTIAL_LIFETIME
+from carelog.database.workload_credentials import PROVIDER_FAILED_ERROR
 from carelog.database.workload_credentials import get_checked_credential
 from carelog.database.workload_credentials import utc_now
 
@@ -47,6 +49,18 @@ KEEPALIVES_IDLE_SECONDS = 2
 KEEPALIVES_INTERVAL_SECONDS = 1
 KEEPALIVES_COUNT = 2
 TCP_USER_TIMEOUT_MS = 4000
+
+# The runtime uses the Aurora DSQL token provider of its own accord only when
+# this is True. It is trusted code and never comes from the environment. While
+# it is False, a caller that gives no credential provider cannot connect to
+# Aurora DSQL (CredentialError), so no request path of the application runs
+# there. It is set only after the security layer has approved its protection
+# of the transaction runners on Aurora DSQL.
+DSQL_RUNTIME_PROVIDER_ENABLED = False
+
+# One provider for each cluster endpoint host. A provider keeps its signing
+# client, which is slow to build. It never keeps a token.
+_DSQL_PROVIDERS = {}
 
 
 def load_postgres_config():
@@ -168,6 +182,8 @@ def get_postgres_connection(
 
     if password is None:
         if uses_token:
+            if uses_dsql and credential_provider is None:
+                credential_provider = _get_dsql_runtime_provider(settings.host)
             # There is no fallback to a password if this fails. An Aurora
             # DSQL token has a shorter allowed lifetime.
             max_lifetime = MAX_CREDENTIAL_LIFETIME
@@ -226,6 +242,37 @@ def get_postgres_connection(
     connection = psycopg.connect(**arguments)
 
     return connection
+
+
+def _get_dsql_runtime_provider(host):
+    """Return the token provider of the runtime, or None while it is off.
+
+    None makes the caller fail closed with CredentialError, because there is
+    then no provider at all.
+    """
+    if not DSQL_RUNTIME_PROVIDER_ENABLED:
+        return None
+
+    provider = _DSQL_PROVIDERS.get(host)
+    if provider is None:
+        # botocore is imported only when Aurora DSQL is used, so the
+        # PostgreSQL path does not load it. A missing module is reported with
+        # the fixed credential error, raised outside the except block.
+        create_provider = None
+        try:
+            from carelog.database.dsql_credentials import (
+                create_dsql_credential_provider,
+            )
+
+            create_provider = create_dsql_credential_provider
+        except ImportError:
+            create_provider = None
+        if create_provider is None:
+            raise CredentialError(PROVIDER_FAILED_ERROR)
+
+        provider = create_provider(host)
+        _DSQL_PROVIDERS[host] = provider
+    return provider
 
 
 def _connect_with_fixed_error(arguments):
