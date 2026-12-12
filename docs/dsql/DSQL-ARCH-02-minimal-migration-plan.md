@@ -1071,7 +1071,7 @@ delivery for TT-02/AU-01; (7) the cleanup commands of §17.4. After results
 only: the C-15 residual window or O6, row 41, and the definer-proof
 compensation.
 
-### 17.12 Readiness check P0-V (2026-12-12)
+### 17.12 Readiness check P0-V (2026-12-12; cost cases and P6 superseded by 17.16)
 
 **Region and prices, official AWS Price List API** (`AuroraDSQL`
 offer `20261210235033`, `awskms` `20261210175552`, `AmazonCloudWatch`
@@ -1189,7 +1189,7 @@ unfinished.
    disable, cluster outage), optional S3 audit delivery (TT-02, AU-01).
 
 
-### 17.13 Corrected approval package v2 (supersedes 17.12 items 3, 4, 6–9 and 17.9 totals)
+### 17.13 Corrected approval package v2 (supersedes 17.12 items 3, 4, 6–9 and 17.9 totals; cost ceiling, KMS and P6 superseded by 17.16)
 
 Status: **ready for the user's decision after the code corrections in this
 round; no AWS operation has been run or approved.** Source of the corrections:
@@ -1373,3 +1373,156 @@ This plan agrees with that status.
 - Migration (plan steps 1–8, section 13) must not start before: P1–P7 results, a C-15 decision,
   DF-01…DF-09 and OC results, agent A F-R04 (definer owner LOGIN, unmapped), and a separate
   user approval for production code, the DSQL baseline migration, IAM and AWS resources.
+
+### 17.16 Zero-cost constraint (user decision 2026-12-12; supersedes every cost ceiling above)
+
+**Decision.** The approved additional cost of DSQL testing is **0.00 EUR**. The
+earlier proposals (20 USD ceiling, 16.45 USD conservative case, 1 USD target)
+are rejected. Sections 17.9, 17.12 and 17.13 stay as a record; where they
+conflict with this section, this section applies. No security control is
+weakened to save cost: a probe that cannot be shown to run free is **not run**
+and its control stays open.
+
+**What may exist.** One synthetic DSQL cluster in eu-north-1 with the AWS owned
+default encryption key, no PITR, deletion protection off; three IAM roles under
+`/dsql-phase0/` with the permissions boundary of 17.13 (IAM is not billed).
+Nothing else.
+
+**What must not be created.** A customer managed KMS key or alias, a NAT
+gateway, a paid VPC endpoint, S3 log delivery, CloudTrail data events, paid
+CloudWatch features (dashboards, alarms beyond the free tier, log ingestion),
+a second cluster or a multi-Region cluster. Consequences for 17.13: drop every
+`kms:*` permission from the operator policy and `kms:*` steps from the cleanup;
+open items (c), (f) and (g) are withdrawn.
+
+**Free quota used.** DSQL free tier: 100,000 DPU and 1 GB-month of storage per
+month, shared by the whole AWS organization (management account). Test data is
+far below 1 GB. Data transfer of the probes is far below the free 100 GB per
+month.
+
+**Free cost tools only.** Free tier usage and cost are read in the Billing
+console (Free Tier page, Bills page) and DSQL usage in the CloudWatch console
+metrics of the cluster. **Do not call the Cost Explorer API** (0.01 USD per
+request) and do not call `GetMetricData` from scripts (billed per metric). The
+"cost report from Cost Explorer" of P7 is replaced by a manual console check
+after 24 hours. The existence and names of the DSQL usage metrics are verified
+in P1 [VERIFY]; if DPU cannot be read from a free source, the run stops after
+P1.
+
+**Removed from the active experiment plan (controls recorded as OPEN):**
+
+| Probe | Reason | Control left open |
+| --- | --- | --- |
+| RV-11 (phase P6) | needs a customer managed key (billed) | O6 key-disable containment: UNVERIFIED; not relied on as a control |
+| TT-02, AU-01 | need paid log delivery | audit delivery and its content: UNVERIFIED |
+| LM-01 | 49-connection burst, 3,000-row and 10 MiB writes, 305 s transaction: highest load, documents AWS limits only | documented limits accepted from AWS documentation, not measured |
+| RV-07 at full size | cross join can exceed any per-statement estimate | run only in its reduced form and only after calibration; else OPEN |
+
+Everything needed for the security decision stays: TLS-01, TT-01, PR-*, CT-*,
+DF-*, DG-*, OC-*, MG-*, TO-*, RV-01…RV-10, RV-12 (C-15 matrix without the O6
+row). RV-01M stays optional and separately approved (an inline IAM deny is not
+billed).
+
+**Two different quantities, never mixed.**
+
+| Symbol | Meaning | Source (free) |
+| --- | --- | --- |
+| Q | monthly free quota, 100,000 DPU, shared by the whole AWS organization | AWS price list |
+| U0 | DPU already used in the organization this month **before** the tests | Billing console, Free Tier page |
+| A | whole-account use this month at any moment = U0 + other use + T | Billing console (delayed, up to 24 h) |
+| T | DPU caused by the tests alone = use of the test cluster, which exists only for the tests | CloudWatch console metrics of the test cluster (delay of minutes) |
+
+T is the controlled quantity. A is the billed quantity. Limits exist for both.
+
+**Limits and how they relate.**
+
+| Limit | Formula | Value when U0 = 0 | Value when U0 = 20,000 | Applies to | Kind |
+| --- | --- | --- | --- | --- | --- |
+| Start rule | U0 readable and U0 ≤ 20,000 | — | — | U0 | precondition |
+| Planning budget B | 0.4 × (Q − U0) | **40,000** | 32,000 | planned T × 2 | used only by the phase gates |
+| Realistic planned use | B / 2 (because the gate doubles every estimate) | 20,000 | 16,000 | planned T | consequence of the gate |
+| Hard stop S | 0.7 × B | **28,000** | 22,400 | measured T | stop and delete the cluster |
+| Account stop | A ≥ 60,000 | 60,000 | 60,000 | A | stop and delete the cluster |
+
+40,000 is therefore **not** a consumption target: it is the size of the envelope
+the gates plan against, with every estimate doubled. 28,000 is the **measured**
+limit: the tests are stopped there, before the envelope is full. The distance
+from S to the quota (72,000 DPU at U0 = 0; 57,600 at U0 = 20,000) is the
+reserve for the metering delay and for other use in the organization. If other
+use appears during the tests, the account stop acts independently of T.
+
+**Precondition for creating the cluster: free usage monitoring works.** The
+cluster is not created unless all of these hold:
+
+1. The operator can open the Billing console Free Tier page and read U0 (if
+   DSQL has never been used, the page is readable and shows no DSQL use).
+2. The AWS documentation read on the day names the free DSQL usage metrics
+   (CloudWatch namespace and DPU metric names), and the operator's permissions
+   allow reading them in the console.
+3. A zero-amount AWS Budget with an email alert exists (free; late signal).
+
+Immediately after creation and before any probe statement: the cluster's DPU
+metrics must be visible in the CloudWatch console within 30 minutes. If they
+are not, the cluster is deleted and nothing else is run. Read-only monitoring
+permissions for the operator are added to item (b) of the approval package;
+the Cost Explorer API and `GetMetricData` stay forbidden.
+
+**Calibration and gates.**
+
+- **Calibration first (P1):** one connection, at most 100 statements covering
+  each statement class (connect, small read, small write with commit, DDL,
+  definer call, conflict retry) and one 10-minute idle connection (to learn
+  whether idle time is metered, which decides RV-02). Then wait until T is
+  visible, and compute d = measured DPU per statement per class.
+- **Gate per phase:** a phase starts only if
+  (planned statements × d × 2) ≤ B − (planned use of earlier phases × 2), and
+  measured T < S. A phase that does not fit moves to the next calendar month
+  or is not run.
+- **Stop rule:** stop and delete the cluster when measured T reaches S, when A
+  reaches the account stop, when a single statement class measures more than
+  10 times its calibration value, or when T or A cannot be read.
+- **Concurrency and repetition:** at most 10 open connections (the RV-02
+  cohort); every other probe at most 4.
+- No run on the last day of a month (usage must not straddle the quota reset
+  unnoticed). The cluster is deleted at the end of each run day unless the next
+  phase runs within 24 hours; an idle empty cluster is expected to cost nothing
+  [VERIFY in P1 from the calibration idle period].
+
+**The current probe scripts do NOT implement these bounds.** The code committed
+with phase 0 predates this section. In particular: there is no DPU gate, no
+statement counter and no 100-statement calibration mode; connection counts are
+not capped at 10 and 4; `suite_limits.py` (LM-01, 49-connection burst, 3,000
+rows, 10 MiB writes) and `suite_kms.py` (RV-11) are still present and
+selectable; the OCC and digest sizes (`FLOOD_MAX_TRANSACTIONS = 150`,
+`BIG_ROWS = 1000`, `LOOKUPS = 100`) and the full-size RV-07 are unchanged; the
+210 offline tests assert the old sizes. **No probe may be run against AWS until
+the scripts enforce this section and the offline tests pass again**, or the
+user approves a narrower manual run probe by probe. That code change is a
+separate, not yet approved task.
+
+**If free execution cannot be shown reliably** (U unreadable, no free DPU
+metric, d unstable, or a gate fails), the experiment is not started or is
+stopped, and the affected controls stay UNVERIFIED. C-15 then stays BLOCKER.
+
+**Residual cost risk (stated, not accepted as budget):** AWS has no hard
+spending cap; usage data arrives with delay. With the bounds above an overrun
+needs an error larger than 2.5 times the whole plan. Each 10,000 DPU beyond
+the quota would cost about 0.10 USD. A zero-amount AWS Budget with an email
+alert (free) is set as a second signal; it alerts late and stops nothing.
+
+**Approval package v3 (replaces the open items of 17.13).** Nothing is
+executed before each item is approved by the user:
+(a) account id, profile with temporary credentials, region eu-north-1;
+(b) operator policy and permissions boundary of 17.13 **without any `kms:*`
+action**, plus read-only access to the Billing Free Tier page and the CloudWatch
+metrics of the test cluster, and whether `iam:CreateServiceLinkedRole` for `dsql.amazonaws.com`
+is needed;
+(c) the load bounds, start rule, gate and stop rule of this section;
+(d) RV-01M, the manual IAM deny (optional, separately approved);
+(e) cleanup: remove inline policies `connect` and `phase0-deny`, delete the
+three roles, delete the cluster; proof: no cluster with the tag, no role under
+`/dsql-phase0/`; console cost check after 24 hours shows 0.00;
+(f) each phase start, one at a time, in the order P1, P2, P3, P4, P5, P7.
+
+**Sequencing.** The DSQL work does not start before the FAST-SYNC-MASTER
+integration is finished (user instruction 2026-12-12).

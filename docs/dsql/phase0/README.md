@@ -1,5 +1,9 @@
 # DSQL phase 0 probe suite (prepared, not run)
 
+> **Do not run against AWS yet.** These scripts predate the zero-cost decision
+> (plan section 17.16) and do not enforce its load bounds; LM-01 and RV-11 are
+> removed from the active plan but are still present in the code.
+
 Independent experimental probes for the plan in
 `../DSQL-ARCH-02-minimal-migration-plan.md`, section 17 (17.4 commands, 17.5
 probe catalogue, 17.6 control map). This folder is local, git-ignored
