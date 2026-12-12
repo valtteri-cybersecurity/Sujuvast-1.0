@@ -24,11 +24,15 @@ Requirements of an implementation:
       and the revision into the AAD, from authorized server state only
     - every change of a nickname raises the revision of the row by one, and
       the store checks it in the same transaction
-    - the lookup tag is a keyed MAC (HMAC-SHA-256) with the lookup key of the
-      organization. Equal nicknames are allowed (UD-08), so a tag is for
-      lookup only and is never a unique identifier
+    - the lookup digest is the keyed digest of the uniqueness key of the
+      nickname (carelog/security/alias_nickname_protection.py). It decides
+      uniqueness only and identifies no client
     - the store reads and changes only rows of the alias profile, always of
-      the given organization, and writes no person column
+      the given organization, and writes no person column. The database
+      refuses a second client with the same digest in one organization
+      (UNIQUE (organization_id, alias_lookup_digest)), archived clients
+      included; the store turns that refusal into AliasNicknameTakenError.
+      A SELECT before the write is never the check.
 """
 
 import hashlib
@@ -54,7 +58,7 @@ MAXIMUM_WRAPPED_KEY_BYTE_LENGTH = 4096
 # The messages are fixed so that no value ever appears in them.
 STORAGE_UNAVAILABLE_ERROR = "Alias storage is not available"
 ENVELOPE_VALUE_ERROR = "not a stored envelope"
-LOOKUP_TAG_ERROR = "lookup_tag must be 32 bytes"
+LOOKUP_TAG_ERROR = "lookup_digest must be 32 bytes"
 
 
 def _check_number(value: object) -> None:
@@ -97,7 +101,7 @@ class ProtectedNickname:
     # Encrypted bytes and the tag are kept out of logs.
     wrapped_key: bytes = field(repr=False)
     payload: bytes = field(repr=False)
-    lookup_tag: bytes = field(repr=False)
+    lookup_digest: bytes = field(repr=False)
 
     def __post_init__(self) -> None:
         _check_number(self.aad_version)
@@ -107,9 +111,9 @@ class ProtectedNickname:
         _check_number(self.kek_version)
         _check_bytes(self.wrapped_key, 1, MAXIMUM_WRAPPED_KEY_BYTE_LENGTH)
         _check_bytes(self.payload, SEALED_OVERHEAD_BYTE_LENGTH + 1, None)
-        if type(self.lookup_tag) is not bytes:
+        if type(self.lookup_digest) is not bytes:
             raise TypeError(LOOKUP_TAG_ERROR)
-        if len(self.lookup_tag) != LOOKUP_TAG_BYTE_LENGTH:
+        if len(self.lookup_digest) != LOOKUP_TAG_BYTE_LENGTH:
             raise ValueError(LOOKUP_TAG_ERROR)
 
 
@@ -120,9 +124,18 @@ class NicknameProtector(Protocol):
     """
 
     def protect(
-        self, *, organization_id: int, client_id: int, revision: int, nickname: str
+        self,
+        *,
+        organization_id: int,
+        client_id: int,
+        revision: int,
+        nickname: str,
+        key_text: str,
     ) -> ProtectedNickname:
-        """Return the protected form of an accepted nickname."""
+        """Return the protected form of an accepted nickname.
+
+        key_text is uniqueness_key(nickname), the input of the lookup digest.
+        """
         ...
 
     def reveal(
@@ -172,7 +185,10 @@ class AliasClientStore(Protocol):
         """Return one row, locked until the transaction ends with for_update."""
         ...
 
-    def select_active(self, cursor: object, *, organization_id: int) -> list[dict]:
+    def select_active(
+        self, cursor: object, *, organization_id: int, after_id: int, limit: int
+    ) -> list[dict]:
+        """Return at most limit active rows with an id above after_id, by id."""
         ...
 
     def update(
@@ -192,8 +208,14 @@ class AliasClientStore(Protocol):
     ) -> bool:
         ...
 
+    def restore(
+        self, cursor: object, *, organization_id: int, actor_id: int, client_id: int
+    ) -> bool:
+        """Make an archived client active again. Its nickname stayed reserved."""
+        ...
 
-def is_safe_to_store(protected: object, nickname: str) -> bool:
+
+def is_safe_to_store(protected: object, nickname: str, key_text: str) -> bool:
     """Refuse a result that is visibly not a protection of the nickname.
 
     A tripwire against a wrong implementation, such as one that only encodes
@@ -210,8 +232,15 @@ def is_safe_to_store(protected: object, nickname: str) -> bool:
             return False
         if plain in protected.wrapped_key:
             return False
-    if protected.lookup_tag == hashlib.sha256(plain).digest():
-        return False
+    key_bytes = key_text.encode("utf-8")
+    if len(key_bytes) >= SEARCHED_TEXT_BYTE_LENGTH:
+        if key_bytes in protected.payload:
+            return False
+        if key_bytes in protected.wrapped_key:
+            return False
+    for text in (plain, key_bytes):
+        if protected.lookup_digest == hashlib.sha256(text).digest():
+            return False
     return True
 
 
@@ -248,4 +277,7 @@ class UnavailableAliasClientStore:
         _unavailable()
 
     def archive(self, cursor: object, **values: object) -> NoReturn:
+        _unavailable()
+
+    def restore(self, cursor: object, **values: object) -> NoReturn:
         _unavailable()

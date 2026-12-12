@@ -981,6 +981,7 @@ def build_route_cases(ids):
         ("GET", base + "/alias-clients/{client_id}", None, None),
         ("PATCH", base + "/alias-clients/{client_id}", None, {"nickname": "Changed"}),
         ("POST", base + "/alias-clients/{client_id}/archive", None, None),
+        ("POST", base + "/alias-clients/{client_id}/restore", None, None),
         ("GET", base + "/services", None, None),
         ("POST", base + "/services", None, {"name": "New service"}),
         ("GET", base + "/services/{service_id}", None, None),

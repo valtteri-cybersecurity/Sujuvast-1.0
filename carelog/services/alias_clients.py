@@ -9,14 +9,21 @@ organization is granted it, so today every operation is refused. The
 components are a parameter so that the logic is complete and tested before the
 encryption and the migration exist.
 
-Roles follow the business client service: an admin adds, changes and archives,
-and every active member reads.
+Roles follow the business client service: an admin adds, changes, archives
+and restores, and every active member reads.
+
+Uniqueness: two clients of one organization never have the same nickname
+(rule alias-unique-v1 of uniqueness_key). The database decides it with the
+UNIQUE constraint of the lookup digest, also for concurrent requests and
+retried transactions; an archived client keeps its nickname reserved, so
+restoring it can never collide. A refusal is AliasNicknameTakenError.
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from carelog.database.postgres_connection import get_postgres_connection
+from carelog.profiles.alias.alias_rules import uniqueness_key
 from carelog.profiles.definitions import ProfileDefinition
 from carelog.profiles.errors import ProfileFieldError
 from carelog.profiles.policies import OrganizationProfilePolicy
@@ -44,6 +51,11 @@ from carelog.services.user_validation import is_admin
 
 # The revision of a new nickname. Every change adds one.
 FIRST_REVISION = 1
+
+# A list is bounded, so a list costs at most this many nickname decryptions.
+DEFAULT_LIST_LIMIT = 50
+MAX_LIST_LIMIT = 200
+MAX_CLIENT_ID = 2147483647
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,12 +119,15 @@ def _protect(
     revision: int,
     nickname: str,
 ) -> ProtectedNickname:
+    # The only normalization of uniqueness; computed once, never stored.
+    key_text = uniqueness_key(nickname)
     try:
         protected = components.protector.protect(
             organization_id=organization_id,
             client_id=client_id,
             revision=revision,
             nickname=nickname,
+            key_text=key_text,
         )
     except Exception:
         # Every failure of the protector refuses the operation. The error is
@@ -120,7 +135,7 @@ def _protect(
         raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR) from None
 
     # Anything else than the protected form never reaches the store.
-    if not is_safe_to_store(protected, nickname):
+    if not is_safe_to_store(protected, nickname, key_text):
         raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
 
     return protected
@@ -240,11 +255,24 @@ def get_alias_client(
     return _to_alias_client(components, definition, organization_id, row)
 
 
+def _check_page(after_id: object, limit: object) -> None:
+    if type(after_id) is not int or type(limit) is not int:
+        raise InputValidationError("Invalid page")
+    if after_id < 0 or after_id > MAX_CLIENT_ID:
+        raise InputValidationError("Invalid page")
+    if limit < 1 or limit > MAX_LIST_LIMIT:
+        raise InputValidationError("Invalid page")
+
+
 def get_alias_clients(
-    access, components: AliasComponents | None = None
+    access,
+    components: AliasComponents | None = None,
+    after_id: int = 0,
+    limit: int = DEFAULT_LIST_LIMIT,
 ) -> list[dict]:
 
     validate_access(access)
+    _check_page(after_id, limit)
 
     if components is None:
         components = build_alias_components()
@@ -260,7 +288,11 @@ def get_alias_clients(
         organization_id = actor["organization_id"]
         definition = _resolve(components, organization_id, CustomerOperation.READ)
 
-        rows = components.store.select_active(cursor, organization_id=organization_id)
+        rows = components.store.select_active(
+            cursor, organization_id=organization_id, after_id=after_id, limit=limit
+        )
+        if len(rows) > limit:
+            raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
 
     finally:
         if cursor is not None:
@@ -348,6 +380,36 @@ def archive_alias_client(
         _resolve(components, organization_id, CustomerOperation.ARCHIVE)
 
         return components.store.archive(
+            cursor,
+            organization_id=organization_id,
+            actor_id=actor["id"],
+            client_id=client_id,
+        )
+
+    return run_protected_transaction(get_postgres_connection, work)
+
+
+def restore_alias_client(
+    access, client_id: int, components: AliasComponents | None = None
+) -> bool:
+
+    validate_access(access)
+    _check_client_id(client_id)
+
+    if components is None:
+        components = build_alias_components()
+
+    def work(cursor):
+        actor = authorize_write(cursor, access)
+
+        if not is_admin(actor):
+            raise AdminRequiredError("Only an admin can restore clients")
+
+        organization_id = actor["organization_id"]
+        # Restoring changes the same state as archiving.
+        _resolve(components, organization_id, CustomerOperation.ARCHIVE)
+
+        return components.store.restore(
             cursor,
             organization_id=organization_id,
             actor_id=actor["id"],

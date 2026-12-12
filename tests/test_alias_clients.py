@@ -19,6 +19,7 @@ from carelog.services.alias_protection import ProtectedNickname
 from carelog.services.alias_protection import UnavailableAliasClientStore
 from carelog.services.alias_protection import UnavailableNicknameProtector
 from carelog.services.exceptions import AdminRequiredError
+from carelog.services.exceptions import AliasNicknameTakenError
 from carelog.services.exceptions import AliasStorageUnavailableError
 from carelog.services.exceptions import CustomerProfileRefusedError
 from carelog.services.exceptions import InputValidationError
@@ -96,6 +97,7 @@ def all_operations(components):
         ("list", alias_clients.get_alias_clients, (components,)),
         ("update", alias_clients.update_alias_client, (1, {"nickname": CANARY}, components)),
         ("archive", alias_clients.archive_alias_client, (1, components)),
+        ("restore", alias_clients.restore_alias_client, (1, components)),
     ]
 
 
@@ -160,6 +162,7 @@ def test_the_runtime_parts_cannot_save_anything():
         ("store", "select_active"),
         ("store", "update"),
         ("store", "archive"),
+        ("store", "restore"),
     ],
 )
 def test_every_unavailable_call_refuses(part, name):
@@ -208,13 +211,13 @@ def test_create_gives_the_store_only_the_protected_nickname(database):
     assert type(stored) is ProtectedNickname
     plain = CANARY.encode("utf-8")
     assert plain not in stored.payload
-    assert plain not in stored.lookup_tag
+    assert plain not in stored.lookup_digest
     # A keyed tag, never a digest that anyone could compute.
-    assert stored.lookup_tag != hashlib.sha256(plain).digest()
+    assert stored.lookup_digest != hashlib.sha256(plain).digest()
     assert CANARY not in repr(stored)
     assert "payload" not in repr(stored)
     assert "wrapped_key" not in repr(stored)
-    assert "lookup_tag" not in repr(stored)
+    assert "lookup_digest" not in repr(stored)
     assert database["log"] == ["commit"]
 
 
@@ -424,9 +427,9 @@ def test_nothing_is_logged(database, caplog):
         {"payload": bytearray(80)},
         {"payload": b"p" * 34},
         {"payload": CANARY.encode("utf-8")},
-        {"lookup_tag": b""},
-        {"lookup_tag": b"0" * 33},
-        {"lookup_tag": "0" * 32},
+        {"lookup_digest": b""},
+        {"lookup_digest": b"0" * 33},
+        {"lookup_digest": "0" * 32},
     ],
 )
 def test_protected_nickname_accepts_only_a_stored_envelope(change):
@@ -441,7 +444,7 @@ def test_protected_nickname_accepts_only_a_stored_envelope(change):
         {"payload": b"header" * 10 + CANARY.encode("utf-8")},
         {"wrapped_key": b"header" + CANARY.encode("utf-8")},
         # An unkeyed digest as the lookup tag
-        {"lookup_tag": hashlib.sha256(CANARY.encode("utf-8")).digest()},
+        {"lookup_digest": hashlib.sha256(CANARY.encode("utf-8")).digest()},
         # Too short to hold the text and a seal
         {"payload": b"0" * 40},
     ],
@@ -524,3 +527,169 @@ def test_the_alias_service_uses_no_person_repository():
         if isinstance(node, ast.ImportFrom):
             assert not node.module.startswith("carelog.database.repositories")
             assert not node.module.startswith("carelog.profiles.business")
+
+
+# Uniqueness (rule alias-unique-v1, enforced by the store like the UNIQUE
+# constraint; the database proof is in tests/test_alias_storage_candidate.py)
+
+
+@pytest.mark.parametrize(
+    "second", ["Hilma", "hilma", "  Hilma ", "HILMA", "\uff28\uff49\uff4c\uff4d\uff41"]
+)
+def test_the_same_nickname_is_refused_in_one_organization(database, second):
+    store = FakeStore()
+    components = build_test_components(store=store)
+    alias_clients.add_alias_client(access(), {"nickname": "Hilma"}, components)
+
+    with pytest.raises(AliasNicknameTakenError) as caught:
+        alias_clients.add_alias_client(access(), {"nickname": second}, components)
+
+    assert str(caught.value) == "Nickname in use"
+    assert len(store.rows) == 1
+    assert database["log"] == ["commit", "rollback"]
+
+
+@pytest.mark.parametrize("other", ["Hilma 2", "Hilda", "H\u00e4lma"])
+def test_a_different_nickname_is_allowed(database, other):
+    components = build_test_components()
+    alias_clients.add_alias_client(access(), {"nickname": "Hilma"}, components)
+
+    assert alias_clients.add_alias_client(access(), {"nickname": other}, components)
+
+
+def test_the_same_nickname_is_allowed_in_another_organization(database):
+    store = FakeStore()
+    components = build_test_components(store=store)
+    alias_clients.add_alias_client(access(), {"nickname": "Hilma"}, components)
+    alias_clients.add_alias_client(
+        access(OTHER_ORGANIZATION_ID), {"nickname": "Hilma"}, components
+    )
+
+    digests = []
+    for row in store.rows.values():
+        digests.append(row["protected_nickname"].lookup_digest)
+    # Per-organization keys: the two digests cannot be compared.
+    assert digests[0] != digests[1]
+
+
+def test_renaming_to_a_taken_nickname_is_refused_and_changes_nothing(database):
+    store = FakeStore()
+    components = build_test_components(store=store)
+    alias_clients.add_alias_client(access(), {"nickname": "Hilma"}, components)
+    second = alias_clients.add_alias_client(access(), {"nickname": "Aino"}, components)
+    before = dict(store.rows[(ORGANIZATION_ID, second)])
+
+    with pytest.raises(AliasNicknameTakenError):
+        alias_clients.update_alias_client(
+            access(), second, {"nickname": " hilma"}, components
+        )
+
+    assert store.rows[(ORGANIZATION_ID, second)] == before
+
+
+def test_renaming_to_the_own_nickname_in_another_case_is_allowed(database):
+    components = build_test_components()
+    client_id = alias_clients.add_alias_client(
+        access(), {"nickname": "Hilma"}, components
+    )
+
+    assert alias_clients.update_alias_client(
+        access(), client_id, {"nickname": "HILMA"}, components
+    )
+    assert alias_clients.get_alias_client(access(), client_id, components)[
+        "nickname"
+    ] == "HILMA"
+
+
+def test_an_archived_client_keeps_its_nickname_and_can_be_restored(database):
+    components = build_test_components()
+    client_id = alias_clients.add_alias_client(
+        access(), {"nickname": "Hilma"}, components
+    )
+    assert alias_clients.archive_alias_client(access(), client_id, components)
+
+    with pytest.raises(AliasNicknameTakenError):
+        alias_clients.add_alias_client(access(), {"nickname": "hilma"}, components)
+
+    assert alias_clients.restore_alias_client(access(), client_id, components)
+    listed = alias_clients.get_alias_clients(access(), components)
+    assert listed == [{"id": client_id, "nickname": "Hilma", "archived": False}]
+
+
+def test_restore_is_admin_only_and_scoped_to_the_organization(database):
+    components = build_test_components()
+    client_id = alias_clients.add_alias_client(
+        access(), {"nickname": "Hilma"}, components
+    )
+    alias_clients.archive_alias_client(access(), client_id, components)
+
+    assert not alias_clients.restore_alias_client(
+        access(OTHER_ORGANIZATION_ID), client_id, components
+    )
+    database["role"] = "worker"
+    with pytest.raises(AdminRequiredError):
+        alias_clients.restore_alias_client(access(), client_id, components)
+
+
+def test_lists_are_bounded_pages_by_id(database):
+    components = build_test_components()
+    ids = []
+    for name in ("Yksi", "Kaksi", "Kolme", "Nelja", "Viisi"):
+        ids.append(
+            alias_clients.add_alias_client(access(), {"nickname": name}, components)
+        )
+
+    first = alias_clients.get_alias_clients(access(), components, limit=2)
+    rest = alias_clients.get_alias_clients(
+        access(), components, after_id=first[-1]["id"], limit=200
+    )
+
+    listed = []
+    for client in first + rest:
+        listed.append(client["id"])
+    assert listed == ids
+    assert len(first) == 2
+
+
+@pytest.mark.parametrize(
+    ("after_id", "limit"),
+    [(-1, 10), (0, 0), (0, 201), (0, True), ("0", 10), (2147483648, 10)],
+)
+def test_invalid_pages_are_refused_before_the_database(database, after_id, limit):
+    with pytest.raises(InputValidationError):
+        alias_clients.get_alias_clients(
+            access(), build_test_components(), after_id=after_id, limit=limit
+        )
+    assert database["log"] == []
+
+
+class OverfullStore(FakeStore):
+    def select_active(self, cursor, *, organization_id, after_id, limit):
+        rows = []
+        for row in self.rows.values():
+            rows.append(row)
+        return rows
+
+
+def test_a_store_that_ignores_the_limit_is_refused(database):
+    store = OverfullStore()
+    components = build_test_components(store=store)
+    for name in ("Yksi", "Kaksi"):
+        alias_clients.add_alias_client(access(), {"nickname": name}, components)
+
+    with pytest.raises(AliasStorageUnavailableError):
+        alias_clients.get_alias_clients(access(), components, limit=1)
+
+
+def test_the_store_gets_a_digest_of_the_normalized_key_not_of_the_display_form(
+    database,
+):
+    store = FakeStore()
+    protector = FakeProtector()
+    components = build_test_components(protector=protector, store=store)
+    alias_clients.add_alias_client(access(), {"nickname": " Hilma "}, components)
+
+    stored = store.written[0]
+    for text in ("Hilma", "hilma", " Hilma "):
+        assert hashlib.sha256(text.encode("utf-8")).digest() != stored.lookup_digest
+        assert text.encode("utf-8") not in stored.payload

@@ -21,6 +21,7 @@ ROUTES = [
     ("GET", "/api/v1/alias-clients/1", None),
     ("PATCH", "/api/v1/alias-clients/1", {"nickname": CANARY}),
     ("POST", "/api/v1/alias-clients/1/archive", None),
+    ("POST", "/api/v1/alias-clients/1/restore", None),
 ]
 
 
@@ -126,3 +127,42 @@ def test_missing_protection_answers_a_fixed_503(
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}
     assert CANARY not in caplog.text
+
+
+def test_a_taken_nickname_is_a_fixed_409_without_the_other_client(
+    monkeypatch, caplog, api_client, as_user, database
+):
+    use_components(monkeypatch, build_test_components())
+    caplog.set_level(logging.DEBUG)
+
+    with as_user(USER_ID):
+        first = api_client.post("/api/v1/alias-clients", json={"nickname": CANARY})
+        second = api_client.post(
+            "/api/v1/alias-clients", json={"nickname": "  " + CANARY.upper()}
+        )
+        other = api_client.post("/api/v1/alias-clients", json={"nickname": "Toinen"})
+        renamed = api_client.patch(
+            "/api/v1/alias-clients/" + str(other.json()["id"]),
+            json={"nickname": CANARY},
+        )
+
+    for response in (second, renamed):
+        assert response.status_code == 409
+        assert response.json() == {"detail": "Nickname in use"}
+        assert response.headers["cache-control"] == "no-store"
+        assert str(first.json()["id"]) not in response.text
+    assert CANARY not in caplog.text
+    assert CANARY.upper() not in caplog.text
+
+
+@pytest.mark.parametrize("query", ["limit=0", "limit=201", "after_id=-1", "limit=x"])
+def test_invalid_pages_are_a_fixed_422(
+    monkeypatch, api_client, as_user, database, query
+):
+    use_components(monkeypatch, build_test_components())
+
+    with as_user(USER_ID):
+        response = api_client.get("/api/v1/alias-clients?" + query)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "Invalid input"}

@@ -45,6 +45,13 @@ class AliasStorageUnavailableError(RuntimeError):
     pass
 
 
+# Raised when another client of the same organization already has the
+# nickname (the UNIQUE constraint of the lookup digest refused it). The API
+# answers 409 with a fixed body; it never names the other client.
+class AliasNicknameTakenError(ValueError):
+    pass
+
+
 # Raised when a record refers to a client that does not exist.
 class ClientNotFoundError(ValueError):
     pass

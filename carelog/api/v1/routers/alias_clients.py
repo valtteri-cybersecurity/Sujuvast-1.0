@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from carelog.api.dependencies import get_current_access
 from carelog.api.errors import (
     AuthenticationRequiredResponse,
     ForbiddenResponse,
     InvalidInputResponse,
+    NicknameInUseResponse,
     ServiceUnavailableResponse,
 )
 from carelog.api.v1.schemas.alias_clients import (
@@ -20,6 +21,7 @@ from carelog.services.alias_clients import (
     archive_alias_client,
     get_alias_client,
     get_alias_clients,
+    restore_alias_client,
     update_alias_client,
 )
 from carelog.services.authorization import OrganizationAccess
@@ -37,6 +39,9 @@ RECORD_ERROR_RESPONSES = {
     **ERROR_RESPONSES,
     404: {"model": ClientNotFoundResponse, "description": "Client not found"},
 }
+NICKNAME_CONFLICT = {
+    409: {"model": NicknameInUseResponse, "description": "Nickname in use"},
+}
 
 router = APIRouter()
 
@@ -53,15 +58,20 @@ def _not_found() -> HTTPException:
     response_model=list[AliasClientResponse],
     responses=ERROR_RESPONSES,
 )
-def list_alias_clients(access: OrganizationAccess = Depends(get_current_access)):
-    return get_alias_clients(access)
+def list_alias_clients(
+    after_id: int = Query(default=0, ge=0, le=2147483647),
+    limit: int = Query(default=50, ge=1, le=200),
+    access: OrganizationAccess = Depends(get_current_access),
+):
+    # Bounded pages by id: every listed nickname costs one decryption.
+    return get_alias_clients(access, after_id=after_id, limit=limit)
 
 
 @router.post(
     "/alias-clients",
     response_model=ClientCreateResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=ERROR_RESPONSES,
+    responses={**ERROR_RESPONSES, **NICKNAME_CONFLICT},
 )
 def create_alias_client(
     client: AliasClientWrite,
@@ -89,7 +99,7 @@ def get_alias_client_by_id(
 @router.patch(
     "/alias-clients/{client_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    responses=RECORD_ERROR_RESPONSES,
+    responses={**RECORD_ERROR_RESPONSES, **NICKNAME_CONFLICT},
 )
 def update_alias_client_by_id(
     changes: AliasClientWrite,
@@ -111,5 +121,19 @@ def archive_alias_client_by_id(
     access: OrganizationAccess = Depends(get_current_access),
 ):
     if archive_alias_client(access, client_id) is False:
+        raise _not_found()
+    return None
+
+
+@router.post(
+    "/alias-clients/{client_id}/restore",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses=RECORD_ERROR_RESPONSES,
+)
+def restore_alias_client_by_id(
+    client_id: int = Path(gt=0, le=2147483647),
+    access: OrganizationAccess = Depends(get_current_access),
+):
+    if restore_alias_client(access, client_id) is False:
         raise _not_found()
     return None
