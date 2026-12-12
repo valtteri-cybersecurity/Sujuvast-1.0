@@ -19,6 +19,9 @@ export default defineConfig({
     setupFiles: ['./tests/unit/setup.ts'],
     include: ['tests/unit/**/*.test.ts', 'tests/unit/**/*.test.tsx'],
     restoreMocks: true,
+    // The tests of the business client views, which are packaged for 2.0. The tests of the
+    // alias views turn this off.
+    env: { VITE_BUSINESS_PREVIEW: 'true' },
     unstubEnvs: true,
     pool: 'forks',
     execArgv: testWorkerArgs,
