@@ -248,16 +248,28 @@ describe('compact navigation', () => {
     const names = within(bar)
       .getAllByRole('button')
       .map((button) => button.getAttribute('aria-label'));
-    expect(names).toEqual(['Luo käynti', 'Luo matka', 'Viikkosuunnitelma', 'Raportit']);
+    expect(names).toEqual(['Luo käynti', 'Luo matka', 'Käynnit', 'Raportit']);
     expect(screen.getAllByRole('button', { name: 'Luo käynti' })).toHaveLength(1);
     expect(within(bar).queryByRole('button', { current: 'page' })).not.toBeInTheDocument();
 
-    for (const label of ['Luo matka', 'Viikkosuunnitelma', 'Raportit']) {
-      await user.click(within(bar).getByRole('button', { name: label }));
-      expect(screen.getByRole('status')).toHaveTextContent(`Toiminto '${label}' otetaan käyttöön`);
-    }
+    await user.click(within(bar).getByRole('button', { name: 'Luo matka' }));
+    expect(screen.getByRole('status')).toHaveTextContent("Toiminto 'Luo matka' otetaan käyttöön");
 
-    await user.click(within(bar).getByRole('button', { name: 'Luo käynti' }));
+    // Raportit is implemented: it opens the reports view and is marked current in the bar.
+    await user.click(within(bar).getByRole('button', { name: 'Raportit' }));
+    expect(await screen.findByRole('heading', { name: 'Raportit', level: 1 })).toBeInTheDocument();
+    expect(screen.queryByText(/Toiminto 'Raportit'/)).not.toBeInTheDocument();
+    const reportsBar = screen.getByRole('navigation', { name: 'Alanavigaatio' });
+    expect(within(reportsBar).getByRole('button', { name: 'Raportit' })).toHaveAttribute('aria-current', 'page');
+
+    // Käynnit is implemented: it opens the visits view and is marked current in the bar.
+    await user.click(within(bar).getByRole('button', { name: 'Käynnit' }));
+    expect(await screen.findByRole('heading', { name: 'Käynnit', level: 1 })).toBeInTheDocument();
+    expect(screen.queryByText(/Toiminto 'Käynnit'/)).not.toBeInTheDocument();
+    const visitsBar = screen.getByRole('navigation', { name: 'Alanavigaatio' });
+    expect(within(visitsBar).getByRole('button', { name: 'Käynnit' })).toHaveAttribute('aria-current', 'page');
+
+    await user.click(within(visitsBar).getByRole('button', { name: 'Luo käynti' }));
     expect(await screen.findByRole('form', { name: 'Pikamerkintä' })).toBeInTheDocument();
     expect(screen.queryByRole('navigation', { name: 'Alanavigaatio' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Avaa valikko' })).toBeInTheDocument();
@@ -266,12 +278,29 @@ describe('compact navigation', () => {
   it('reaches the other views and logout through the header menu of the visit view', async () => {
     const user = userEvent.setup();
     renderRoute('/luo-kaynti');
-    const labels = ['Viikkosuunnitelma', 'Asiakkaat', 'Palvelut', 'Reitit', 'Raportit', 'Asetukset'];
+    const labels = ['Asetukset'];
     for (const label of labels) {
       await user.click(screen.getByRole('button', { name: 'Avaa valikko' }));
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: label }));
       expect(screen.getByRole('status')).toHaveTextContent(`Toiminto '${label}' otetaan käyttöön`);
     }
+
+    // Reitit is implemented: the menu opens the routes view with the tabs and the list.
+    await user.click(screen.getByRole('button', { name: 'Avaa valikko' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reitit' }));
+    expect(await screen.findByRole('heading', { name: 'Reitit', level: 1 })).toBeInTheDocument();
+    expect(screen.queryByText(/Toiminto 'Reitit'/)).not.toBeInTheDocument();
+    expect(await screen.findByRole('navigation', { name: 'Asiakkaat ja reitit' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Avaa valikko' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Etusivu' }));
+    await user.click(screen.getByRole('button', { name: 'Luo käynti' }));
+    expect(await screen.findByRole('form', { name: 'Pikamerkintä' })).toBeInTheDocument();
+
+    // Käynnit is implemented: the menu opens the visits view.
+    await user.click(screen.getByRole('button', { name: 'Avaa valikko' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Käynnit' }));
+    expect(await screen.findByRole('heading', { name: 'Käynnit', level: 1 })).toBeInTheDocument();
+    expect(screen.queryByText(/Toiminto 'Käynnit'/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Avaa valikko' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Etusivu' }));

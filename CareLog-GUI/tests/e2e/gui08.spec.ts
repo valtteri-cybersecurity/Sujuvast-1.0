@@ -164,9 +164,12 @@ test('the start and the end share one set of choices below them on a wide screen
       expect(endBox.x, label).toBeGreaterThan(startBox.x + startBox.width);
       expect(place.y, `${label} choices below the times`).toBeGreaterThan(startBox.y + startBox.height);
       near(place.x, startBox.x, `${label} choices left edge`);
-      near(place.x + place.width, endBox.x + endBox.width, `${label} choices right edge`);
-      const note = await box(plan.getByRole('textbox', { name: 'Muistiinpanot' }));
+      // The choices reach the right edge of the form: below the end, and in the detailed view
+      // from 1280px below Kesto and Tulos beside it as well (gui07.spec.ts).
       const content = await box(plan);
+      near(place.x + place.width, content.x + content.width, `${label} choices right edge`);
+      expect(place.x + place.width, label).toBeGreaterThanOrEqual(endBox.x + endBox.width - 0.5);
+      const note = await box(plan.getByRole('textbox', { name: 'Muistiinpanot' }));
       expect(note.y, `${label} note below`).toBeGreaterThan(Math.max(days.y + days.height, place.y + place.height));
       near(note.x, content.x, `${label} note left edge`);
       near(note.x + note.width, content.x + content.width, `${label} note right edge`);
@@ -232,7 +235,8 @@ test('the completion keeps its own time fields and sizes on a wide screen', asyn
   const start = startToggle(page, 'Merkitse toteutuneeksi');
   const end = endToggle(page, 'Merkitse toteutuneeksi');
   expect(await start.getAttribute('aria-controls')).not.toBe(await end.getAttribute('aria-controls'));
-  expect((await box(start)).height).toBe(52);
+  // GUI-R01: every desktop form control has the shared desktop control height.
+  expect((await box(start)).height).toBe(56);
   await expect(completion.getByRole('textbox', { name: 'Muistiinpanot' })).toHaveCSS('font-size', '18px');
   await expect(completion.getByRole('textbox', { name: 'Muistiinpanot' })).toHaveAttribute(
     'placeholder',
@@ -506,7 +510,7 @@ test('the start and the end stay one below the other on a tablet with one set of
       const end = endToggle(page, mode);
       const startBox = await box(start);
       const endBox = await box(end);
-      const section = await box(plan.locator('.visit-section--time'));
+      const section = await box(plan.locator('.form-section--time'));
       // As before GUI-08: the whole width, 52 px tall, 12 px apart.
       near(startBox.x, section.x, `${label} start left edge`);
       near(startBox.width, section.width, `${label} start width`);
