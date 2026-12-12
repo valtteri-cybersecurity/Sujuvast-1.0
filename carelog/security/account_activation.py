@@ -433,8 +433,16 @@ def begin_activation_enrollment(
     clock: Callable = system_clock,
     *,
     verifier_connect: Callable | None = None,
+    token_limiter: object = None,
+    source: object = None,
 ) -> EnrollmentStartOutcome:
-    """Seal a first factor and bind it to an open process inside the database."""
+    """Seal a first factor and bind it to an open process inside the database.
+
+    token_limiter is the limiter of the purpose "lifecycle_token". The attempt
+    is counted BEFORE the process is read (F-R04, R03D-R5 and F9), so the
+    endpoint cannot read processes or fill the pending enrollments faster than
+    the other token routes. A missing limiter is "unavailable" (503).
+    """
     _check_policy(policy)
     require_lifecycle_policy(DEVELOPMENT_LIFECYCLE_POLICY)
     read_clock(clock)
@@ -445,7 +453,33 @@ def begin_activation_enrollment(
         return EnrollmentStartOutcome(START_REFUSED, None)
     if not callable(verifier_connect) or verifier_connect is activation_connect:
         raise LifecycleUnavailableError("wiring")
+    if token_limiter is None:
+        raise LifecycleUnavailableError("wiring")
 
+    def operation() -> EnrollmentStartOutcome:
+        return _begin_enrollment(
+            token_bytes, verifier_connect, key_provider, scope_id, policy
+        )
+
+    return run_rate_limited_with_key(
+        token_limiter,
+        PURPOSE_LIFECYCLE_TOKEN,
+        get_token_account_key(digest),
+        source,
+        # No password is hashed here: the standard pool is the lightest.
+        get_capacity_pool(DEFAULT_CONFIG),
+        operation,
+    )
+
+
+def _begin_enrollment(
+    token_bytes: bytes,
+    verifier_connect: Callable,
+    key_provider: object,
+    scope_id: bytes,
+    policy: SessionPolicy,
+) -> EnrollmentStartOutcome:
+    """Run after the rate limiter allowed the attempt."""
     # Avoid key service work for unknown cookies. This read does not
     # authorize writing or determine the identity of the authenticator. It
     # runs on the verifier connection, which already carries the raw process
@@ -490,10 +524,14 @@ def complete_activation(
     clock: Callable = system_clock,
     *,
     verifier_connect: Callable | None = None,
+    token_limiter: object = None,
 ) -> ActivationOutcome:
     """Complete an activation with the first correct TOTP code (design 5.5).
 
-    mfa_limiter is the limiter of the purpose "mfa_verify". A missing digester
+    token_limiter is the limiter of the purpose "lifecycle_token": the attempt
+    is counted by the process token BEFORE the process is read (F-R04,
+    R03D-R5); a missing limiter is "unavailable" (503). mfa_limiter is the
+    limiter of the purpose "mfa_verify", keyed by the account. A missing digester
     (no recovery key) raises LifecycleUnavailableError before anything is read
     or consumed. The recovery codes are in the answer only after the commit
     succeeded; a replay of the process is refused.
@@ -516,6 +554,50 @@ def complete_activation(
         return ActivationOutcome(REASON_REFUSED, None)
     if not callable(verifier_connect) or verifier_connect is activation_connect:
         raise LifecycleUnavailableError("wiring")
+    if token_limiter is None:
+        raise LifecycleUnavailableError("wiring")
+
+    def token_operation() -> ActivationOutcome:
+        return _complete_open_process(
+            token_bytes,
+            authenticator_id,
+            code,
+            source,
+            mfa_limiter,
+            verifier_connect,
+            key_provider,
+            scope_id,
+            digester,
+            policy,
+            lifecycle.recovery_code_count,
+            clock,
+        )
+
+    return run_rate_limited_with_key(
+        token_limiter,
+        PURPOSE_LIFECYCLE_TOKEN,
+        get_token_account_key(digest),
+        source,
+        get_capacity_pool(DEFAULT_CONFIG),
+        token_operation,
+    )
+
+
+def _complete_open_process(
+    token_bytes: bytes,
+    authenticator_id: int,
+    code: object,
+    source: object,
+    mfa_limiter: object,
+    verifier_connect: Callable,
+    key_provider: object,
+    scope_id: bytes,
+    digester: object,
+    policy: SessionPolicy,
+    code_count: int,
+    clock: Callable,
+) -> ActivationOutcome:
+    """Run after the token limiter allowed the attempt."""
     process = _read_process(token_bytes, verifier_connect, policy)
     if process is None:
         return ActivationOutcome(REASON_REFUSED, None)
@@ -534,7 +616,7 @@ def complete_activation(
             scope_id,
             digester,
             policy,
-            lifecycle.recovery_code_count,
+            code_count,
             clock,
         )
 
@@ -776,12 +858,15 @@ def _complete(
     # pending factor. The preflight identity only keyed the rate limiter.
     verified_user_id = stored["user_id"]
     factor_version = stored["version"]
-    step = match_pending_seed(stored, code, now, key_provider, scope_id)
-    if step is None:
-        return ActivationOutcome(REASON_INVALID_CODE, None)
+    # The recovery key version is compared BEFORE the code is judged
+    # (SEC-V1-04 F3): with a stale key the request ends as "unavailable"
+    # without telling whether the code was right.
     material_version = digester.material_version
     if stored["material_version"] != material_version:
         raise LifecycleUnavailableError(UNAVAILABLE_RECOVERY_KEY)
+    step = match_pending_seed(stored, code, now, key_provider, scope_id)
+    if step is None:
+        return ActivationOutcome(REASON_INVALID_CODE, None)
     codes, digests = new_recovery_code_batch(verified_user_id, digester, code_count)
     code_digests = list(digests)
 

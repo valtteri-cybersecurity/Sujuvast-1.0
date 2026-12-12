@@ -79,6 +79,7 @@ from tests.api.test_lifecycle_api import redeem_by_service
 from tests.api.test_lifecycle_api import seed_of
 from tests.api.test_lifecycle_api import setting
 from tests.api.test_lifecycle_api import sign_in
+from tests.security.test_rate_limiter_unit import make_source
 from tests.lifecycle_attack_support import OUTCOME_NULL
 from tests.lifecycle_attack_support import OUTCOME_VALUE
 from tests.lifecycle_attack_support import RoleSession
@@ -1395,7 +1396,9 @@ def test_a_legitimate_activation_through_the_verifier_leaves_one_binding_and_sig
     token = invite_by_owner(setting, email)
 
     process = redeem_by_service(env, token)
-    pending = env.runtime.lifecycle.begin_activation_enrollment(env.runtime, process.token)
+    pending = env.runtime.lifecycle.begin_activation_enrollment(
+        env.runtime, process.token, make_source()
+    )
     assert pending is not None
     seed = seed_of({"seed_text": pending.seed_text})
     code_set = complete_by_service(

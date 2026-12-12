@@ -150,7 +150,7 @@ class LifecycleApi:
         return outcome.process
 
     def begin_activation_enrollment(
-        self, runtime: object, process_token: object
+        self, runtime: object, process_token: object, source: object
     ) -> object | None:
         """Start the first authenticator of an open activation, or None."""
         outcome = account_activation.begin_activation_enrollment(
@@ -163,6 +163,8 @@ class LifecycleApi:
             runtime.session_policy,
             runtime.clock,
             verifier_connect=_need(runtime.activation_verifier_connect),
+            token_limiter=_need(runtime.lifecycle_token_limiter),
+            source=source,
         )
         return outcome.pending
 
@@ -193,6 +195,7 @@ class LifecycleApi:
             runtime.session_policy,
             clock=runtime.clock,
             verifier_connect=_need(runtime.activation_verifier_connect),
+            token_limiter=_need(runtime.lifecycle_token_limiter),
         )
         return outcome.code_set
 
