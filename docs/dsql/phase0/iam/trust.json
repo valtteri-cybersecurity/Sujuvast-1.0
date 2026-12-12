@@ -1,0 +1,13 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OperatorOnly",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "OPERATOR_PRINCIPAL_ARN"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
