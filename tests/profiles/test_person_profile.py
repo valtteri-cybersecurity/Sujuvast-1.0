@@ -369,7 +369,8 @@ class FakeCursor:
 
     def execute(self, statement: object, parameters: object = None) -> None:
         # The protected runner sets the statement timeout of every attempt.
-        return None
+        # The service must send no other statement itself.
+        assert statement == "SELECT set_config('statement_timeout', %s, true)"
 
     def close(self) -> None:
         return None

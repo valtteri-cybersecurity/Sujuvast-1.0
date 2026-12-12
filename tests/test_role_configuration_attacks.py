@@ -1390,6 +1390,7 @@ def test_the_enrollment_start_runs_the_helper_before_the_verifier_start_call():
     outer = inspect.getsource(account_activation.begin_activation_enrollment)
     assert outer.count("start_activation_enrollment(") == 0
     assert outer.count("_begin_enrollment(") == 1
+    assert outer.count("_run_with_retries(") == 0
 
     source = inspect.getsource(account_activation._begin_enrollment)
 
