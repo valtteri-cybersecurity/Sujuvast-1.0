@@ -1308,14 +1308,6 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
     # opaque: it names no key, provider or primitive, only the builder and its
     # opt-in check, which refuse every production and staging mode.
     (
-        "carelog/api/main.py",
-        "carelog.security.local_runtime.build_local_runtime_parts",
-    ),
-    (
-        "carelog/api/main.py",
-        "carelog.security.local_runtime.is_local_runtime_requested",
-    ),
-    (
         "carelog/services/authorization.py",
         "carelog.security.security_context.SecurityContext",
     ),

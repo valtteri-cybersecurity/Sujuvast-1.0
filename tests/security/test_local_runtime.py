@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from psycopg import sql
 
 from carelog.api import main
+from devtools import local_app
 from carelog.api.security_runtime import SecurityRuntime
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
@@ -24,6 +25,10 @@ from tests.test_auth_runtime_roles import runtime_roles  # noqa: F401
 from tests.test_postgres_permissions import app_database  # noqa: F401
 
 PASSWORD = "local-password-canary-0123456789"
+
+
+# The in-memory development keys of the launcher
+DEV_KEYS = local_app.new_dev_key_provider
 
 
 def full_environment():
@@ -89,7 +94,7 @@ def test_nothing_is_built_in_production_or_staging(monkeypatch, mode):
     set_mode(monkeypatch, mode)
 
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts(full_environment())
+        local_runtime.build_local_runtime_parts(full_environment(), key_provider_factory=DEV_KEYS)
 
     assert str(raised.value) == local_runtime.MODE_ERROR
     assert connect.calls == []
@@ -105,7 +110,7 @@ def test_nothing_is_built_when_the_mode_cannot_be_read(monkeypatch):
     monkeypatch.setattr(local_runtime, "get_runtime_mode", unreadable)
 
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts(full_environment())
+        local_runtime.build_local_runtime_parts(full_environment(), key_provider_factory=DEV_KEYS)
 
     assert str(raised.value) == local_runtime.MODE_ERROR
     assert connect.calls == []
@@ -128,7 +133,7 @@ def test_a_missing_or_invalid_password_stops_the_build_before_any_connection(
         environ[local_runtime.password_variable(capability)] = value
 
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts(environ)
+        local_runtime.build_local_runtime_parts(environ, key_provider_factory=DEV_KEYS)
 
     assert str(raised.value) == local_runtime.PASSWORD_ERROR
     assert connect.calls == []
@@ -274,7 +279,7 @@ def test_the_runtime_is_built_from_checked_accounts(
         return connects.get(capability)
 
     use_test_definer_role(monkeypatch, create_role)
-    parts = local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+    parts = local_runtime.build_local_runtime_parts({}, key_provider_factory=DEV_KEYS, connect_for=connect_for)
     runtime = SecurityRuntime(allowed_origins=(), **parts)
 
     assert runtime.lifecycle is not None
@@ -303,7 +308,7 @@ def test_a_factory_that_logs_in_as_another_capability_is_refused(
 
     use_test_definer_role(monkeypatch, create_role)
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+        local_runtime.build_local_runtime_parts({}, key_provider_factory=DEV_KEYS, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR
 
@@ -326,7 +331,7 @@ def test_an_account_with_an_excess_privilege_is_refused(
 
     use_test_definer_role(monkeypatch, create_role)
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+        local_runtime.build_local_runtime_parts({}, key_provider_factory=DEV_KEYS, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR
 
@@ -350,7 +355,7 @@ def test_two_capabilities_that_log_in_as_one_account_are_refused(
         return connects.get(capability)
 
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+        local_runtime.build_local_runtime_parts({}, key_provider_factory=DEV_KEYS, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR
     assert checked == ["auth", "auth_state"]
@@ -374,7 +379,7 @@ def test_an_application_account_with_an_excess_privilege_is_refused(
         return connects[name]
 
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+        local_runtime.build_local_runtime_parts({}, key_provider_factory=DEV_KEYS, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR
 
@@ -398,7 +403,7 @@ def test_an_application_account_that_is_a_capability_account_is_refused(
         return connects[name]
 
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+        local_runtime.build_local_runtime_parts({}, key_provider_factory=DEV_KEYS, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR
 
@@ -410,11 +415,12 @@ def test_a_failed_local_runtime_stops_the_application_start(monkeypatch):
     def requested():
         return True
 
-    def failing_build():
+    def failing_build(**arguments):
         raise ConfigurationError(local_runtime.CHECK_ERROR)
 
-    monkeypatch.setattr(main, "is_local_runtime_requested", requested)
-    monkeypatch.setattr(main, "build_local_runtime_parts", failing_build)
+    monkeypatch.setattr(local_app, "is_local_runtime_requested", requested)
+    monkeypatch.setattr(local_app, "build_local_runtime_parts", failing_build)
+    monkeypatch.setattr(main.app.router, "lifespan_context", local_app.local_lifespan)
     before = getattr(main.app.state, "security_runtime", None)
 
     with pytest.raises(ConfigurationError):
@@ -424,19 +430,40 @@ def test_a_failed_local_runtime_stops_the_application_start(monkeypatch):
     assert getattr(main.app.state, "security_runtime", None) is before
 
 
-def test_the_application_start_builds_nothing_without_the_opt_in(monkeypatch):
+def test_the_launcher_builds_nothing_without_the_opt_in(monkeypatch):
     built = []
 
     def not_requested():
         return False
 
-    def build():
+    def build(**arguments):
         built.append(True)
         return {}
 
-    monkeypatch.setattr(main, "is_local_runtime_requested", not_requested)
-    monkeypatch.setattr(main, "build_local_runtime_parts", build)
+    monkeypatch.setattr(local_app, "is_local_runtime_requested", not_requested)
+    monkeypatch.setattr(local_app, "build_local_runtime_parts", build)
 
-    main.install_local_runtime(main.app)
+    local_app.install_local_runtime(main.app)
 
     assert built == []
+
+
+def test_the_production_application_has_no_local_runtime():
+    # The production start knows no local runtime and loads no development
+    # key module; importing the launcher changes nothing of it.
+    assert not hasattr(main, "install_local_runtime")
+    assert not hasattr(main, "build_local_runtime_parts")
+    assert main.app.router.lifespan_context is local_app.APPLICATION_LIFESPAN
+    with open(main.__file__, encoding="utf-8") as source_file:
+        source = source_file.read()
+    assert "local_runtime" not in source
+    assert "dev_key" not in source
+
+
+def test_a_key_provider_factory_that_is_not_callable_stops_the_build(monkeypatch):
+    set_mode(monkeypatch, "test")
+
+    with pytest.raises(ConfigurationError) as raised:
+        local_runtime.build_local_runtime_parts(full_environment(), key_provider_factory=None)
+
+    assert str(raised.value) == local_runtime.CHECK_ERROR
