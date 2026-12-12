@@ -60,6 +60,18 @@ provider must use the botocore signer, not hand-written SigV4, hash-pinned,
 after the user's approval of the dependency; the 19 business commit sites move
 onto `run_protected_transaction` as a separate step (section 4, item N1).
 
+### 3.1 Contract v1.1 (corrections from agent A's review, 2026-12-12)
+
+| # | Correction | Status on B's side |
+| --- | --- | --- |
+| 1 | C2: verify-full, a root file, TLS 1.2 minimum and `gssencmode=disable` apply to engine `dsql` **or auth mode `iam-token`**, in every runtime mode. | **done**: the connection function refuses a token connection without `verify-full` and a root file, and keys the strict TLS arguments on "uses a token". |
+| 2 | C3: DSQL-specific maximum token lifetime of 15 minutes; the general limit stays 60 minutes. The token goes only into the `password` argument. | **done**: `DSQL_MAX_CREDENTIAL_LIFETIME`, passed as `max_lifetime`; a limit can only shorten the general one. |
+| 3 | C5/C6 cover three runners: `run_protected_transaction`, `session_service._run_transaction`, `postgres_rate_limit_store`. A missing SQLSTATE or a class 08 error at COMMIT is unknown. The rate-limit store's COMMIT is a recorded exception to the budget gate. | recorded; code unchanged |
+| 4 | C6 guard: an explicit check of the verified engine at the entry of each of the three runners; on `dsql` without an approved compensation, raise the existing fixed "unavailable" error. Never rely on the server refusing `set_config`. No protected write path runs on DSQL, N1 included, before A approves a compensation after TO-01/TO-02. | B part **done**: `postgres_connection.get_database_engine()` returns the checked engine. The three runners are in files A owns; A adds the call sites. |
+| 5 | New settings must be in `PRODUCTION_ALLOWED_NAMES`; no new name may contain ADMIN, MIGRAT, OWNER or MAINTENANCE. | done (`CARELOG_DB_ENGINE`) |
+| 6 | C4 static test covers the transitive import closure of the runtime entry points. | with the token provider (B) |
+| 7 | Token transport stays refused on DSQL until A delivers the DSQL profile (L5); the adapter must not relax it. | kept; not touched |
+
 ## 4. Updated minimal inventory (against `501d2e0`)
 
 All 39 existing files named in plan section 12 exist in the integrated code.
@@ -211,7 +223,7 @@ Python 3.12.3, pytest 9.2.0, psycopg 3.3.9; no database, no network):**
 
 | File | Result |
 | --- | --- |
-| `tests/test_dsql_engine_settings.py` (new) | 147 passed |
+| `tests/test_dsql_engine_settings.py` (new) | 172 passed (after contract v1.1) |
 | `tests/test_production_config.py` | 236 passed |
 | `tests/test_postgres_tls.py` | 11 passed |
 | `tests/test_postgres_connection.py` | 4 passed |

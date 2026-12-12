@@ -20,6 +20,7 @@ from carelog.database import postgres_connection
 from carelog.database.database_settings import DatabaseSettings
 from carelog.database.database_settings import build_database_settings
 from carelog.database.database_settings import load_production_database_settings
+from carelog.database import workload_credentials
 from carelog.database.workload_credentials import WorkloadCredential
 from tests.environment_isolation import clean_ambient_environment
 
@@ -79,16 +80,17 @@ def install_connect_recorder(monkeypatch, error=None):
 class CountingProvider:
     """A credential provider that returns a new synthetic token every time."""
 
-    def __init__(self, error=None):
+    def __init__(self, error=None, lifetime=timedelta(minutes=15)):
         self.calls = 0
         self.error = error
+        self.lifetime = lifetime
 
     def get_credential(self, now):
         self.calls = self.calls + 1
         if self.error is not None:
             raise self.error
         token = "synthetic-dsql-token-000" + str(self.calls)
-        return WorkloadCredential(token=token, expires_at=now + timedelta(minutes=15))
+        return WorkloadCredential(token=token, expires_at=now + self.lifetime)
 
 
 def apply_changes(mapping, changes):
@@ -854,3 +856,200 @@ def test_postgres_development_connection_still_allows_the_migration_overrides(
     assert arguments["dbname"] == "carelog_other"
     assert arguments["user"] == "carelog_migrator"
     assert arguments["password"] == "synthetic-override-0001"
+
+
+# ---------------------------------------------------------------------------
+# Token lifetime and TLS of every token connection (security contract v1.1)
+# ---------------------------------------------------------------------------
+
+
+def test_dsql_token_lifetime_limit_is_15_minutes():
+    assert workload_credentials.DSQL_MAX_CREDENTIAL_LIFETIME == timedelta(minutes=15)
+    assert workload_credentials.MAX_CREDENTIAL_LIFETIME == timedelta(minutes=60)
+
+
+@pytest.mark.parametrize(
+    "lifetime",
+    [timedelta(minutes=15, seconds=30), timedelta(minutes=16), timedelta(minutes=60)],
+)
+def test_dsql_connection_refuses_a_token_that_lives_longer_than_15_minutes(
+    monkeypatch, tmp_path, root_cert, lifetime
+):
+    write_env_file(monkeypatch, tmp_path, make_dsql_mapping(root_cert))
+    recorder = install_connect_recorder(monkeypatch)
+    provider = CountingProvider(lifetime=lifetime)
+
+    with pytest.raises(CredentialError) as caught:
+        postgres_connection.get_postgres_connection(credential_provider=provider)
+
+    assert str(caught.value) == workload_credentials.LIFETIME_ERROR
+    assert "synthetic-dsql-token" not in str(caught.value)
+    assert recorder.calls == []
+
+
+def test_dsql_connection_accepts_a_token_of_a_shorter_lifetime(
+    monkeypatch, tmp_path, root_cert
+):
+    write_env_file(monkeypatch, tmp_path, make_dsql_mapping(root_cert))
+    recorder = install_connect_recorder(monkeypatch)
+    provider = CountingProvider(lifetime=timedelta(minutes=10))
+
+    postgres_connection.get_postgres_connection(credential_provider=provider)
+
+    assert len(recorder.calls) == 1
+
+
+def test_postgres_token_connection_keeps_the_general_lifetime_limit(monkeypatch, root_cert):
+    # The shorter limit belongs to the dsql engine only.
+    settings = make_settings_object(
+        root_cert, engine="postgres", host=POSTGRES_HOST, dbname="carelog"
+    )
+    install_settings_object(monkeypatch, settings)
+    recorder = install_connect_recorder(monkeypatch)
+    provider = CountingProvider(lifetime=timedelta(minutes=45))
+
+    postgres_connection.get_postgres_connection(credential_provider=provider)
+
+    assert len(recorder.calls) == 1
+
+
+def test_token_is_passed_only_as_the_password_argument(monkeypatch, tmp_path, root_cert):
+    write_env_file(monkeypatch, tmp_path, make_dsql_mapping(root_cert))
+    recorder = install_connect_recorder(monkeypatch)
+
+    postgres_connection.get_postgres_connection(credential_provider=CountingProvider())
+
+    arguments = recorder.calls[0]
+    token = "synthetic-dsql-token-0001"
+    holders = []
+    for name in arguments:
+        if token in str(arguments[name]):
+            holders.append(name)
+    assert holders == ["password"]
+    assert "conninfo" not in arguments
+    assert "application_name" not in arguments
+
+
+@pytest.mark.parametrize("max_lifetime", [timedelta(0), timedelta(seconds=-1), timedelta(minutes=61)])
+def test_lifetime_limit_can_only_shorten_the_general_limit(max_lifetime):
+    now = workload_credentials.utc_now()
+
+    with pytest.raises(ValueError):
+        workload_credentials.get_checked_credential(
+            CountingProvider(), now=now, max_lifetime=max_lifetime
+        )
+
+
+def test_lifetime_limit_must_be_a_timedelta():
+    now = workload_credentials.utc_now()
+
+    with pytest.raises(TypeError):
+        workload_credentials.get_checked_credential(
+            CountingProvider(), now=now, max_lifetime=900
+        )
+
+
+@pytest.mark.parametrize("sslmode", [None, "disable", "prefer", "require", "verify-ca"])
+def test_postgres_token_connection_needs_verified_tls_in_development(
+    monkeypatch, root_cert, sslmode
+):
+    # A token must not be sent over an unverified connection, also with the
+    # postgres engine outside production.
+    settings = make_settings_object(
+        root_cert, engine="postgres", host=POSTGRES_HOST, dbname="carelog", sslmode=sslmode
+    )
+    install_settings_object(monkeypatch, settings)
+    recorder = install_connect_recorder(monkeypatch)
+    provider = CountingProvider()
+
+    with pytest.raises(ConfigurationError) as caught:
+        postgres_connection.get_postgres_connection(credential_provider=provider)
+
+    assert str(caught.value) == postgres_connection.TOKEN_TLS_ERROR
+    assert recorder.calls == []
+    assert provider.calls == 0
+
+
+def test_postgres_token_connection_needs_a_root_file_in_development(monkeypatch, root_cert):
+    settings = make_settings_object(
+        root_cert, engine="postgres", host=POSTGRES_HOST, dbname="carelog", sslrootcert=None
+    )
+    install_settings_object(monkeypatch, settings)
+    recorder = install_connect_recorder(monkeypatch)
+    provider = CountingProvider()
+
+    with pytest.raises(ConfigurationError) as caught:
+        postgres_connection.get_postgres_connection(credential_provider=provider)
+
+    assert str(caught.value) == postgres_connection.TOKEN_TLS_ERROR
+    assert recorder.calls == []
+    assert provider.calls == 0
+
+
+def test_postgres_token_connection_in_development_uses_the_strict_tls_arguments(
+    monkeypatch, root_cert
+):
+    settings = make_settings_object(
+        root_cert, engine="postgres", host=POSTGRES_HOST, dbname="carelog"
+    )
+    install_settings_object(monkeypatch, settings)
+    recorder = install_connect_recorder(monkeypatch)
+
+    postgres_connection.get_postgres_connection(credential_provider=CountingProvider())
+
+    arguments = recorder.calls[0]
+    assert arguments["sslmode"] == "verify-full"
+    assert arguments["sslrootcert"] == str(root_cert)
+    assert arguments["gssencmode"] == "disable"
+    assert arguments["ssl_min_protocol_version"] == "TLSv1.2"
+
+
+# ---------------------------------------------------------------------------
+# The engine of the checked settings, for the transaction runners
+# ---------------------------------------------------------------------------
+
+
+def test_get_database_engine_is_postgres_by_default(monkeypatch, tmp_path):
+    write_env_file(monkeypatch, tmp_path, make_postgres_mapping())
+
+    assert postgres_connection.get_database_engine() == "postgres"
+
+
+def test_get_database_engine_reports_dsql(monkeypatch, tmp_path, root_cert):
+    write_env_file(monkeypatch, tmp_path, make_dsql_mapping(root_cert))
+
+    assert postgres_connection.get_database_engine() == "dsql"
+
+
+def test_get_database_engine_opens_no_connection(monkeypatch, tmp_path, root_cert):
+    write_env_file(monkeypatch, tmp_path, make_dsql_mapping(root_cert))
+    recorder = install_connect_recorder(monkeypatch)
+
+    postgres_connection.get_database_engine()
+
+    assert recorder.calls == []
+
+
+def test_get_database_engine_refuses_an_unknown_engine_in_the_settings_file(
+    monkeypatch, tmp_path
+):
+    write_env_file(
+        monkeypatch, tmp_path, make_postgres_mapping({"CARELOG_DB_ENGINE": "aurora"})
+    )
+
+    with pytest.raises(ConfigurationError) as caught:
+        postgres_connection.get_database_engine()
+
+    assert str(caught.value) == "Invalid database setting: CARELOG_DB_ENGINE"
+
+
+@pytest.mark.parametrize("engine", ["DSQL", "aurora", ""])
+def test_get_database_engine_refuses_an_unknown_engine_in_a_setting_object(
+    monkeypatch, root_cert, engine
+):
+    install_settings_object(monkeypatch, make_settings_object(root_cert, engine=engine))
+
+    with pytest.raises(ConfigurationError) as caught:
+        postgres_connection.get_database_engine()
+
+    assert str(caught.value) == "Invalid database setting: CARELOG_DB_ENGINE"

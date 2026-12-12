@@ -20,6 +20,8 @@ from carelog.database.database_settings import INVALID_SETTING_ERROR
 from carelog.database.database_settings import PRODUCTION_SSLMODE
 from carelog.database.database_settings import build_development_settings
 from carelog.database.database_settings import load_production_database_settings
+from carelog.database.workload_credentials import DSQL_MAX_CREDENTIAL_LIFETIME
+from carelog.database.workload_credentials import MAX_CREDENTIAL_LIFETIME
 from carelog.database.workload_credentials import get_checked_credential
 from carelog.database.workload_credentials import utc_now
 
@@ -30,6 +32,9 @@ ENV_FILE = PROJECT_DIR / ".env"
 OVERRIDE_NOT_ALLOWED_ERROR = "connection overrides are not allowed in production"
 PASSWORD_OVERRIDE_ERROR = "a password override is not allowed with iam-token"
 DSQL_OVERRIDE_ERROR = "connection overrides are not allowed with the dsql engine"
+TOKEN_TLS_ERROR = (
+    "the auth mode iam-token needs sslmode verify-full and a root certificate file"
+)
 CONNECTION_FAILED_ERROR = "the database connection failed"
 
 # TCP keepalive and user timeout of every connection (SEC-V1-04D-R4B, H2). A
@@ -91,6 +96,20 @@ def load_database_settings(environ=None, approved_root_fingerprints=None):
     return build_development_settings(config, environ, runtime_mode)
 
 
+def get_database_engine():
+    """Return the database engine of the injected settings.
+
+    The value is ENGINE_POSTGRES or ENGINE_DSQL of database_settings. It comes
+    from the checked settings and never from an answer of the server. Only the
+    database layer and the transaction runners of the security layer call
+    this; services, repositories and the API do not read the engine.
+    """
+    settings = load_database_settings()
+    if settings.engine not in ENGINES:
+        raise ConfigurationError(INVALID_SETTING_ERROR + ENGINE_SETTING)
+    return settings.engine
+
+
 def get_postgres_connection(
     database=None, user=None, password=None, *, credential_provider=None
 ):
@@ -129,6 +148,12 @@ def get_postgres_connection(
         if database is not None or user is not None or password is not None:
             raise ConfigurationError(DSQL_OVERRIDE_ERROR)
 
+    if uses_token:
+        # A token is sent only over a verified TLS connection, in every
+        # runtime mode and with every engine.
+        if settings.sslmode != PRODUCTION_SSLMODE or settings.sslrootcert is None:
+            raise ConfigurationError(TOKEN_TLS_ERROR)
+
     if production:
         if database is not None or user is not None or password is not None:
             raise ConfigurationError(OVERRIDE_NOT_ALLOWED_ERROR)
@@ -143,8 +168,14 @@ def get_postgres_connection(
 
     if password is None:
         if uses_token:
-            # There is no fallback to a password if this fails.
-            credential = get_checked_credential(credential_provider, now=utc_now())
+            # There is no fallback to a password if this fails. An Aurora
+            # DSQL token has a shorter allowed lifetime.
+            max_lifetime = MAX_CREDENTIAL_LIFETIME
+            if uses_dsql:
+                max_lifetime = DSQL_MAX_CREDENTIAL_LIFETIME
+            credential = get_checked_credential(
+                credential_provider, now=utc_now(), max_lifetime=max_lifetime
+            )
             password = credential.token
         else:
             password = settings.secret.reveal()
@@ -178,9 +209,9 @@ def get_postgres_connection(
     if settings.sslrootcert is not None:
         arguments["sslrootcert"] = settings.sslrootcert
 
-    # Production and Aurora DSQL never try Kerberos encryption and never
-    # accept an old TLS version.
-    if production or uses_dsql:
+    # Production and every connection with a token (so also Aurora DSQL)
+    # never try Kerberos encryption and never accept an old TLS version.
+    if production or uses_token:
         arguments["gssencmode"] = "disable"
         arguments["ssl_min_protocol_version"] = "TLSv1.2"
 
