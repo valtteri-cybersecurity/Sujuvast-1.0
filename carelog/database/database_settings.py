@@ -26,6 +26,14 @@ migration or maintenance secret is present in the environment it reads, and
 when the runtime user is the migration user. Migration credentials are given
 only to the migration code path.
 
+The database engine is one setting, CARELOG_DB_ENGINE, with the values
+"postgres" (the default) and "dsql" (Amazon Aurora DSQL). It is read here and
+nowhere else, and any other value refuses to start in every runtime mode. With
+"dsql" the settings must describe an Aurora DSQL cluster endpoint in an
+approved region, a short-lived token instead of a password, and a verified TLS
+connection, in every runtime mode. Production refuses "dsql" until
+DSQL_PRODUCTION_ENABLED is set in code after the release gate.
+
 Every error message is fixed and never holds a setting value.
 """
 
@@ -51,6 +59,32 @@ AUTH_MODE_SETTING = "CARELOG_PG_AUTH_MODE"
 SSLMODE_SETTING = "CARELOG_PG_SSLMODE"
 SSLROOTCERT_SETTING = "CARELOG_PG_SSLROOTCERT"
 CONNECT_TIMEOUT_SETTING = "CARELOG_PG_CONNECT_TIMEOUT"
+ENGINE_SETTING = "CARELOG_DB_ENGINE"
+
+# The database engine. The rest of the application does not read this setting:
+# engine differences live in the database layer only.
+ENGINE_POSTGRES = "postgres"
+ENGINE_DSQL = "dsql"
+ENGINES = (ENGINE_POSTGRES, ENGINE_DSQL)
+
+# Aurora DSQL is refused in production and staging until this is True. It is
+# trusted code and never comes from the environment. It is set only after the
+# security release gate of the DSQL migration has passed.
+DSQL_PRODUCTION_ENABLED = False
+
+# An Aurora DSQL cluster endpoint is <cluster id>.dsql.<region>.on.aws. Only
+# these regions are accepted, so a setting cannot send data to another region.
+DSQL_APPROVED_REGIONS = ("eu-north-1",)
+DSQL_HOST_LABEL_COUNT = 5
+DSQL_SERVICE_LABEL = "dsql"
+DSQL_SUFFIX_LABELS = ("on", "aws")
+DSQL_CLUSTER_ID_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
+MAX_DSQL_CLUSTER_ID_LENGTH = 63
+# Aurora DSQL has one database and one port.
+DSQL_PORT = "5432"
+DSQL_DATABASE = "postgres"
+# The built-in administrator role of a cluster. The application never uses it.
+DSQL_ADMIN_USER_NAME = "admin"
 
 # "password" is used by development, tests and the current PostgreSQL
 # production. "iam-token" is for a later database that is reached with a
@@ -126,6 +160,7 @@ PRODUCTION_ALLOWED_NAMES = (
     SSLMODE_SETTING,
     SSLROOTCERT_SETTING,
     CONNECT_TIMEOUT_SETTING,
+    ENGINE_SETTING,
     # HTTP settings (SEC-V1-03). They hold no secret.
     "CARELOG_ALLOWED_HOSTS",
     "CARELOG_ALLOWED_ORIGINS",
@@ -166,6 +201,20 @@ ROOT_FILE_ERROR = (
 )
 ROOT_CONTENT_ERROR = "the root certificate file is empty or not a certificate"
 ROOT_NOT_APPROVED_ERROR = "the root certificate is not approved"
+DSQL_PRODUCTION_ERROR = "the dsql engine is not approved for production"
+DSQL_HOST_ERROR = (
+    "the dsql engine needs a cluster endpoint host name in an approved region"
+)
+DSQL_PORT_ERROR = "the dsql engine needs the port 5432"
+DSQL_DATABASE_ERROR = "the dsql engine needs the database name postgres"
+DSQL_AUTH_MODE_ERROR = "the dsql engine needs the auth mode iam-token"
+DSQL_USER_ERROR = "this database user is not allowed with the dsql engine"
+DSQL_TLS_ERROR = (
+    "the dsql engine needs sslmode verify-full and a root certificate file"
+)
+DSQL_LIBPQ_VARIABLE_ERROR = (
+    "PG environment variables are not allowed with the dsql engine"
+)
 SECRET_TYPE_ERROR = "database secret must be str"
 SECRET_VALUE_ERROR = "invalid database secret"
 SECRET_CHANGE_ERROR = "database secrets cannot be changed"
@@ -226,6 +275,7 @@ class DatabaseSettings:
     sslrootcert: str | None
     connect_timeout: int
     secret: DatabaseSecret | None = field(repr=False)
+    engine: str = ENGINE_POSTGRES
 
     def __repr__(self) -> str:
         # Only values that are no secret and no address are shown. The host,
@@ -309,7 +359,14 @@ def build_development_settings(
         raise ConfigurationError(ROLE_SECRET_ERROR)
     if contains_role_secrets(environ, production=False):
         raise ConfigurationError(ROLE_SECRET_ERROR)
-    return build_database_settings(config, runtime_mode=runtime_mode)
+    settings = build_database_settings(config, runtime_mode=runtime_mode)
+    if settings.engine == ENGINE_DSQL:
+        # libpq reads every PG variable of the process. With Aurora DSQL none
+        # may exist, also in development and test, so that no variable can
+        # change the host address, the client certificate or other settings.
+        if contains_libpq_variables(environ):
+            raise ConfigurationError(DSQL_LIBPQ_VARIABLE_ERROR)
+    return settings
 
 
 def load_production_database_settings(
@@ -373,8 +430,24 @@ def build_database_settings(
     if sslmode is not None and sslmode not in SSLMODES:
         raise ConfigurationError(INVALID_SETTING_ERROR + SSLMODE_SETTING)
 
+    engine = _read_engine(mapping)
     auth_mode = _read_auth_mode(mapping)
     connect_timeout = _read_connect_timeout(mapping)
+
+    if engine == ENGINE_DSQL:
+        # These rules apply in every runtime mode and come before the password
+        # is read, so a password is never accepted for Aurora DSQL.
+        _check_dsql_settings(
+            host,
+            port,
+            dbname,
+            user,
+            auth_mode,
+            sslmode,
+            sslrootcert,
+            production=production,
+        )
+
     secret = _read_secret(mapping, auth_mode)
 
     if production:
@@ -399,6 +472,7 @@ def build_database_settings(
         sslrootcert=sslrootcert,
         connect_timeout=connect_timeout,
         secret=secret,
+        engine=engine,
     )
 
 
@@ -429,6 +503,94 @@ def _check_port(port: str) -> None:
     number = int(port)
     if number < 1 or number > 65535:
         raise ConfigurationError(INVALID_SETTING_ERROR + PORT_SETTING)
+
+
+def _read_engine(mapping: Mapping) -> str:
+    """Return the database engine. It is "postgres" when nothing is set.
+
+    The value must match exactly. An unknown value is refused in every runtime
+    mode, because the engine decides which security rules apply.
+    """
+    engine = _read_text(mapping, ENGINE_SETTING, required=False)
+    if engine is None:
+        return ENGINE_POSTGRES
+    if engine not in ENGINES:
+        raise ConfigurationError(INVALID_SETTING_ERROR + ENGINE_SETTING)
+    return engine
+
+
+def _check_dsql_settings(
+    host: str,
+    port: str,
+    dbname: str,
+    user: str,
+    auth_mode: str,
+    sslmode: str | None,
+    sslrootcert: str | None,
+    *,
+    production: bool,
+) -> None:
+    """Raise an error unless the settings describe an Aurora DSQL cluster.
+
+    The rules apply in every runtime mode. In production the root certificate
+    must also be approved by its fingerprint, which the production rules check
+    after this function.
+    """
+    if production and not DSQL_PRODUCTION_ENABLED:
+        raise ConfigurationError(DSQL_PRODUCTION_ERROR)
+
+    if not _is_dsql_endpoint_host(host):
+        raise ConfigurationError(DSQL_HOST_ERROR)
+    if port != DSQL_PORT:
+        raise ConfigurationError(DSQL_PORT_ERROR)
+    if dbname != DSQL_DATABASE:
+        raise ConfigurationError(DSQL_DATABASE_ERROR)
+
+    # A static password is never a way into Aurora DSQL.
+    if auth_mode != AUTH_MODE_IAM_TOKEN:
+        raise ConfigurationError(DSQL_AUTH_MODE_ERROR)
+
+    if user.lower() == DSQL_ADMIN_USER_NAME:
+        raise ConfigurationError(DSQL_USER_ERROR)
+
+    # An unencrypted or unverified connection is never allowed, also in
+    # development and test.
+    if sslmode != PRODUCTION_SSLMODE:
+        raise ConfigurationError(DSQL_TLS_ERROR)
+    if sslrootcert is None:
+        raise ConfigurationError(DSQL_TLS_ERROR)
+    if not production:
+        # Production checks the file and its fingerprint in
+        # _check_production_settings.
+        _read_checked_root_certificate(sslrootcert)
+
+
+def _is_dsql_endpoint_host(host: str) -> bool:
+    """Tell whether the host is a cluster endpoint in an approved region.
+
+    The comparison is exact and in lower case. A trailing dot, another
+    service, another region or another domain is refused.
+    """
+    labels = host.split(".")
+    if len(labels) != DSQL_HOST_LABEL_COUNT:
+        return False
+
+    cluster_id = labels[0]
+    if len(cluster_id) == 0 or len(cluster_id) > MAX_DSQL_CLUSTER_ID_LENGTH:
+        return False
+    for character in cluster_id:
+        if character not in DSQL_CLUSTER_ID_CHARACTERS:
+            return False
+
+    if labels[1] != DSQL_SERVICE_LABEL:
+        return False
+    if labels[2] not in DSQL_APPROVED_REGIONS:
+        return False
+    if labels[3] != DSQL_SUFFIX_LABELS[0]:
+        return False
+    if labels[4] != DSQL_SUFFIX_LABELS[1]:
+        return False
+    return True
 
 
 def _read_auth_mode(mapping: Mapping) -> str:
@@ -540,6 +702,20 @@ def _check_root_certificate(
     path: str, approved_root_fingerprints: frozenset[str]
 ) -> None:
     """Raise an error unless the path is an approved root certificate file."""
+    content = _read_checked_root_certificate(path)
+
+    # The fingerprint covers the exact bytes that were read.
+    fingerprint = hashlib.sha256(content).hexdigest()
+    if fingerprint not in approved_root_fingerprints:
+        raise ConfigurationError(ROOT_NOT_APPROVED_ERROR)
+
+
+def _read_checked_root_certificate(path: str) -> bytes:
+    """Return the bytes of a root certificate file that passes the file checks.
+
+    The checks are the path, the file type, the owner, the permissions, the
+    size and the certificate markers. The fingerprint is not checked here.
+    """
     if path == "system":
         raise ConfigurationError(SYSTEM_ROOT_ERROR)
     if not os.path.isabs(path):
@@ -554,11 +730,7 @@ def _check_root_certificate(
     certificate_count = content.count(CERTIFICATE_MARKER)
     if certificate_count < 1 or certificate_count > MAX_ROOT_CERTIFICATES:
         raise ConfigurationError(ROOT_CONTENT_ERROR)
-
-    # The fingerprint covers the exact bytes that were read.
-    fingerprint = hashlib.sha256(content).hexdigest()
-    if fingerprint not in approved_root_fingerprints:
-        raise ConfigurationError(ROOT_NOT_APPROVED_ERROR)
+    return content
 
 
 def _read_root_certificate(path: str) -> bytes | None:
