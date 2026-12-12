@@ -77,6 +77,25 @@ LEFTOVER_AUDIT_NODE_IDS = (
 REPOSITORY_DIRECTORY = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def use_the_postgres_engine_of_the_test_server(monkeypatch):
+    # The test server is PostgreSQL, and the tests inject their connection
+    # factories, so no settings file exists. The engine guard of the three
+    # transaction runners (C6) reads the engine of the settings; here it is
+    # the one of the test server. tests/test_engine_guard.py restores and
+    # checks the real read path.
+    from carelog.database.database_settings import ENGINE_POSTGRES
+    from carelog.security import postgres_rate_limit_store
+    from carelog.security import session_service
+    from carelog.services import authorization
+
+    def postgres_engine():
+        return ENGINE_POSTGRES
+
+    for module in (authorization, session_service, postgres_rate_limit_store):
+        monkeypatch.setattr(module, "get_database_engine", postgres_engine)
+
+
 def pytest_addoption(parser):
     # The audit of tests/test_parallel_isolation.py looks for temporary
     # databases and accounts that a finished run left on the test server. It

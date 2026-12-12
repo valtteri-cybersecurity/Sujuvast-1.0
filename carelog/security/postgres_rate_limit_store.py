@@ -42,6 +42,8 @@ import psycopg
 
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
+from carelog.database.database_settings import ENGINE_POSTGRES
+from carelog.database.postgres_connection import get_database_engine
 from carelog.config.operation_budget import OperationBudget
 from carelog.config.operation_budget import OperationBudgetExceededError
 from carelog.config.operation_budget import get_current_budget
@@ -302,6 +304,19 @@ def _get_sqlstate(error: BaseException) -> str | None:
     return None
 
 
+def _is_postgres_engine() -> bool:
+    # C6 (adapter security contract v1.1): the engine of the checked settings,
+    # read before any connection. Aurora DSQL has no approved compensation
+    # for C-09, C-12 and C-13 yet, and a setting that cannot be read is never
+    # taken as PostgreSQL: a missing settings file (OSError) or an invalid or
+    # missing setting (ValueError, also ConfigurationError) is refused.
+    try:
+        engine = get_database_engine()
+    except (ValueError, OSError):
+        return False
+    return engine == ENGINE_POSTGRES
+
+
 def _run_transaction(connect: Callable, work: Callable, admit: bool = True) -> object:
     """Run work in one transaction with its own connection, then close it.
 
@@ -317,7 +332,14 @@ def _run_transaction(connect: Callable, work: Callable, admit: bool = True) -> o
     RELEASE_OPERATION_BUDGET_SECONDS, installed for this call only. The budget
     of the operation is not changed; it is only hidden for this call, and it
     is in place again when the call returns.
+
+    A database engine other than PostgreSQL, or one that cannot be read,
+    raises StoreUnavailableError before any connection (C6). The rate
+    limiter fails closed on it.
     """
+    if not _is_postgres_engine():
+        raise StoreUnavailableError(UNAVAILABLE_ERROR)
+
     conflict = False
     unknown = False
     failed = False
