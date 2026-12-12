@@ -73,6 +73,10 @@ Full list: `docs/dsql/DSQL-LITE-01B-handover.md` section 8 on `dsql/backend`.
   composite FKs, `ON DELETE CASCADE` and the 3,000-row limit including cascades; MG with
   generated columns, `NOT VALID` + `VALIDATE`, `CREATE UNIQUE INDEX ASYNC` +
   `sys.wait_for_job`, dropping triggers and functions.
+- T4, added 2026-12-12 (visit search query of `development` `501d2e0`):
+  `COALESCE`/`CASE` with `AT TIME ZONE 'UTC' AT TIME ZONE 'Europe/Helsinki'` and `::date`,
+  date arithmetic (`planned_week + 6`) and `ORDER BY ... NULLS LAST`. The named time
+  zone conversion is the one to confirm first.
 - Blocking B's parity migration: DG-01..06, DF-01..09, PR-05, MG-01/02, F-R04.
 
 Every added criterion needs its probe change, new caps in `probe_plan.py` and offline
