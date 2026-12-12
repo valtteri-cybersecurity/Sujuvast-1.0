@@ -14,6 +14,7 @@ from carelog.database.repositories.update_expense import (
     update_expense_record,
 )
 from carelog.services.exceptions import InputValidationError, VisitNotFoundError
+from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
 from carelog.services.user_validation import (
     get_owner_filter,
@@ -201,13 +202,12 @@ def add_expense(
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         # Users first, then the visit row, as in the visit functions
         actor = authorize_write(cursor, access)
         owner_id = resolve_owner_id(cursor, actor, user_id)
@@ -227,21 +227,9 @@ def add_expense(
             description
         )
 
-        connection.commit()
-
         return expense_id
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 def get_expense(access, expense_id: int) -> dict | None:
@@ -478,13 +466,12 @@ def update_expense(access, expense_id: int, changes: dict) -> bool:
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
@@ -526,18 +513,6 @@ def update_expense(access, expense_id: int, changes: dict) -> bool:
             validated_changes
         )
 
-        connection.commit()
-
         return updated
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)

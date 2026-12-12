@@ -327,11 +327,13 @@ async def outcome_unknown_handler(request: Request, exc: Exception) -> JSONRespo
 
 
 # A driver error (psycopg.OperationalError or psycopg.InterfaceError) that a
-# service did not convert (SEC-V1-04D-R4B, H3). The business services commit
-# directly, and one request may commit more than once, so the error may have
-# come during or after a COMMIT: the result of an unsafe request is then not
-# known, whatever the SQLSTATE. A safe request changes nothing. Only the class
-# name is logged, never SQL, SQLSTATE or the message.
+# service did not convert (SEC-V1-04D-R4B, H3). The write services run in
+# run_protected_transaction (N1), which converts a certain rollback and an
+# unknown commit itself; what still arrives here (for example an
+# InterfaceError of a statement, or an error of a path that commits on its
+# own) may have come during or after a COMMIT, so the result of an unsafe
+# request is not known, whatever the SQLSTATE. A safe request changes nothing.
+# Only the class name is logged, never SQL, SQLSTATE or the message.
 async def database_error_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.error("Request failed: %s", type(exc).__name__)
     if request.method in SAFE_METHODS:

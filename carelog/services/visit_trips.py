@@ -9,6 +9,7 @@ from carelog.database.repositories.select_visit_trip_legs import select_visit_tr
 from carelog.database.repositories.update_visit_distance import update_visit_distance
 from carelog.services.exceptions import InputValidationError
 from carelog.services.trips import validate_and_measure_trip
+from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
 from carelog.services.user_validation import get_owner_filter
 
@@ -40,13 +41,12 @@ def save_visit_trip(access, visit_id: int, legs: list[dict]) -> bool:
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
@@ -92,21 +92,9 @@ def save_visit_trip(access, visit_id: int, legs: list[dict]) -> bool:
             total_km
         )
 
-        connection.commit()
-
         return True
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 def get_visit_trip(access, visit_id: int) -> list[dict]:

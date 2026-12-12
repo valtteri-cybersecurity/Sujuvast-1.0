@@ -538,6 +538,10 @@ def test_add_planned_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -581,7 +585,7 @@ def test_add_planned_visit_closes_connection_on_error(monkeypatch):
         add_planned_visit(make_access(1, 1), 1, 1, planned_week=date(2026, 11, 23))
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -1050,6 +1054,10 @@ def test_add_completed_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -1093,7 +1101,7 @@ def test_add_completed_visit_closes_connection_on_error(monkeypatch):
         add_completed_visit(make_access(1, 1), 1, 1, completed_date=date(2026, 11, 18))
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -2596,6 +2604,10 @@ def test_update_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -2639,7 +2651,7 @@ def test_update_visit_closes_connection_on_error(monkeypatch):
         update_visit(make_access(1, 1), 1, {"priority": 1})
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -3289,6 +3301,10 @@ def test_complete_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -3332,7 +3348,7 @@ def test_complete_visit_closes_connection_on_error(monkeypatch):
         complete_visit(make_access(1, 1), 1)
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -3634,6 +3650,10 @@ def test_cancel_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -3677,7 +3697,7 @@ def test_cancel_visit_closes_connection_on_error(monkeypatch):
         cancel_visit(make_access(1, 1), 1)
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -4034,6 +4054,10 @@ def test_complete_visit_with_note_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -4112,7 +4136,7 @@ def test_complete_visit_with_note_closes_connection_on_error(monkeypatch):
 
     assert connection.committed is False
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
