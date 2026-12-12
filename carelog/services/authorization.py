@@ -91,6 +91,14 @@ from typing import NoReturn
 import psycopg
 
 from carelog.config.errors import ConfigurationError
+from carelog.config.operation_budget import BUSINESS_STATEMENT_TIMEOUT_MS
+from carelog.config.operation_budget import DEFAULT_OPERATION_BUDGET_SECONDS
+from carelog.config.operation_budget import MINIMUM_ATTEMPT_MS
+from carelog.config.operation_budget import OperationBudget
+from carelog.config.operation_budget import OperationBudgetExceededError
+from carelog.config.operation_budget import get_current_budget
+from carelog.config.operation_budget import install_budget
+from carelog.config.operation_budget import remove_budget
 from carelog.config.runtime_mode import MODE_DEVELOPMENT
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.database.repositories.auth_statement import AuthStatementError
@@ -98,10 +106,14 @@ from carelog.database.repositories.lock_membership_fence import lock_membership_
 from carelog.database.repositories.select_authorization_state import (
     select_authorization_state,
 )
+from carelog.database.repositories.set_business_statement_timeout import (
+    set_business_statement_timeout,
+)
 from carelog.security.security_context import SecurityContext
 from carelog.services.exceptions import InactiveUserError
 from carelog.services.exceptions import InvalidUserRoleError
 from carelog.services.exceptions import OrganizationAccessDeniedError
+from carelog.services.exceptions import TransactionRolledBackError
 from carelog.services.exceptions import UserNotFoundError
 
 ROLE_ADMIN = "admin"
@@ -113,6 +125,7 @@ ACCESS_ERROR = "invalid organization access"
 PRINCIPAL_ERROR = "a development principal needs development mode"
 CHANGE_ERROR = "an access value cannot be changed or copied"
 COMMIT_UNKNOWN = "The outcome of the operation is unknown"
+TRANSACTION_ROLLED_BACK = "The operation was rolled back"
 
 # SQLSTATEs of a definite rollback that may be retried
 RETRYABLE_SQLSTATES = ("40001", "40P01")
@@ -202,6 +215,31 @@ def validate_access(access: object) -> None:
         raise ValueError(ACCESS_ERROR)
 
 
+def require_security_context(context: object) -> SecurityContext:
+    """Return the context if it is a real SecurityContext, else raise ValueError.
+
+    For the platform operations that have no organization (organization
+    provisioning, the list of the own memberships): the user and the session
+    come from the context of an accepted session validation, never from a
+    request. A DevelopmentPrincipal is NOT accepted: these operations exist
+    only for an authenticated session. The context is a trusted principal, not
+    an authorization: the service still checks the state in its transaction.
+    """
+    if type(context) is not SecurityContext:
+        raise ValueError(ACCESS_ERROR)
+    return context
+
+
+def context_has_expired(context: SecurityContext) -> bool:
+    """Tell whether the policy end of a security context has passed.
+
+    The server clock is used, as in the session check of authorize_read. The
+    database checks the session expiry too; this is the end of the policy that
+    only the context knows.
+    """
+    return context.expires_at <= _now()
+
+
 def authorize_read(cursor: object, access: object) -> dict:
     """Authorize a protected read in the caller's transaction."""
     return _authorize(cursor, access, False)
@@ -231,44 +269,136 @@ def run_protected_transaction(
     and jitter: an error of a statement, or a serialization failure that the
     server reports at commit (the normal Aurora DSQL conflict). Any other
     failure of the commit raises CommitUnknownError and is never retried,
-    because the transaction may have been saved. Every other error is raised
-    unchanged after the rollback.
-    """
-    attempt = 0
-    while True:
-        attempt = attempt + 1
-        connection = connect()
-        retry = False
-        try:
-            cursor = connection.cursor()
-            try:
-                result = work(cursor)
-            except Exception as error:
-                connection.rollback()
-                if _is_retryable(error) and attempt < attempts:
-                    retry = True
-                else:
-                    raise
-            if not retry:
-                commit_error = None
-                try:
-                    connection.commit()
-                except psycopg.Error as error:
-                    commit_error = error
-                if commit_error is None:
-                    return result
-                if not _is_retryable(commit_error):
-                    raise CommitUnknownError(COMMIT_UNKNOWN)
-                if attempt >= attempts:
-                    raise commit_error
-                retry = True
-        finally:
-            connection.close()
+    because the transaction may have been saved.
 
-        delay = BASE_DELAY_SECONDS * (2 ** (attempt - 1))
-        if delay > MAX_DELAY_SECONDS:
-            delay = MAX_DELAY_SECONDS
-        sleep(delay * (0.5 + random_fraction() / 2))
+    This runner commits once, so a failure before or in the commit that is a
+    certain rollback raises TransactionRolledBackError (SEC-V1-04D-R4B, H3):
+    a psycopg.OperationalError of work (also 40001, 40P01, 57014 and 55P03
+    when no retry is left), an AuthStatementError of work with any SQLSTATE
+    (a fence write of an authentication repository; retried like a driver
+    error while 40001 or 40P01 and a retry is left), and a 40001 or 40P01 of
+    the commit after the last attempt. It is raised outside the except block,
+    so no driver detail is chained to it. Every other error of work
+    (IntegrityError and the other psycopg errors, and every business
+    exception) is raised unchanged after the rollback.
+
+    Contract: work must never commit on its own, neither through
+    cursor.connection nor on a second connection whose raw driver error could
+    escape, because a driver error of work is reported as a certain rollback
+    (TransactionRolledBackError).
+
+    Time budget (SEC-V1-04D-R4B). Every attempt, also the first, starts only
+    while MINIMUM_ATTEMPT_MS of the budget of the operation is left (a
+    default budget is installed for the call when there is none), a retry
+    never resets the budget, and the pause before a retry is skipped when it
+    would leave less than that: OperationBudgetExceededError is raised
+    without a new connection. The first statement of every attempt sets the
+    business statement timeout. The COMMIT is sent only while time is left;
+    otherwise the transaction is rolled back and OperationBudgetExceededError
+    is raised (a certain rollback, never CommitUnknownError).
+    """
+    budget_token = None
+    if get_current_budget() is None:
+        budget_token = install_budget(OperationBudget(DEFAULT_OPERATION_BUDGET_SECONDS))
+
+    try:
+        budget = get_current_budget()
+        attempt = 0
+        while True:
+            attempt = attempt + 1
+            if not budget.allows_new_attempt():
+                raise OperationBudgetExceededError()
+            connection = connect()
+            retry = False
+            try:
+                cursor = connection.cursor()
+                rolled_back = False
+                try:
+                    _limit_business_statements(cursor)
+                    result = work(cursor)
+                except Exception as error:
+                    _rollback_quietly(connection)
+                    if _is_retryable(error) and attempt < attempts:
+                        retry = True
+                    elif isinstance(error, psycopg.OperationalError):
+                        # No COMMIT was sent: nothing of this transaction
+                        # was saved.
+                        rolled_back = True
+                    elif isinstance(error, AuthStatementError):
+                        # A failed statement of an authentication repository
+                        # (any SQLSTATE) before the COMMIT: also nothing saved.
+                        rolled_back = True
+                    else:
+                        raise
+                if rolled_back:
+                    raise TransactionRolledBackError(TRANSACTION_ROLLED_BACK)
+                if not retry:
+                    # The COMMIT is sent only while time is left. Otherwise
+                    # the transaction is rolled back: nothing was committed,
+                    # so the result is certain, never unknown.
+                    budget_exceeded = False
+                    try:
+                        budget.require_time_for_commit()
+                    except OperationBudgetExceededError:
+                        budget_exceeded = True
+                    if budget_exceeded:
+                        _rollback_quietly(connection)
+                        raise OperationBudgetExceededError()
+                    commit_error = None
+                    try:
+                        connection.commit()
+                    except psycopg.Error as error:
+                        commit_error = error
+                    if commit_error is None:
+                        return result
+                    if not _is_retryable(commit_error):
+                        raise CommitUnknownError(COMMIT_UNKNOWN)
+                    if attempt >= attempts:
+                        # A 40001 or 40P01 of the commit is a certain
+                        # rollback, but no retry is left.
+                        raise TransactionRolledBackError(TRANSACTION_ROLLED_BACK)
+                    retry = True
+            finally:
+                connection.close()
+
+            delay = BASE_DELAY_SECONDS * (2 ** (attempt - 1))
+            if delay > MAX_DELAY_SECONDS:
+                delay = MAX_DELAY_SECONDS
+            pause = delay * (0.5 + random_fraction() / 2)
+            # The pause is slept only if the next attempt still fits.
+            if budget.remaining_ms() - pause * 1000 < MINIMUM_ATTEMPT_MS:
+                raise OperationBudgetExceededError()
+            sleep(pause)
+    finally:
+        if budget_token is not None:
+            remove_budget(budget_token)
+
+
+def _rollback_quietly(connection: object) -> None:
+    # No COMMIT was sent, and the connection is closed by the caller, so
+    # nothing of the transaction is saved even when the rollback fails (for
+    # example on a lost connection).
+    try:
+        connection.rollback()
+    except psycopg.Error:
+        return
+
+
+def _limit_business_statements(cursor: object) -> None:
+    # SEC-V1-04D-R4B (H1): a transaction-local statement timeout of
+    # BUSINESS_STATEMENT_TIMEOUT_MS, or less when the budget of the operation
+    # has less time left. The cap bounds a single business statement: a single
+    # business statement that holds a fence ends (57014) before a revocation
+    # gives up waiting for it. A transaction with several statements that
+    # holds a fence is bounded only by the operation budget. Raises
+    # OperationBudgetExceededError when the budget is used up.
+    milliseconds = BUSINESS_STATEMENT_TIMEOUT_MS
+    budget = get_current_budget()
+    if budget is not None:
+        budget_milliseconds = budget.get_statement_timeout_ms()
+        if budget_milliseconds < milliseconds:
+            milliseconds = budget_milliseconds
+    set_business_statement_timeout(cursor, milliseconds)
 
 
 def _is_retryable(error: Exception) -> bool:
@@ -295,6 +425,9 @@ def _authorize(cursor: object, access: object, fence: bool) -> dict:
         raise OrganizationAccessDeniedError(ACCESS_DENIED)
 
     if fence:
+        # The fence is held until the transaction ends, so every statement
+        # of the transaction from here on is bounded (SEC-V1-04D-R4B).
+        _limit_business_statements(cursor)
         # The linearization point: the fence is written BEFORE the state is
         # read, and the state is read in a new statement.
         if not lock_membership_fence(cursor, organization_id, user_id):

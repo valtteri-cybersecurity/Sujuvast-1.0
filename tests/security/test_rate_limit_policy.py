@@ -270,10 +270,16 @@ def test_pools_and_purposes_match_the_migration_pools():
 
 
 def test_purposes_keep_mfa_and_recovery_apart_from_password_login():
+    # SEC-V1-04 added the four purposes of the account lifecycle after the
+    # three existing ones, which are unchanged
     assert policy.PURPOSES == (
         "password_login",
         "mfa_verify",
         "account_recovery",
+        "password_reset_request",
+        "lifecycle_token",
+        "reauthentication",
+        "invitation_issue",
     )
     assert len(set(policy.PURPOSES)) == len(policy.PURPOSES)
 

@@ -326,7 +326,7 @@ def test_large_content_length_is_refused(monkeypatch):
     monkeypatch.setenv("CARELOG_MAX_BODY_BYTES", "1024")
 
     response = make_client().post(
-        "/api/v1/users",
+        "/api/v1/clients",
         content=b"x" * 2000,
         headers={"content-type": "application/json"},
     )
@@ -344,7 +344,7 @@ def test_streamed_body_is_counted_and_refused(monkeypatch):
         yield b"x" * 600
 
     response = make_client().post(
-        "/api/v1/users",
+        "/api/v1/clients",
         content=chunks(),
         headers={"content-type": "application/json"},
     )
@@ -357,8 +357,8 @@ def test_small_body_is_passed_on(monkeypatch):
     monkeypatch.setenv("CARELOG_MAX_BODY_BYTES", "1024")
 
     response = make_client().post(
-        "/api/v1/users",
-        json={"email": "a@example.test", "display_name": "A"},
+        "/api/v1/clients",
+        json={"first_name": "A", "last_name": "A"},
     )
 
     # Passed the limit and reached the authentication dependency.
@@ -392,6 +392,32 @@ def test_slow_request_gets_a_generic_503(monkeypatch):
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+def test_slow_unsafe_request_says_that_its_outcome_is_unknown(monkeypatch, method):
+    # SEC-V1-04D-R4B (H3): an unsafe request may have been committed before
+    # the deadline, so it is not answered like a failure that is certain
+    monkeypatch.setenv("CARELOG_REQUEST_TIMEOUT_SECONDS", "1")
+    client = TestClient(HttpSecurityMiddleware(slow_application))
+
+    response = getattr(client, method)("/anything")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Outcome unknown"}
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
+@pytest.mark.parametrize("method", ["get", "head", "options"])
+def test_slow_safe_request_is_still_a_service_unavailable(monkeypatch, method):
+    monkeypatch.setenv("CARELOG_REQUEST_TIMEOUT_SECONDS", "1")
+    client = TestClient(HttpSecurityMiddleware(slow_application))
+
+    response = getattr(client, method)("/anything")
+
+    assert response.status_code == 503
+    if method != "head":
+        assert response.json() == {"detail": "Service unavailable"}
 
 
 # CORS
@@ -516,8 +542,8 @@ def test_other_path_under_a_root_path_without_cookies_needs_no_check():
 
 def test_unsafe_request_without_cookies_is_a_plain_401():
     response = make_client().post(
-        "/api/v1/users",
-        json={"email": "a@example.test", "display_name": "A"},
+        "/api/v1/clients",
+        json={"first_name": "A", "last_name": "A"},
     )
 
     assert response.status_code == 401

@@ -6,6 +6,14 @@ storage API. The session and challenge cookies are HttpOnly, Secure and
 SameSite=Strict, have the __Host- prefix (so Secure, Path=/ and no Domain are
 required by the browser too) and carry a lifetime that comes from the server.
 
+The account lifecycle (SEC-V1-04) adds three process cookies with the same
+flags: the activation process, the restricted recovery proof and the step-up
+proof. Each has its own name, so a process token is never read as a session
+token and a session token is never read as a process token. Their lifetime is
+the one that the server chose for the process, never a value of the client.
+The two tokens that arrive by email (an invitation and a password reset) are
+not cookies: they are accepted once in a JSON body (see dependencies.py).
+
 CSRF protection for unsafe methods has two parts: an Origin check against the
 exact origins of the configuration (CARELOG_ALLOWED_ORIGINS), and a stateless
 double submit token (the __Host-carelog_csrf cookie must equal the
@@ -35,6 +43,23 @@ SESSION_COOKIE_NAME = "__Host-carelog_session"
 MFA_COOKIE_NAME = "__Host-carelog_mfa"
 CSRF_COOKIE_NAME = "__Host-carelog_csrf"
 CSRF_HEADER_NAME = "x-csrf-token"
+
+# The cookies of the account lifecycle processes (SEC-V1-04).
+ACTIVATION_COOKIE_NAME = "__Host-carelog_activation"
+RECOVERY_COOKIE_NAME = "__Host-carelog_recovery"
+STEP_UP_COOKIE_NAME = "__Host-carelog_step_up"
+
+# The cookies that a response may delete by name (see delete_known_cookie).
+PROCESS_COOKIE_NAMES = (
+    MFA_COOKIE_NAME,
+    ACTIVATION_COOKIE_NAME,
+    RECOVERY_COOKIE_NAME,
+    STEP_UP_COOKIE_NAME,
+)
+
+# The longest lifetime of a process cookie. The processes are shorter (the
+# system limit of a process is two hours), so this only bounds a wrong value.
+MAX_PROCESS_COOKIE_AGE_SECONDS = 2 * 3600
 
 COOKIE_PATH = "/"
 COOKIE_SAME_SITE = "Strict"
@@ -97,6 +122,55 @@ def set_csrf_cookie(response: Response) -> None:
     _set_cookie(response, CSRF_COOKIE_NAME, token, CSRF_COOKIE_MAX_AGE_SECONDS, False)
 
 
+def set_activation_cookie(response: Response, token: str, max_age_seconds: int) -> None:
+    _set_process_cookie(response, ACTIVATION_COOKIE_NAME, token, max_age_seconds)
+
+
+def delete_activation_cookie(response: Response) -> None:
+    _delete_cookie(response, ACTIVATION_COOKIE_NAME, True)
+
+
+def set_recovery_cookie(response: Response, token: str, max_age_seconds: int) -> None:
+    _set_process_cookie(response, RECOVERY_COOKIE_NAME, token, max_age_seconds)
+
+
+def delete_recovery_cookie(response: Response) -> None:
+    _delete_cookie(response, RECOVERY_COOKIE_NAME, True)
+
+
+def set_step_up_cookie(response: Response, token: str, max_age_seconds: int) -> None:
+    _set_process_cookie(response, STEP_UP_COOKIE_NAME, token, max_age_seconds)
+
+
+def delete_step_up_cookie(response: Response) -> None:
+    _delete_cookie(response, STEP_UP_COOKIE_NAME, True)
+
+
+def delete_known_cookie(response: Response, name: object) -> None:
+    """Delete one process cookie by its name. Another name is ignored.
+
+    The name comes from trusted code (a constant), but the list is checked
+    anyway, so no response can be made to delete or set an unrelated cookie.
+    """
+    if name not in PROCESS_COOKIE_NAMES:
+        return
+    _delete_cookie(response, name, True)
+
+
+def _set_process_cookie(
+    response: Response, name: str, token: str, max_age_seconds: int
+) -> None:
+    # The lifetime comes from the server. It is kept inside a fixed range.
+    max_age = max_age_seconds
+    if type(max_age) is not int:
+        max_age = 1
+    if max_age < 1:
+        max_age = 1
+    if max_age > MAX_PROCESS_COOKIE_AGE_SECONDS:
+        max_age = MAX_PROCESS_COOKIE_AGE_SECONDS
+    _set_cookie(response, name, token, max_age, True)
+
+
 def _set_cookie(
     response: Response, name: str, value: str, max_age: int, http_only: bool
 ) -> None:
@@ -135,6 +209,21 @@ def read_session_token(request: Request) -> str | None:
 def read_mfa_token(request: Request) -> str | None:
     """Return the challenge token of the cookie, or None."""
     return _read_cookie(request, MFA_COOKIE_NAME)
+
+
+def read_activation_token(request: Request) -> str | None:
+    """Return the activation process token of the cookie, or None."""
+    return _read_cookie(request, ACTIVATION_COOKIE_NAME)
+
+
+def read_recovery_token(request: Request) -> str | None:
+    """Return the recovery proof token of the cookie, or None."""
+    return _read_cookie(request, RECOVERY_COOKIE_NAME)
+
+
+def read_step_up_token(request: Request) -> str | None:
+    """Return the step-up proof token of the cookie, or None."""
+    return _read_cookie(request, STEP_UP_COOKIE_NAME)
 
 
 def _read_cookie(request: Request, name: str) -> str | None:

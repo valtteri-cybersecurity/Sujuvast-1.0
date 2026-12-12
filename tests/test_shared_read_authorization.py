@@ -408,7 +408,7 @@ def test_deactivated_user_loses_read_access(shared_data, user_ids):
 
     assert get_clients(user_ids.access("worker")) != []
 
-    cursor.execute("UPDATE users SET is_active = FALSE WHERE id = %s", (worker_id,))
+    cursor.execute("UPDATE users SET is_active = FALSE, lifecycle_state = 'deactivated' WHERE id = %s", (worker_id,))
 
     with pytest.raises(PermissionError):
         get_clients(user_ids.access("worker"))

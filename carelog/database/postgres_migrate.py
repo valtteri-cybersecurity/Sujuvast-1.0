@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 
@@ -27,6 +28,8 @@ from carelog.database.postgres_migrations import (
     v020_multi_factor_authentication,
     v021_authentication_integrity,
     v022_organizations,
+    v023_account_lifecycle,
+    v024_activation_functions,
 )
 from carelog.database.postgres_migrations.v022_organizations import (
     LegacyOrganizationBinding,
@@ -41,6 +44,9 @@ from carelog.database.postgres_migrations.v019_rate_limiting import (
 )
 from carelog.database.postgres_migrations.v020_multi_factor_authentication import (
     MFA_TABLES,
+)
+from carelog.database.postgres_migrations.v023_account_lifecycle import (
+    LIFECYCLE_TABLES,
 )
 
 
@@ -70,6 +76,8 @@ MIGRATIONS = [
     (20, MFA_TABLES, v020_multi_factor_authentication.upgrade),
     (21, None, v021_authentication_integrity.upgrade),
     (22, ORGANIZATION_TABLES, v022_organizations.upgrade),
+    (23, LIFECYCLE_TABLES, v023_account_lifecycle.upgrade),
+    (24, None, v024_activation_functions.upgrade),
 ]
 
 # The migration that needs the operator's approval for existing data.
@@ -348,6 +356,126 @@ EXPECTED_COLUMNS = {
         ("code_id", "bigint", "NO", None),
         ("consumed_at", "timestamp without time zone", "NO", UTC_NOW),
     ],
+    # The tables of migration v023. Keep these consistent with
+    # v023_account_lifecycle.py. account_fences has no id: its primary key is
+    # user_id (see EXPECTED_PRIMARY_KEYS).
+    "account_fences": [
+        ("user_id", "integer", "NO", None),
+        ("fence_version", "bigint", "NO", "0"),
+    ],
+    "platform_guard": [
+        ("id", "smallint", "NO", None),
+        ("guard_version", "bigint", "NO", "0"),
+    ],
+    "platform_permissions": [
+        ("id", "bigint", "NO", None),
+        ("user_id", "integer", "NO", None),
+        ("permission", "character varying(48)", "NO", None),
+        ("sequence", "integer", "NO", None),
+        ("operator_reference", "character varying(64)", "NO", None),
+        ("granted_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "platform_permission_revocations": [
+        ("id", "bigint", "NO", None),
+        ("permission_id", "bigint", "NO", None),
+        ("operator_reference", "character varying(64)", "NO", None),
+        ("revoked_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "invitations": [
+        ("id", "bigint", "NO", None),
+        ("kind", "character varying(16)", "NO", None),
+        ("organization_id", "integer", "YES", None),
+        ("email", "character varying(254)", "NO", None),
+        ("email_key", "character varying(254)", "NO", None),
+        ("role", "character varying(16)", "YES", None),
+        ("invited_by_user_id", "integer", "YES", None),
+        ("operator_reference", "character varying(64)", "YES", None),
+        ("token_digest", "bytea", "NO", None),
+        ("issued_at", "timestamp without time zone", "NO", UTC_NOW),
+        ("expires_at", "timestamp without time zone", "NO", None),
+    ],
+    "invitation_consumptions": [
+        ("id", "bigint", "NO", None),
+        ("invitation_id", "bigint", "NO", None),
+        ("user_id", "integer", "NO", None),
+        ("mode", "character varying(16)", "NO", None),
+        ("consumed_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "invitation_revocations": [
+        ("id", "bigint", "NO", None),
+        ("invitation_id", "bigint", "NO", None),
+        ("reason", "character varying(16)", "NO", None),
+        ("revoked_by_user_id", "integer", "YES", None),
+        ("operator_reference", "character varying(64)", "YES", None),
+        ("revoked_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "account_activations": [
+        ("id", "bigint", "NO", None),
+        ("user_id", "integer", "NO", None),
+        ("invitation_id", "bigint", "NO", None),
+        ("process_digest", "bytea", "NO", None),
+        ("auth_generation", "bigint", "NO", None),
+        ("credential_id", "integer", "NO", None),
+        ("credential_version", "integer", "NO", None),
+        ("issued_at", "timestamp without time zone", "NO", UTC_NOW),
+        ("expires_at", "timestamp without time zone", "NO", None),
+    ],
+    "account_activation_completions": [
+        ("id", "bigint", "NO", None),
+        ("activation_id", "bigint", "NO", None),
+        ("completed_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "password_resets": [
+        ("id", "bigint", "NO", None),
+        ("user_id", "integer", "NO", None),
+        ("request_digest", "bytea", "NO", None),
+        ("auth_generation", "bigint", "NO", None),
+        ("credential_id", "integer", "NO", None),
+        ("credential_version", "integer", "NO", None),
+        ("issued_at", "timestamp without time zone", "NO", UTC_NOW),
+        ("expires_at", "timestamp without time zone", "NO", None),
+    ],
+    "password_reset_consumptions": [
+        ("id", "bigint", "NO", None),
+        ("reset_id", "bigint", "NO", None),
+        ("consumed_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "step_up_proofs": [
+        ("id", "bigint", "NO", None),
+        ("user_id", "integer", "NO", None),
+        ("session_id", "bigint", "NO", None),
+        ("purpose", "character varying(32)", "NO", None),
+        ("proof_digest", "bytea", "NO", None),
+        ("auth_generation", "bigint", "NO", None),
+        ("credential_id", "integer", "NO", None),
+        ("credential_version", "integer", "NO", None),
+        ("issued_at", "timestamp without time zone", "NO", UTC_NOW),
+        ("expires_at", "timestamp without time zone", "NO", None),
+    ],
+    "step_up_proof_consumptions": [
+        ("id", "bigint", "NO", None),
+        ("proof_id", "bigint", "NO", None),
+        ("consumed_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "organization_provisioning_requests": [
+        ("id", "bigint", "NO", None),
+        ("requested_by_user_id", "integer", "NO", None),
+        ("request_key", "uuid", "NO", None),
+        ("request_digest", "bytea", "NO", None),
+        ("organization_id", "integer", "NO", None),
+        ("created_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "recovery_digest_keys": [
+        ("id", "bigint", "NO", None),
+        ("material_version", "integer", "NO", None),
+        ("provider_id", "character varying(128)", "NO", None),
+        ("kek_id", "character varying(256)", "NO", None),
+        ("kek_version", "integer", "NO", None),
+        ("dek_id", "bytea", "NO", None),
+        ("wrapped_key", "bytea", "NO", None),
+        ("operator_reference", "character varying(64)", "NO", None),
+        ("created_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
 }
 
 
@@ -448,6 +576,38 @@ EXPECTED_V022_COLUMNS = {}
 
 for _table in v022_organizations.BUSINESS_TABLES:
     EXPECTED_V022_COLUMNS[_table] = [("organization_id", "integer", "NO", None)]
+
+# Columns that v023 adds to the end of existing tables. The default of
+# users.lifecycle_state is the fail-closed 'pending'. The material version of a
+# recovery set has no default: every insert names it. Keep this consistent with
+# v023_account_lifecycle.py.
+EXPECTED_V023_COLUMNS = {
+    "users": [
+        (
+            "lifecycle_state",
+            "character varying(16)",
+            "NO",
+            "'pending'::character varying",
+        ),
+    ],
+    "mfa_recovery_sets": [
+        ("material_version", "integer", "NO", None),
+    ],
+}
+
+# Defaults of existing columns that v023 changes: table -> column -> default
+# as PostgreSQL shows it. A new user row is inactive until it is activated.
+EXPECTED_V023_CHANGED_DEFAULTS = {
+    "users": {
+        "is_active": "false",
+    },
+}
+
+# Tables whose primary key is not the column id: table -> key columns. Every
+# other table has the primary key id.
+EXPECTED_PRIMARY_KEYS = {
+    "account_fences": ["user_id"],
+}
 
 # The only generated (GENERATED ALWAYS ... STORED) columns: table, column.
 EXPECTED_GENERATED_COLUMNS = (
@@ -614,6 +774,89 @@ EXPECTED_INDEXES = {
     ],
     "mfa_recovery_code_consumptions": [
         (20, "uq_mfa_recovery_code_consumptions_code_id", True, ["code_id"]),
+    ],
+    # The indexes of migration v023. The unique constraints are listed too:
+    # PostgreSQL creates an index for each of them.
+    "platform_permissions": [
+        (
+            23,
+            "uq_platform_permissions_user_permission_sequence",
+            True,
+            ["user_id", "permission", "sequence"],
+        ),
+    ],
+    "platform_permission_revocations": [
+        (
+            23,
+            "uq_platform_permission_revocations_permission_id",
+            True,
+            ["permission_id"],
+        ),
+    ],
+    "invitations": [
+        (23, "idx_invitations_expires_at", False, ["expires_at"]),
+        (
+            23,
+            "idx_invitations_organization_email_key",
+            False,
+            ["organization_id", "email_key"],
+        ),
+        (23, "uq_invitations_token_digest", True, ["token_digest"]),
+    ],
+    "invitation_consumptions": [
+        (23, "uq_invitation_consumptions_invitation_id", True, ["invitation_id"]),
+    ],
+    "invitation_revocations": [
+        (23, "uq_invitation_revocations_invitation_id", True, ["invitation_id"]),
+    ],
+    "account_activations": [
+        (23, "idx_account_activations_user_id", False, ["user_id"]),
+        (23, "uq_account_activations_invitation_id", True, ["invitation_id"]),
+        (23, "uq_account_activations_process_digest", True, ["process_digest"]),
+    ],
+    "account_activation_completions": [
+        (
+            23,
+            "uq_account_activation_completions_activation_id",
+            True,
+            ["activation_id"],
+        ),
+    ],
+    "password_resets": [
+        (23, "idx_password_resets_user_id", False, ["user_id"]),
+        (23, "uq_password_resets_request_digest", True, ["request_digest"]),
+    ],
+    "password_reset_consumptions": [
+        (23, "uq_password_reset_consumptions_reset_id", True, ["reset_id"]),
+    ],
+    "step_up_proofs": [
+        (23, "idx_step_up_proofs_session_id", False, ["session_id"]),
+        (23, "uq_step_up_proofs_proof_digest", True, ["proof_digest"]),
+    ],
+    "step_up_proof_consumptions": [
+        (23, "uq_step_up_proof_consumptions_proof_id", True, ["proof_id"]),
+    ],
+    "organization_provisioning_requests": [
+        (
+            23,
+            "idx_organization_provisioning_requests_user_created",
+            False,
+            ["requested_by_user_id", "created_at"],
+        ),
+        (
+            23,
+            "uq_organization_provisioning_requests_user_key",
+            True,
+            ["requested_by_user_id", "request_key"],
+        ),
+    ],
+    "recovery_digest_keys": [
+        (
+            23,
+            "uq_recovery_digest_keys_material_kek",
+            True,
+            ["material_version", "kek_id", "kek_version"],
+        ),
     ],
 }
 
@@ -791,6 +1034,57 @@ EXPECTED_FOREIGN_KEYS = {
     "mfa_recovery_code_consumptions": [
         (20, "code_id", "mfa_recovery_codes", "id", "CASCADE", "RESTRICT"),
     ],
+    # The foreign keys of migration v023. The marker rows are removed together
+    # with their invitation, activation, reset or proof.
+    "account_fences": [
+        (23, "user_id") + USER_REFERENCE,
+    ],
+    "platform_permissions": [
+        (23, "user_id") + USER_REFERENCE,
+    ],
+    "platform_permission_revocations": [
+        (23, "permission_id", "platform_permissions", "id", "RESTRICT", "RESTRICT"),
+    ],
+    "invitations": [
+        (23, "organization_id") + ORGANIZATION_REFERENCE,
+        (23, "invited_by_user_id") + USER_REFERENCE,
+    ],
+    "invitation_consumptions": [
+        (23, "invitation_id", "invitations", "id", "CASCADE", "RESTRICT"),
+        (23, "user_id") + USER_REFERENCE,
+    ],
+    "invitation_revocations": [
+        (23, "invitation_id", "invitations", "id", "CASCADE", "RESTRICT"),
+        (23, "revoked_by_user_id") + USER_REFERENCE,
+    ],
+    "account_activations": [
+        (23, "user_id") + USER_REFERENCE,
+        (23, "invitation_id", "invitations", "id", "RESTRICT", "RESTRICT"),
+        (23, "credential_id", "password_credentials", "id", "RESTRICT", "RESTRICT"),
+        (23,) + GENERATION_REFERENCE,
+    ],
+    "account_activation_completions": [
+        (23, "activation_id", "account_activations", "id", "CASCADE", "RESTRICT"),
+    ],
+    "password_resets": [
+        (23, "user_id") + USER_REFERENCE,
+        (23,) + GENERATION_REFERENCE,
+    ],
+    "password_reset_consumptions": [
+        (23, "reset_id", "password_resets", "id", "CASCADE", "RESTRICT"),
+    ],
+    "step_up_proofs": [
+        (23, "user_id") + USER_REFERENCE,
+        (23, "session_id", "sessions", "id", "CASCADE", "RESTRICT"),
+        (23,) + GENERATION_REFERENCE,
+    ],
+    "step_up_proof_consumptions": [
+        (23, "proof_id", "step_up_proofs", "id", "CASCADE", "RESTRICT"),
+    ],
+    "organization_provisioning_requests": [
+        (23, "requested_by_user_id") + USER_REFERENCE,
+        (23, "organization_id") + ORGANIZATION_REFERENCE,
+    ],
 }
 
 
@@ -840,6 +1134,41 @@ BEFORE_UPDATE_ROW_TRIGGER = 19
 NOTE_HISTORY_TRIGGER = "trg_visit_notes_history"
 NOTE_HISTORY_FUNCTION = "save_visit_note_history"
 NOTE_HISTORY_SEARCH_PATH = ["search_path=pg_catalog, pg_temp"]
+
+# The SECURITY DEFINER functions of the activation boundary (v024, design
+# section 20 of docs/security/account-lifecycle.md): version that creates
+# them, and per function the identity argument types, the return type and the
+# SHA-256 (hex) of the exact body (prosrc). The hashes are literals on
+# purpose: a changed body is a new migration with new hashes, never an edit.
+DEFINER_SCHEMA = v024_activation_functions.DEFINER_SCHEMA
+
+# The NOLOGIN role that owns the definer functions in an installation (design
+# 20.3). The administrator creates it and postgres_permissions.py, which
+# re-exports this name, gives it the functions. Every check of the functions
+# accepts exactly this owner (SEC-V1-04C). Production code never passes
+# another name: only tests do, with the random role of their own fixture.
+DEFINER_ROLE = "carelog_activation_definer"
+DEFINER_FUNCTIONS_VERSION = 24
+DEFINER_SEARCH_PATH = ["search_path=pg_catalog, pg_temp"]
+EXPECTED_DEFINER_FUNCTIONS = {
+    24: {
+        "redeem_invitation": (
+            "bytea, text, text, bytea, integer",
+            "bigint",
+            "7756090fc25da6da8d19a7c980ab4b8b26531f685eb367d3a6d8b9cba7b2eb58",
+        ),
+        "complete_account_activation": (
+            "bytea, bigint, bigint, integer, bytea[]",
+            "integer",
+            "ab0541dd0eacc94187191691c61a6ee0dff043d11efc3c50829c02bd9b378425",
+        ),
+        "accept_invitation": (
+            "bytea, integer, bytea",
+            "integer",
+            "c0401134f9b38122c88e67ea007eea555f19b49f12037e8315be5942af1f89ea",
+        ),
+    },
+}
 
 
 # CHECK constraints by the migration that creates them:
@@ -1050,6 +1379,107 @@ EXPECTED_CHECKS = {
             "chk_organization_memberships_fence_version",
         ): "fence_version >= 1",
     },
+    23: {
+        (
+            "users",
+            "chk_users_lifecycle_state",
+        ): "lifecycle_state = ANY (ARRAY['pending', 'active', 'deactivated'])",
+        (
+            "users",
+            "chk_users_lifecycle_active",
+        ): (
+            "(is_active AND lifecycle_state = 'active') "
+            "OR (NOT is_active AND lifecycle_state <> 'active')"
+        ),
+        (
+            "account_fences",
+            "chk_account_fences_version",
+        ): "fence_version >= 0 AND fence_version <= '4611686018427387904'::bigint",
+        ("platform_guard", "chk_platform_guard_single_row"): "id = 1",
+        (
+            "platform_guard",
+            "chk_platform_guard_version",
+        ): "guard_version >= 0 AND guard_version <= '4611686018427387904'::bigint",
+        (
+            "platform_permissions",
+            "chk_platform_permissions_permission",
+        ): "permission = 'organization-provisioning'",
+        ("platform_permissions", "chk_platform_permissions_sequence"): "sequence >= 1",
+        (
+            "invitations",
+            "chk_invitations_kind",
+        ): "kind = ANY (ARRAY['member', 'bootstrap'])",
+        (
+            "invitations",
+            "chk_invitations_kind_fields",
+        ): (
+            "(kind = 'member' AND organization_id IS NOT NULL "
+            "AND role IS NOT NULL AND invited_by_user_id IS NOT NULL "
+            "AND operator_reference IS NULL) "
+            "OR (kind = 'bootstrap' AND organization_id IS NULL "
+            "AND role IS NULL AND invited_by_user_id IS NULL "
+            "AND operator_reference IS NOT NULL)"
+        ),
+        (
+            "invitations",
+            "chk_invitations_role",
+        ): "role = ANY (ARRAY['admin', 'worker'])",
+        (
+            "invitations",
+            "chk_invitations_token_digest",
+        ): "octet_length(token_digest) = 32",
+        ("invitations", "chk_invitations_email_key"): "email_key = lower(email)",
+        ("invitations", "chk_invitations_expiry"): "expires_at > issued_at",
+        (
+            "invitation_consumptions",
+            "chk_invitation_consumptions_mode",
+        ): "mode = ANY (ARRAY['redemption', 'acceptance'])",
+        (
+            "invitation_revocations",
+            "chk_invitation_revocations_reason",
+        ): "reason = ANY (ARRAY['revoked', 'superseded', 'restored'])",
+        (
+            "account_activations",
+            "chk_account_activations_process_digest",
+        ): "octet_length(process_digest) = 32",
+        (
+            "account_activations",
+            "chk_account_activations_expiry",
+        ): "expires_at > issued_at",
+        (
+            "password_resets",
+            "chk_password_resets_request_digest",
+        ): "octet_length(request_digest) = 32",
+        ("password_resets", "chk_password_resets_expiry"): "expires_at > issued_at",
+        (
+            "step_up_proofs",
+            "chk_step_up_proofs_purpose",
+        ): (
+            "purpose = ANY (ARRAY['password-change', 'mfa-change', "
+            "'recovery-codes', 'organization-provision'])"
+        ),
+        (
+            "step_up_proofs",
+            "chk_step_up_proofs_proof_digest",
+        ): "octet_length(proof_digest) = 32",
+        ("step_up_proofs", "chk_step_up_proofs_expiry"): "expires_at > issued_at",
+        (
+            "organization_provisioning_requests",
+            "chk_organization_provisioning_requests_digest",
+        ): "octet_length(request_digest) = 32",
+        (
+            "mfa_recovery_sets",
+            "chk_mfa_recovery_sets_material_version",
+        ): "material_version >= 0",
+        (
+            "recovery_digest_keys",
+            "chk_recovery_digest_keys_material_version",
+        ): "material_version >= 1",
+        (
+            "recovery_digest_keys",
+            "chk_recovery_digest_keys_dek_id",
+        ): "octet_length(dek_id) = 16",
+    },
 }
 
 
@@ -1254,6 +1684,22 @@ def _validate_table_columns(cursor, table, applied_versions):
     if 22 in applied_versions and table in EXPECTED_V022_COLUMNS:
         expected_columns = expected_columns + EXPECTED_V022_COLUMNS[table]
 
+    if 23 in applied_versions and table in EXPECTED_V023_COLUMNS:
+        expected_columns = expected_columns + EXPECTED_V023_COLUMNS[table]
+
+    # Existing columns whose default v023 changes
+    if 23 in applied_versions and table in EXPECTED_V023_CHANGED_DEFAULTS:
+        changed_defaults = EXPECTED_V023_CHANGED_DEFAULTS[table]
+        changed_columns = []
+
+        for name, column_type, nullable, default in expected_columns:
+            if name in changed_defaults:
+                default = changed_defaults[name]
+
+            changed_columns.append((name, column_type, nullable, default))
+
+        expected_columns = changed_columns
+
     if columns != expected_columns:
         raise RuntimeError(
             f"Invalid columns in table: {table} "
@@ -1279,7 +1725,9 @@ def _validate_table_primary_key(cursor, table):
     for row in cursor.fetchall():
         primary_key.append(row[0])
 
-    if primary_key != ["id"]:
+    expected_primary_key = EXPECTED_PRIMARY_KEYS.get(table, ["id"])
+
+    if primary_key != expected_primary_key:
         raise RuntimeError(f"Invalid primary key in table: {table}")
 
 
@@ -1576,6 +2024,275 @@ def validate_created_by_function(cursor):
         raise RuntimeError(f"Invalid function owner: {CREATED_BY_FUNCTION}")
 
 
+def validate_definer_schema(cursor):
+    # The schema of the definer functions (v024) must belong to the owner of
+    # the tables (the migration account), must not be usable by PUBLIC, and
+    # must hold the three functions and nothing else. The owner of a schema
+    # can drop and replace what is in it, and a relation or type in it could
+    # be found by a caller that puts the schema into its search_path.
+    cursor.execute("""
+        SELECT n.nspowner = (SELECT relowner FROM pg_class
+                             WHERE oid = 'public.users'::regclass),
+               EXISTS (
+                   SELECT 1
+                   FROM aclexplode(n.nspacl) AS a
+                   WHERE a.grantee = 0
+               ),
+               (SELECT COUNT(*) FROM pg_class WHERE relnamespace = n.oid),
+               (SELECT COUNT(*) FROM pg_type WHERE typnamespace = n.oid),
+               (SELECT COUNT(*) FROM pg_operator WHERE oprnamespace = n.oid)
+        FROM pg_namespace AS n
+        WHERE n.nspname = %s
+    """, (DEFINER_SCHEMA,))
+
+    result = cursor.fetchone()
+
+    if result is None:
+        raise RuntimeError(f"Missing schema: {DEFINER_SCHEMA}")
+
+    owner_matches, public_access, relations, types, operators = result
+
+    if not owner_matches:
+        raise RuntimeError(f"Invalid schema owner: {DEFINER_SCHEMA}")
+
+    if public_access:
+        raise RuntimeError(f"Invalid schema privileges: {DEFINER_SCHEMA}")
+
+    if relations != 0 or types != 0 or operators != 0:
+        raise RuntimeError(f"Unexpected objects in schema: {DEFINER_SCHEMA}")
+
+
+def get_table_owner_name(cursor):
+    # The role that owns the tables (the migration account of the
+    # installation), read from the catalog.
+    cursor.execute("""
+        SELECT r.rolname
+        FROM pg_class AS c
+        JOIN pg_roles AS r
+          ON r.oid = c.relowner
+        WHERE c.oid = 'public.users'::regclass
+    """)
+
+    return cursor.fetchone()[0]
+
+
+def validate_definer_owner_role(cursor, definer_role, table_owner, *, verifier_mfa=False):
+    # The full shape of the definer role that owns the functions (design
+    # 20.3), checked by the existing checks of postgres_permissions.py, where
+    # the role rules and DEFINER_PRIVILEGES are defined:
+    # - check_definer_role: NOLOGIN, no SUPERUSER, CREATEDB, CREATEROLE,
+    #   REPLICATION or BYPASSRLS; a member of no role; exactly one member,
+    #   the owner of the tables, WITH INHERIT TRUE, SET TRUE and without
+    #   ADMIN, so nobody else can SET ROLE to it or inherit its rights; it
+    #   owns the three functions and nothing else; no CREATE on a schema or
+    #   on the database, no USAGE on the definer schema, USAGE on public, and
+    #   no default privilege;
+    # - check_exact_table_privileges: exactly DEFINER_PRIVILEGES, no grant
+    #   option, no privilege on a view or a sequence.
+    # postgres_permissions.py imports this module when it is loaded, so this
+    # module imports it only here, when a check runs (a module-level import
+    # would be circular). The checks are reused, not copied.
+    from carelog.database import postgres_permissions
+
+    privileges = postgres_permissions.DEFINER_PRIVILEGES
+    if verifier_mfa:
+        from carelog.database.postgres_migrations import activation_verifier_contract
+
+        privileges = activation_verifier_contract.definer_privileges(privileges)
+    postgres_permissions.check_definer_role(
+        cursor, definer_role, table_owner, verifier_mfa=verifier_mfa
+    )
+    postgres_permissions.check_exact_table_privileges(
+        cursor, definer_role, privileges
+    )
+
+
+def validate_definer_functions(cursor, *, definer_role=DEFINER_ROLE, verifier_mfa=False):
+    # The definer functions run with the rights of their owner, so every
+    # property that decides what they do is checked (design 20.6):
+    # - exactly the three functions of EXPECTED_DEFINER_FUNCTIONS, no
+    #   overload and no other function in the schema,
+    # - LANGUAGE sql, a plain function, SECURITY DEFINER, VOLATILE, STRICT,
+    #   PARALLEL UNSAFE, not a set, not leakproof, no default argument, the
+    #   body as a string (prosqlbody NULL) with the pinned SHA-256,
+    # - the fixed search_path and no other setting,
+    # - an explicit ACL (NULL means PUBLIC may execute), no grant to PUBLIC
+    #   and no grant option,
+    # - one owner for all three: the owner of the tables (the inert state
+    #   after the migration, then nobody else may execute them), or exactly
+    #   definer_role, compared by name (SEC-V1-04C). Then the role must also
+    #   have the full shape of validate_definer_owner_role. Any other owner
+    #   is refused, even a NOLOGIN role without attributes.
+    # definer_role is the production DEFINER_ROLE. Only tests pass another
+    # name: the random role that their own fixture created. Which roles may
+    # execute the functions is checked by postgres_permissions.py, which
+    # knows the names of the runtime accounts.
+    if not isinstance(definer_role, str) or definer_role == "":
+        raise ValueError("Invalid definer role")
+
+    validate_definer_schema(cursor)
+
+    table_owner = get_table_owner_name(cursor)
+
+    if definer_role == table_owner:
+        raise RuntimeError("The definer role cannot be the owner of the tables")
+
+    expected = EXPECTED_DEFINER_FUNCTIONS[DEFINER_FUNCTIONS_VERSION]
+    if verifier_mfa:
+        from carelog.database.postgres_migrations import activation_verifier_contract
+
+        expected = {**expected, **activation_verifier_contract.EXPECTED_FUNCTIONS}
+
+    cursor.execute("""
+        SELECT p.proname,
+               oidvectortypes(p.proargtypes),
+               format_type(p.prorettype, NULL),
+               l.lanname,
+               p.prokind,
+               p.prosecdef,
+               p.provolatile,
+               p.proisstrict,
+               p.proretset,
+               p.proleakproof,
+               p.prosqlbody IS NULL,
+               p.proparallel,
+               p.pronargdefaults,
+               p.proallargtypes IS NULL,
+               p.proconfig,
+               p.prosrc,
+               o.rolname,
+               p.proowner = (SELECT relowner FROM pg_class
+                             WHERE oid = 'public.users'::regclass),
+               o.rolcanlogin,
+               o.rolsuper OR o.rolcreatedb OR o.rolcreaterole
+                   OR o.rolreplication OR o.rolbypassrls,
+               p.proacl IS NULL,
+               EXISTS (
+                   SELECT 1
+                   FROM aclexplode(p.proacl) AS a
+                   WHERE a.grantee = 0
+               ),
+               EXISTS (
+                   SELECT 1
+                   FROM aclexplode(p.proacl) AS a
+                   WHERE a.is_grantable
+               ),
+               EXISTS (
+                   SELECT 1
+                   FROM aclexplode(p.proacl) AS a
+                   WHERE a.grantee <> p.proowner
+               )
+        FROM pg_proc AS p
+        JOIN pg_language AS l
+          ON l.oid = p.prolang
+        JOIN pg_roles AS o
+          ON o.oid = p.proowner
+        JOIN pg_namespace AS n
+          ON n.oid = p.pronamespace
+        WHERE n.nspname = %s
+        ORDER BY p.proname, p.oid
+    """, (DEFINER_SCHEMA,))
+
+    rows = cursor.fetchall()
+    found = []
+    owners = []
+
+    for row in rows:
+        (
+            name,
+            argument_types,
+            return_type,
+            language,
+            kind,
+            security_definer,
+            volatility,
+            strict,
+            returns_set,
+            leakproof,
+            body_is_text,
+            parallel,
+            default_count,
+            no_argument_modes,
+            config,
+            body,
+            owner,
+            owned_by_table_owner,
+            owner_can_login,
+            owner_has_attributes,
+            acl_missing,
+            public_can_execute,
+            has_grant_option,
+            others_can_execute,
+        ) = row
+
+        if name not in expected:
+            raise RuntimeError(f"Unexpected function in schema {DEFINER_SCHEMA}: {name}")
+
+        if name in found:
+            raise RuntimeError(f"Duplicate definer function: {name}")
+
+        found.append(name)
+        owners.append(owner)
+        expected_arguments, expected_return, expected_hash = expected[name]
+
+        if argument_types != expected_arguments or return_type != expected_return:
+            raise RuntimeError(f"Invalid definer function signature: {name}")
+
+        if (
+            language != "sql"
+            or kind != "f"
+            or security_definer is not True
+            or volatility != "v"
+            or strict is not True
+            or returns_set is not False
+            or leakproof is not False
+            or body_is_text is not True
+            or parallel != "u"
+            or default_count != 0
+            or no_argument_modes is not True
+        ):
+            raise RuntimeError(f"Invalid definer function attributes: {name}")
+
+        if config != DEFINER_SEARCH_PATH:
+            raise RuntimeError(f"Invalid definer function settings: {name}")
+
+        body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+        if body_hash != expected_hash:
+            raise RuntimeError(f"Changed definer function body: {name}")
+
+        if acl_missing or public_can_execute or has_grant_option:
+            raise RuntimeError(f"Invalid definer function privileges: {name}")
+
+        if owned_by_table_owner:
+            # The inert state: nobody but the owner may execute it.
+            if others_can_execute:
+                raise RuntimeError(f"Invalid definer function privileges: {name}")
+
+        elif owner != definer_role:
+            # Only the expected definer role, by its exact name. A similar
+            # name or another harmless-looking role is refused.
+            raise RuntimeError(f"Invalid definer function owner: {name}")
+
+        elif owner_can_login or owner_has_attributes:
+            raise RuntimeError(f"Invalid definer function owner: {name}")
+
+    for name in expected:
+        if name not in found:
+            raise RuntimeError(f"Missing definer function: {name}")
+
+    for owner in owners:
+        if owner != owners[0]:
+            raise RuntimeError("The definer functions have different owners")
+
+    # All three exist and have one owner. When it is the definer role (not
+    # the inert state), the role itself is checked as well.
+    if owners[0] == definer_role:
+        validate_definer_owner_role(
+            cursor, definer_role, table_owner, verifier_mfa=verifier_mfa
+        )
+
+
 def validate_business_constraints(cursor, applied_versions):
     # contype 'c' is a CHECK constraint. convalidated is false for a
     # constraint added with NOT VALID, which does not check old rows.
@@ -1646,7 +2363,9 @@ def get_migration_tables(table):
     return tables
 
 
-def validate_schema(cursor, applied_versions):
+def validate_schema(cursor, applied_versions, *, definer_role=DEFINER_ROLE):
+    # definer_role is the production DEFINER_ROLE: the migrations never pass
+    # it. Only tests pass the random definer role of their own fixture.
     for version, table, upgrade in MIGRATIONS:
         if version not in applied_versions:
             continue
@@ -1659,6 +2378,9 @@ def validate_schema(cursor, applied_versions):
 
     if 14 in applied_versions:
         validate_created_by_function(cursor)
+
+    if DEFINER_FUNCTIONS_VERSION in applied_versions:
+        validate_definer_functions(cursor, definer_role=definer_role)
 
     validate_business_constraints(cursor, applied_versions)
 

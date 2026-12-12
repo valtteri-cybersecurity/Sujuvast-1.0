@@ -462,6 +462,10 @@ def test_deleting_user_with_auth_record_is_restricted(migrated_cursor, table, in
 def test_deleting_user_without_auth_records_still_works(migrated_cursor):
     user_id = insert_user(migrated_cursor)
 
+    # Every account has its account fence row (SEC-V1-04). It is not an
+    # authentication record, and its foreign key keeps the account while it
+    # exists, so it is removed first.
+    migrated_cursor.execute("DELETE FROM account_fences WHERE user_id = %s", (user_id,))
     migrated_cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
 
     migrated_cursor.execute("SELECT COUNT(*) FROM users WHERE id = %s", (user_id,))

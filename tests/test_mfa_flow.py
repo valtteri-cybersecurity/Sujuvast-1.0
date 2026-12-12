@@ -19,6 +19,7 @@ import psycopg
 import pytest
 
 from carelog.database.repositories.consume_mfa_challenge import consume_mfa_challenge
+from carelog.security import lifecycle_support
 from carelog.security import mfa_enrollment
 from carelog.security import mfa_recovery
 from carelog.security import mfa_service
@@ -43,6 +44,7 @@ from carelog.security.totp import get_time_step
 from tests.postgres_helpers import assert_postgres_error
 from tests.postgres_helpers import insert_membership
 from tests.postgres_helpers import insert_organization
+from tests.postgres_helpers import insert_recovery_digest_key_row
 from tests.security.test_rate_limiter_unit import FakeStore
 from tests.test_auth_runtime_roles import runtime_roles
 from tests.test_session_service import EMAIL
@@ -104,6 +106,9 @@ def env(migrated_cursor, runtime_roles):
     mfa_role, connect_mfa = create_role("mfa")
     maintenance_role, connect_maintenance = create_role("mfa_maintenance")
     state_role, connect_state = create_role("auth_state")
+    # The digester of these tests has material version 1: a set of recovery
+    # codes is stored only under the current key version.
+    insert_recovery_digest_key_row(migrated_cursor)
     return Environment(
         migrated_cursor,
         connect_auth,
@@ -260,6 +265,57 @@ def test_no_production_code_creates_an_activation_authorization():
             offenders.append(str(path))
 
     assert offenders == []
+
+
+def find_callers(name):
+    # Returns the names of the carelog modules (without mfa_enrollment) whose
+    # text mentions the name. The test files are not searched.
+    root = Path(session_service.__file__).resolve().parents[1]
+    callers = []
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "mfa_enrollment.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        if name in text:
+            callers.append(path.name)
+    return callers
+
+
+def test_only_the_activation_service_uses_the_activation_factory():
+    # R03B moved the first enrollment of an activation into the database: the
+    # verifier login calls the verifier-bound definer function
+    # start_activation_enrollment, which binds the pending authenticator to the
+    # open process itself. The activation service therefore no longer makes a
+    # TrustedActivationAuthorization, and no production module calls the
+    # factory. The factory and its key stay in mfa_enrollment only.
+    assert find_callers("_issue_activation_authorization") == []
+
+
+def test_only_the_recovery_service_uses_the_recovery_factory():
+    assert find_callers("_issue_recovery_authorization") == ["mfa_recovery.py"]
+    assert find_callers("TrustedRecoveryAuthorization(") == []
+    # UNAVAILABLE_RECOVERY_KEY is another name, so only the private key itself
+    # is looked for: as an attribute or as an import.
+    assert find_callers("mfa_enrollment._RECOVERY_KEY") == []
+    assert find_callers("import _RECOVERY_KEY") == []
+
+
+def test_recovery_authorization_cannot_be_built_without_the_private_key():
+    for bad_key in (None, object(), "key"):
+        with pytest.raises(ValueError):
+            mfa_enrollment.TrustedRecoveryAuthorization(bad_key, 1)
+
+
+def test_recovery_enrollment_is_blocked_without_a_trusted_authorization(env, clock):
+    user_id = seed_user_with_credential(env.cursor, EMAIL)
+
+    for bad in (None, user_id, "authorization", object()):
+        outcome = mfa_enrollment.begin_recovery_enrollment(
+            bad, env.mfa, env.provider, SCOPE_ID, WIDE_POLICY, clock
+        )
+        assert outcome.reason == mfa_enrollment.REASON_STEP_UP_REQUIRED
+
+    assert count_rows(env.cursor, "mfa_authenticators") == 0
 
 
 def test_seed_is_stored_only_as_an_envelope(env, clock):
@@ -430,7 +486,12 @@ def test_stale_session_cannot_start_a_replacement(env, clock):
     assert outcome.reason == mfa_enrollment.REASON_STEP_UP_REQUIRED
 
 
-def test_revocation_raises_the_generation_and_blocks_login(env, clock):
+def test_revoking_the_last_active_authenticator_is_refused(env, clock):
+    # SEC-V1-04 (design G9): an account is never left without an
+    # authenticator. This test used to expect the revocation of the only
+    # authenticator (a new generation and a blocked login). That outcome is no
+    # longer allowed, so the test now expects the refusal and that nothing
+    # changed: the generation, the markers, the session and the login.
     user_id, seed, authenticator_id = prepared_user(env, clock)
     token = login_with_session(env, clock, user_id, seed)
     generation = result_for(env.cursor, user_id).auth_generation
@@ -439,15 +500,17 @@ def test_revocation_raises_the_generation_and_blocks_login(env, clock):
         token, authenticator_id, env.auth, env.state, WIDE_POLICY, clock
     )
 
-    assert outcome.reason == mfa_enrollment.REASON_REVOKED
+    assert outcome.reason == mfa_enrollment.REASON_REFUSED
     result = result_for(env.cursor, user_id)
-    assert result.auth_generation == generation + 1
-    refused = mfa_service.start_mfa_challenge(result, env.auth, WIDE_POLICY, clock)
-    assert refused.external_code == mfa_service.EXTERNAL_CHALLENGE_REFUSED
+    assert result.auth_generation == generation
+    assert count_rows(env.cursor, "mfa_authenticator_revocations") == 0
+    challenge = mfa_service.start_mfa_challenge(result, env.auth, WIDE_POLICY, clock)
+    assert challenge.external_code == mfa_service.EXTERNAL_CHALLENGE_ISSUED
+    # The session is still valid, so the same request is refused again
     again = mfa_enrollment.revoke_authenticator(
         token, authenticator_id, env.auth, env.state, WIDE_POLICY, clock
     )
-    assert again.reason == mfa_enrollment.REASON_STEP_UP_REQUIRED
+    assert again.reason == mfa_enrollment.REASON_REFUSED
 
 
 def get_fence_version(cursor, user_id):
@@ -458,9 +521,12 @@ def get_fence_version(cursor, user_id):
     return cursor.fetchone()[0]
 
 
-def test_revocation_moves_the_membership_fences(env, clock):
-    # SEC-18: a protected write of the user that is still running on the old
-    # state either commits first or sees the revocation
+def test_refused_revocation_leaves_the_membership_fences_unchanged(env, clock):
+    # This test used to expect that a revocation moves the membership fences
+    # (SEC-18). The revocation of the last active authenticator is refused
+    # since SEC-V1-04, and a refusal rolls back, fences included. The fence
+    # movement of a successful change stays covered by
+    # test_confirmation_moves_the_membership_fences.
     user_id, seed, authenticator_id = prepared_user(env, clock)
     organization_id = insert_organization(env.cursor, "Fence organization")
     insert_membership(env.cursor, organization_id, user_id, "worker")
@@ -471,8 +537,8 @@ def test_revocation_moves_the_membership_fences(env, clock):
         token, authenticator_id, env.auth, env.state, WIDE_POLICY, clock
     )
 
-    assert outcome.reason == mfa_enrollment.REASON_REVOKED
-    assert get_fence_version(env.cursor, user_id) > fence_before
+    assert outcome.reason == mfa_enrollment.REASON_REFUSED
+    assert get_fence_version(env.cursor, user_id) == fence_before
 
 
 def test_confirmation_moves_the_membership_fences(env, clock):
@@ -832,7 +898,7 @@ def test_deactivated_account_gets_no_challenge_and_no_session(env, clock):
     clock.advance(timedelta(seconds=30))
     result = result_for(env.cursor, user_id)
     challenge = mfa_service.start_mfa_challenge(result, env.auth, WIDE_POLICY, clock).challenge
-    env.cursor.execute("UPDATE users SET is_active = FALSE WHERE id = %s", (user_id,))
+    env.cursor.execute("UPDATE users SET is_active = FALSE, lifecycle_state = 'deactivated' WHERE id = %s", (user_id,))
 
     outcome = login(env, clock, result, seed, challenge=challenge)
     again = mfa_service.start_mfa_challenge(result, env.auth, WIDE_POLICY, clock)
@@ -1119,7 +1185,7 @@ def digester():
 def make_codes(env, clock, user_id, seed):
     token = login_with_session(env, clock, user_id, seed)
     outcome = mfa_recovery.generate_recovery_codes(
-        token, env.auth, env.mfa, digester(), WIDE_POLICY, clock
+        token, env.auth, env.state, digester(), WIDE_POLICY, clock
     )
     assert outcome.reason == mfa_recovery.REASON_CREATED
     return outcome.code_set.codes, token
@@ -1168,11 +1234,209 @@ def test_recovery_needs_a_fresh_strong_session(env, clock):
     user_id, seed, authenticator_id = prepared_user(env, clock)
 
     outcome = mfa_recovery.generate_recovery_codes(
-        None, env.auth, env.mfa, digester(), WIDE_POLICY, clock
+        None, env.auth, env.state, digester(), WIDE_POLICY, clock
     )
 
     assert outcome.reason == mfa_recovery.REASON_STEP_UP_REQUIRED
     assert count_rows(env.cursor, "mfa_recovery_sets") == 0
+
+
+def versioned_digester(material_version):
+    return mfa_recovery.RecoveryCodeDigester(key=DIGEST_KEY, material_version=material_version)
+
+
+def test_codes_are_stored_with_the_version_of_the_key_and_the_guard_is_written(env, clock):
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    env.cursor.execute("SELECT guard_version FROM platform_guard")
+    guard_before = env.cursor.fetchone()[0]
+
+    codes, token = make_codes(env, clock, user_id, seed)
+
+    env.cursor.execute("SELECT material_version FROM mfa_recovery_sets WHERE user_id = %s", (user_id,))
+    assert env.cursor.fetchall() == [(1,)]
+    env.cursor.execute("SELECT guard_version FROM platform_guard")
+    assert env.cursor.fetchone()[0] == guard_before + 1
+
+
+def test_no_codes_are_stored_under_a_key_that_is_not_the_current_one(env, clock):
+    # SEC-V1-04 review: after a rotation of the key, a runtime that still holds
+    # the old key must not store a set (no one could redeem it), and the
+    # answer is the generic temporary failure.
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    token = login_with_session(env, clock, user_id, seed)
+    insert_recovery_digest_key_row(env.cursor, 2)
+
+    with pytest.raises(session_service.SessionUnavailableError):
+        mfa_recovery.generate_recovery_codes(
+            token, env.auth, env.state, digester(), WIDE_POLICY, clock
+        )
+
+    assert count_rows(env.cursor, "mfa_recovery_sets") == 0
+    assert count_rows(env.cursor, "mfa_recovery_codes") == 0
+
+    # A runtime that loaded the new key stores the set under version 2.
+    outcome = mfa_recovery.generate_recovery_codes(
+        token, env.auth, env.state, versioned_digester(2), WIDE_POLICY, clock
+    )
+
+    assert outcome.reason == mfa_recovery.REASON_CREATED
+    env.cursor.execute("SELECT material_version FROM mfa_recovery_sets WHERE user_id = %s", (user_id,))
+    assert env.cursor.fetchall() == [(2,)]
+
+
+def test_no_codes_are_stored_when_no_key_exists(env, clock):
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    token = login_with_session(env, clock, user_id, seed)
+    env.cursor.execute("DELETE FROM recovery_digest_keys")
+
+    with pytest.raises(session_service.SessionUnavailableError):
+        mfa_recovery.generate_recovery_codes(
+            token, env.auth, env.state, digester(), WIDE_POLICY, clock
+        )
+
+    assert count_rows(env.cursor, "mfa_recovery_sets") == 0
+
+
+# THE BOUNDED WAIT FOR THE PLATFORM GUARD (SEC-V1-04D-R1B, F-04D-5)
+#
+# require_current_recovery_key sets a transaction-local lock_timeout before it
+# writes the platform guard. The owner holds the guard in an open transaction
+# here, as a definer call left open by a holder of a stolen activation
+# credential would. The tests use a short bound instead of the production
+# 5 seconds.
+
+SHORT_LOCK_TIMEOUT_MS = 300
+
+
+class RecordingLockTimeout:
+    # Wraps set_local_lock_timeout and keeps every bound it was given
+    def __init__(self, function):
+        self.function = function
+        self.values = []
+
+    def __call__(self, cursor, milliseconds):
+        self.values.append(milliseconds)
+        return self.function(cursor, milliseconds)
+
+
+def hold_platform_guard(cursor, connect_to_test_postgres):
+    # The caller ends the transaction with rollback() and close() in a finally
+    # block
+    connection = connect_to_test_postgres(database=cursor.connection.info.dbname)
+    try:
+        connection.execute(
+            "UPDATE platform_guard SET guard_version = guard_version + 1 WHERE id = 1"
+        )
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def guard_and_fence(cursor, user_id):
+    cursor.execute("SELECT guard_version FROM platform_guard WHERE id = 1")
+    guard = cursor.fetchone()[0]
+    cursor.execute("SELECT fence_version FROM account_fences WHERE user_id = %s", (user_id,))
+    fence = cursor.fetchone()[0]
+    return (guard, fence)
+
+
+def test_the_recovery_key_lock_timeout_is_five_seconds_and_never_retried():
+    assert lifecycle_support.RECOVERY_KEY_LOCK_TIMEOUT_MS == 5000
+    assert "55P03" not in session_service.RETRYABLE_SQLSTATES
+
+
+def test_a_new_set_behind_a_held_platform_guard_is_a_bounded_503_and_runs_later(
+    env, clock, connect_to_test_postgres, monkeypatch
+):
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    token = login_with_session(env, clock, user_id, seed)
+    monkeypatch.setattr(lifecycle_support, "RECOVERY_KEY_LOCK_TIMEOUT_MS", SHORT_LOCK_TIMEOUT_MS)
+    timeouts = RecordingLockTimeout(lifecycle_support.set_local_lock_timeout)
+    monkeypatch.setattr(lifecycle_support, "set_local_lock_timeout", timeouts)
+    before = guard_and_fence(env.cursor, user_id)
+
+    holder = hold_platform_guard(env.cursor, connect_to_test_postgres)
+    try:
+        with pytest.raises(session_service.SessionUnavailableError) as raised:
+            mfa_recovery.generate_recovery_codes(
+                token, env.auth, env.state, digester(), WIDE_POLICY, clock
+            )
+    finally:
+        holder.rollback()
+        holder.close()
+
+    # The generic database failure after one bounded wait, without a retry
+    assert raised.value.code == session_service.UNAVAILABLE_DATABASE
+    assert str(raised.value) == session_service.UNAVAILABLE_ERROR
+    assert timeouts.values == [SHORT_LOCK_TIMEOUT_MS]
+    # The transaction was rolled back: no set, no code, no guard or fence write
+    assert count_rows(env.cursor, "mfa_recovery_sets") == 0
+    assert count_rows(env.cursor, "mfa_recovery_codes") == 0
+    assert guard_and_fence(env.cursor, user_id) == before
+
+    # Once the guard is free the same request stores the set under the
+    # current key, and the guard and the fence move once
+    outcome = mfa_recovery.generate_recovery_codes(
+        token, env.auth, env.state, digester(), WIDE_POLICY, clock
+    )
+
+    assert outcome.reason == mfa_recovery.REASON_CREATED
+    assert timeouts.values == [SHORT_LOCK_TIMEOUT_MS, SHORT_LOCK_TIMEOUT_MS]
+    env.cursor.execute("SELECT material_version FROM mfa_recovery_sets WHERE user_id = %s", (user_id,))
+    assert env.cursor.fetchall() == [(1,)]
+    guard_after, fence_after = guard_and_fence(env.cursor, user_id)
+    assert guard_after == before[0] + 1
+    assert fence_after > before[1]
+
+
+def test_the_recovery_key_lock_timeout_holds_only_inside_its_transaction(env):
+    # The bound must not stay on a pooled connection after the transaction.
+    # pg_settings.setting shows lock_timeout in milliseconds.
+    query = "SELECT setting FROM pg_settings WHERE name = 'lock_timeout'"
+    connection = env.state()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(query)
+            default = cursor.fetchone()[0]
+            lifecycle_support.require_current_recovery_key(cursor, 1)
+            cursor.execute(query)
+            inside = cursor.fetchone()[0]
+            connection.rollback()
+            cursor.execute(query)
+            after = cursor.fetchone()[0]
+    finally:
+        connection.close()
+
+    assert inside == str(lifecycle_support.RECOVERY_KEY_LOCK_TIMEOUT_MS)
+    assert after == default
+
+
+def test_a_code_of_a_set_of_an_older_key_cannot_be_redeemed(env, clock):
+    # The rotation here adds the key row only (a lost revocation marker): the
+    # version of the set alone keeps its codes out, for the runtime that holds
+    # the old key and for the one that holds the new key.
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    codes, token = make_codes(env, clock, user_id, seed)
+    insert_recovery_digest_key_row(env.cursor, 2)
+
+    result = result_for(env.cursor, user_id)
+    for version in (1, 2):
+        challenge = mfa_service.start_mfa_challenge(result, env.auth, WIDE_POLICY, clock).challenge
+        outcome = mfa_recovery.redeem_recovery_code(
+            result,
+            challenge.token,
+            codes[0],
+            SOURCE,
+            make_limiter(clock, DEVELOPMENT_ACCOUNT_RECOVERY_POLICY),
+            env.auth,
+            versioned_digester(version),
+            WIDE_POLICY,
+            clock,
+        )
+        assert outcome.reason == mfa_recovery.REASON_REFUSED
+
+    assert count_rows(env.cursor, "mfa_recovery_code_consumptions") == 0
 
 
 def test_recovery_code_works_once_and_gives_a_proof_not_a_session(env, clock):

@@ -23,6 +23,7 @@ from carelog.api.errors import AuthenticationRequiredResponse
 from carelog.api.errors import InvalidInputResponse
 from carelog.api.errors import ServiceUnavailableResponse
 from carelog.api.errors import TooManyRequestsResponse
+from carelog.api.errors import outcome_unknown_response
 from carelog.api.errors import service_unavailable_response
 from carelog.api.security_runtime import SecurityRuntime
 from carelog.api.security_runtime import get_security_runtime
@@ -46,6 +47,7 @@ from carelog.security.mfa_challenge_lookup import find_challenge_result
 from carelog.security.mfa_service import complete_mfa_login
 from carelog.security.mfa_service import start_mfa_challenge
 from carelog.security.security_context import SecurityContext
+from carelog.security.session_service import SessionCommitUnknownError
 from carelog.security.session_service import SessionUnavailableError
 from carelog.security.session_service import revoke_all_sessions
 from carelog.security.session_service import revoke_session
@@ -237,24 +239,32 @@ def logout(
 ) -> Response:
     token = read_session_token(request)
 
+    unknown = False
     failed = False
     if token is not None:
         try:
             # The server side revocation is the real logout. A missing,
             # unknown or revoked session is not an error and shows nothing.
-            revoke_session(token, runtime.auth_connect, runtime.session_policy)
+            revoke_session(
+                token, runtime.auth_connect, runtime.session_policy, runtime.clock
+            )
+        except SessionCommitUnknownError as error:
+            logger.error("Logout failed: %s", type(error).__name__)
+            unknown = True
         except SessionUnavailableError as error:
             logger.error("Logout failed: %s", type(error).__name__)
             failed = True
 
-    response = None
+    # Success is never claimed after a failure, and there is no automatic
+    # retry. The HttpOnly cookie is the client's only handle to repeat the
+    # logout, so it is kept unless the revocation was confirmed
+    # (SEC-V1-04D-R4B, H1).
+    if unknown:
+        return outcome_unknown_response()
     if failed:
-        # Success is never claimed. There is no automatic retry.
-        response = service_unavailable_response()
-    else:
-        response = Response(status_code=status.HTTP_204_NO_CONTENT)
+        return service_unavailable_response()
 
-    # The cookie is removed in every case.
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
     delete_session_cookie(response)
     return response
 

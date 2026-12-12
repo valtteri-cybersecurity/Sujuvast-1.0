@@ -166,6 +166,17 @@ def test_matching_csrf_token_is_accepted():
         ("short", "short"),
         (TOKEN[:-1] + "+", TOKEN[:-1] + "+"),
     ],
+    # Fixed ids: the token values are random, and pytest-xdist needs the same
+    # test ids in every worker.
+    ids=[
+        "missing-cookie",
+        "missing-header",
+        "missing-both",
+        "different-token",
+        "truncated-header",
+        "short-token",
+        "invalid-character",
+    ],
 )
 def test_wrong_csrf_token_is_refused(cookie_value, header_value):
     with pytest.raises(CrossSiteRequestError):

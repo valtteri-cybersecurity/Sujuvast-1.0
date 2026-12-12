@@ -32,8 +32,10 @@ KMS_PATH = PROJECT_ROOT / "carelog" / "security" / "kms_key_provider.py"
 PROVIDER_ID = "fake-kms"
 BUSINESS = km.KEY_PURPOSE_BUSINESS_FIELD
 MFA = km.KEY_PURPOSE_AUTHENTICATOR_SEED
+RECOVERY = km.KEY_PURPOSE_RECOVERY_CODE_DIGEST
 BUSINESS_KEK = "business-kek"
 MFA_KEK = "mfa-kek"
+RECOVERY_KEK = "recovery-kek"
 PROFILE = "kms-context-v1"
 ALGORITHM = "SYMMETRIC_DEFAULT"
 SCOPE_ID = bytes(range(0xA0, 0xB0))
@@ -41,6 +43,7 @@ OTHER_SCOPE_ID = bytes(range(0xB0, 0xC0))
 ARN_BUSINESS_V1 = "arn:aws:kms:eu-north-1:000000000000:key/FAKE-business-1"
 ARN_BUSINESS_V2 = "arn:aws:kms:eu-north-1:000000000000:key/FAKE-business-2"
 ARN_MFA_V1 = "arn:aws:kms:eu-north-1:000000000000:key/FAKE-mfa-1"
+ARN_RECOVERY_V1 = "arn:aws:kms:eu-north-1:000000000000:key/FAKE-recovery-1"
 ARN_OTHER = "arn:aws:kms:eu-north-1:000000000000:key/FAKE-other-1"
 CORRELATION_ID = "req-test-0001"
 # The canary is a synthetic backend secret that must never leave the adapter.
@@ -349,6 +352,14 @@ def make_registry(business_v2_reference=ARN_BUSINESS_V2):
             key_state="active",
             backend_reference=ARN_MFA_V1,
         ),
+        # Every approved key purpose needs one active entry (SEC-V1-04).
+        make_entry(
+            key_purpose=RECOVERY,
+            kek_id=RECOVERY_KEK,
+            kek_version=1,
+            key_state="active",
+            backend_reference=ARN_RECOVERY_V1,
+        ),
     ]
     return kr.KeyRegistry(environment="test", entries=entries)
 
@@ -369,6 +380,14 @@ def make_old_registry():
             kek_version=1,
             key_state="active",
             backend_reference=ARN_MFA_V1,
+        ),
+        # Every approved key purpose needs one active entry (SEC-V1-04).
+        make_entry(
+            key_purpose=RECOVERY,
+            kek_id=RECOVERY_KEK,
+            kek_version=1,
+            key_state="active",
+            backend_reference=ARN_RECOVERY_V1,
         ),
     ]
     return kr.KeyRegistry(environment="test", entries=entries)

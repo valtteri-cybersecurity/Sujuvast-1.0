@@ -1361,6 +1361,13 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
         "carelog/api/v1/routers/auth.py",
         "carelog.security.session_service.SessionUnavailableError",
     ),
+    # SEC-V1-04D-R4B (H3): the answer of a commit with an unknown result is its
+    # own 503 body. Like SessionUnavailableError it is an error class of the
+    # session service: no primitive, key, provider or token is named.
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.session_service.SessionCommitUnknownError",
+    ),
     # Error classes that the central error handlers turn into HTTP answers.
     (
         "carelog/api/errors.py",
@@ -1386,6 +1393,11 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
         "carelog/api/errors.py",
         "carelog.security.session_service.SessionUnavailableError",
     ),
+    # SEC-V1-04D-R4B (H3): the subclass with its own handler and body.
+    (
+        "carelog/api/errors.py",
+        "carelog.security.session_service.SessionCommitUnknownError",
+    ),
     # Types and policy values that the security runtime holds and checks.
     (
         "carelog/api/security_runtime.py",
@@ -1394,6 +1406,14 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
     (
         "carelog/api/security_runtime.py",
         "carelog.security.session_policy.SessionPolicy",
+    ),
+    # SEC-V1-04: an opaque check of the recovery digester, which holds a key.
+    # The security package decides what a digester is (one function that
+    # returns a bool), so the API keeps the object and names no key-holding
+    # type.
+    (
+        "carelog/api/security_runtime.py",
+        "carelog.security.recovery_digest_key.is_recovery_digester",
     ),
     # Cookie transport: the lifetime of the MFA challenge cookie (a policy
     # value) and the CSRF token service (issue and shape check only).
