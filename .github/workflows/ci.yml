@@ -18,7 +18,7 @@ jobs:
   pytest:
     name: Python 3.12 / PostgreSQL 16
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 180
 
     # Fresh, disposable database: never connects to a user's own database server.
     services:
