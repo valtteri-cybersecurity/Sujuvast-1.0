@@ -20,6 +20,8 @@ interface ServiceDetailProps {
   onToggleMore: () => void;
   onArchive: () => void;
   onRestore: () => void;
+  /** False while the record cannot be archived and restored: no archive actions are shown. */
+  canArchive?: boolean;
 }
 
 /** The details of one service: its name, description and hourly price. */
@@ -33,9 +35,10 @@ export function ServiceDetail({
   onToggleMore,
   onArchive,
   onRestore,
+  canArchive = true,
 }: ServiceDetailProps) {
   let panel = null;
-  if (isMoreOpen) {
+  if (isMoreOpen && canArchive) {
     panel = (
       <ArchivePanel
         id={MORE_PANEL_ID}
@@ -48,12 +51,16 @@ export function ServiceDetail({
     );
   }
 
+  let moreButton = null;
+  if (canArchive) {
+    moreButton = <MoreButton controls={MORE_PANEL_ID} isExpanded={isMoreOpen} onToggle={onToggleMore} />;
+  }
   const actions = (
     <>
       <Button variant="brand" icon={Pencil} onClick={onEdit}>
         Muokkaa
       </Button>
-      <MoreButton controls={MORE_PANEL_ID} isExpanded={isMoreOpen} onToggle={onToggleMore} />
+      {moreButton}
     </>
   );
 

@@ -69,13 +69,8 @@ export function createHttpServiceGateway(organizationId: number): ServiceGateway
       await requests.write<void>(`/v1/services/${serviceId}`, 'PATCH', changes);
     },
 
-    // The backend cannot archive or restore a service yet. Nothing is sent.
-    async archiveService() {
-      throw new VisitGatewayError('unavailable');
-    },
-
-    async restoreService() {
-      throw new VisitGatewayError('unavailable');
-    },
+    // The backend cannot archive or restore a service yet.
+    archiveService: null,
+    restoreService: null,
   };
 }

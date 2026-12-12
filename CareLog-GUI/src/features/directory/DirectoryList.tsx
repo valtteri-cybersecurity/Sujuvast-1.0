@@ -32,6 +32,8 @@ interface DirectoryListProps {
   onNew: () => void;
   onQueryChange: (query: string) => void;
   onFilterChange: (filter: DirectoryFilter) => void;
+  /** False while the data source keeps no archived records: the archived choice is not shown. */
+  hasArchive?: boolean;
 }
 
 /** The browsable list of a register: the add button, the search, the active or archived list. */
@@ -50,6 +52,7 @@ export function DirectoryList({
   onNew,
   onQueryChange,
   onFilterChange,
+  hasArchive = true,
 }: DirectoryListProps) {
   let rows;
   if (items.length === 0) {
@@ -95,6 +98,7 @@ export function DirectoryList({
         onNew={onNew}
         onQueryChange={onQueryChange}
         onFilterChange={onFilterChange}
+        hasArchive={hasArchive}
       />
       <nav aria-label={label}>{rows}</nav>
     </Card>
@@ -112,6 +116,8 @@ interface DirectoryToolsProps {
   onNew: () => void;
   onQueryChange: (query: string) => void;
   onFilterChange: (filter: DirectoryFilter) => void;
+  /** False while the data source keeps no archived records: the archived choice is not shown. */
+  hasArchive?: boolean;
 }
 
 /** The add button, the search, the number of rows and the active or archived choice of a register. */
@@ -126,6 +132,7 @@ export function DirectoryTools({
   onNew,
   onQueryChange,
   onFilterChange,
+  hasArchive = true,
 }: DirectoryToolsProps) {
   function changeFilter(value: string) {
     if (value === 'archived') {
@@ -135,16 +142,10 @@ export function DirectoryTools({
     }
   }
 
-  return (
-    <div className="directory-list__tools">
-      <Button variant="brand" icon={Plus} className="directory-list__new" onClick={onNew}>
-        {newLabel}
-      </Button>
-      <SearchField id={`${idPrefix}-search`} label={searchLabel} value={query} onChange={onQueryChange} />
-      <div className="directory-list__summary">
-        <span aria-live="polite">
-          {countLabel}: {count}
-        </span>
+  let filterChoice = null;
+  if (hasArchive) {
+    filterChoice = (
+      <>
         <label className="sr-only" htmlFor={`${idPrefix}-filter`}>
           Näytä
         </label>
@@ -157,6 +158,21 @@ export function DirectoryTools({
           <option value="active">Aktiiviset</option>
           <option value="archived">Arkistoidut</option>
         </select>
+      </>
+    );
+  }
+
+  return (
+    <div className="directory-list__tools">
+      <Button variant="brand" icon={Plus} className="directory-list__new" onClick={onNew}>
+        {newLabel}
+      </Button>
+      <SearchField id={`${idPrefix}-search`} label={searchLabel} value={query} onChange={onQueryChange} />
+      <div className="directory-list__summary">
+        <span aria-live="polite">
+          {countLabel}: {count}
+        </span>
+        {filterChoice}
       </div>
     </div>
   );

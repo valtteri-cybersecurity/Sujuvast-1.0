@@ -16,7 +16,9 @@ import type { DirectoryFilter } from '../directory/directoryRules';
 import {
   LOAD_ERROR_MESSAGE,
   PREVIEW_SAVE_NOTICE,
-  SAVE_ERROR_MESSAGE,
+  CHANGE_UNCONFIRMED_MESSAGE,
+  CLIENT_UNCONFIRMED_MESSAGE,
+  saveErrorMessage,
   parseDirectoryPath,
 } from '../directory/directoryRules';
 import { useLoadedData } from '../directory/useLoadedData';
@@ -91,7 +93,8 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
   const [filter, setFilter] = useState<DirectoryFilter>('active');
   const [message, setMessage] = useState<PageMessage | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const canArchive = clientGateway.restoreClient !== null;
   // The id of the client whose additional options are open.
   const [moreOpenFor, setMoreOpenFor] = useState<number | null>(null);
   // The chosen tab of the client details stays chosen when another client is opened.
@@ -129,17 +132,17 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
   }
 
   function openNew() {
-    setSaveFailed(false);
+    setSaveError(null);
     navigate(`${BASE_PATH}/uusi`);
   }
 
   function openEdit(clientId: number) {
-    setSaveFailed(false);
+    setSaveError(null);
     navigate(`${BASE_PATH}/${clientId}/muokkaa`);
   }
 
   function cancelForm() {
-    setSaveFailed(false);
+    setSaveError(null);
     if (location.mode === 'edit' && location.id !== null) {
       navigate(`${BASE_PATH}/${location.id}`);
     } else {
@@ -152,7 +155,7 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
       return;
     }
     setIsSaving(true);
-    setSaveFailed(false);
+    setSaveError(null);
     try {
       let clientId = 0;
       if (location.mode === 'edit' && selected) {
@@ -171,15 +174,23 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
       const path = `${BASE_PATH}/${clientId}`;
       showMessage(path, savedText('Asiakas tallennettu.'));
       navigate(path);
-    } catch {
-      setSaveFailed(true);
+    } catch (error) {
+      let unconfirmed = CLIENT_UNCONFIRMED_MESSAGE;
+      if (location.mode === 'edit') {
+        unconfirmed = CHANGE_UNCONFIRMED_MESSAGE;
+      }
+      setSaveError(saveErrorMessage(error, unconfirmed));
+      // The list is loaded again, so that it shows whether the client was saved after all.
+      await refresh();
     } finally {
       setIsSaving(false);
     }
   }
 
   async function changeArchived(clientId: number, archived: boolean) {
-    if (isSaving) {
+    // Archiving is offered only when it can be undone.
+    const restoreClient = clientGateway.restoreClient;
+    if (isSaving || restoreClient === null) {
       return;
     }
     setIsSaving(true);
@@ -188,7 +199,7 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
       if (archived) {
         await clientGateway.archiveClient(clientId);
       } else {
-        await clientGateway.restoreClient(clientId);
+        await restoreClient(clientId);
       }
       await refresh();
       if (archived) {
@@ -196,8 +207,9 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
       } else {
         showMessage(path, savedText('Asiakas palautettu aktiiviseksi.'));
       }
-    } catch {
-      showMessage(path, SAVE_ERROR_MESSAGE, 'error');
+    } catch (error) {
+      showMessage(path, saveErrorMessage(error, CHANGE_UNCONFIRMED_MESSAGE), 'error');
+      await refresh();
     } finally {
       setIsSaving(false);
     }
@@ -256,6 +268,7 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
         onNew={openNew}
         onQueryChange={setQuery}
         onFilterChange={setFilter}
+        hasArchive={canArchive}
       />
     );
 
@@ -269,7 +282,7 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
           canLinkServices={clientGateway.linkServices !== null}
           back={back}
           isSaving={isSaving}
-          saveFailed={saveFailed}
+          saveError={saveError}
           onSave={saveClient}
           onCancel={cancelForm}
         />
@@ -283,7 +296,7 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
           canLinkServices={clientGateway.linkServices !== null}
           back={back}
           isSaving={isSaving}
-          saveFailed={saveFailed}
+          saveError={saveError}
           onSave={saveClient}
           onCancel={cancelForm}
         />
@@ -311,6 +324,7 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
           }}
           onArchive={() => changeArchived(clientId, true)}
           onRestore={() => changeArchived(clientId, false)}
+          canArchive={canArchive}
         />
       );
     } else if (location.mode === 'browse') {

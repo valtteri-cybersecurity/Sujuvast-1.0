@@ -13,6 +13,7 @@ export interface ServiceGateway {
   loadServices(): Promise<ServiceRecord[]>;
   createService(request: ServiceCreateRequest): Promise<{ id: number }>;
   updateService(serviceId: number, changes: ServiceUpdateRequest): Promise<void>;
-  archiveService(serviceId: number): Promise<void>;
-  restoreService(serviceId: number): Promise<void>;
+  /** Null while services cannot be archived; the views then offer no archive actions. */
+  readonly archiveService: ((serviceId: number) => Promise<void>) | null;
+  readonly restoreService: ((serviceId: number) => Promise<void>) | null;
 }

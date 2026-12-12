@@ -15,7 +15,9 @@ import type { DirectoryFilter } from '../directory/directoryRules';
 import {
   LOAD_ERROR_MESSAGE,
   PREVIEW_SAVE_NOTICE,
-  SAVE_ERROR_MESSAGE,
+  CHANGE_UNCONFIRMED_MESSAGE,
+  SERVICE_UNCONFIRMED_MESSAGE,
+  saveErrorMessage,
   parseDirectoryPath,
 } from '../directory/directoryRules';
 import { useLoadedData } from '../directory/useLoadedData';
@@ -55,7 +57,8 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
   const [filter, setFilter] = useState<DirectoryFilter>('active');
   const [message, setMessage] = useState<PageMessage | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const canArchive = gateway.archiveService !== null && gateway.restoreService !== null;
   // The id of the service whose additional options are open.
   const [moreOpenFor, setMoreOpenFor] = useState<number | null>(null);
 
@@ -86,17 +89,17 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
   }
 
   function openNew() {
-    setSaveFailed(false);
+    setSaveError(null);
     navigate(`${BASE_PATH}/uusi`);
   }
 
   function openEdit(serviceId: number) {
-    setSaveFailed(false);
+    setSaveError(null);
     navigate(`${BASE_PATH}/${serviceId}/muokkaa`);
   }
 
   function cancelForm() {
-    setSaveFailed(false);
+    setSaveError(null);
     if (location.mode === 'edit' && location.id !== null) {
       navigate(`${BASE_PATH}/${location.id}`);
     } else {
@@ -109,7 +112,7 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
       return;
     }
     setIsSaving(true);
-    setSaveFailed(false);
+    setSaveError(null);
     try {
       let serviceId = 0;
       if (location.mode === 'edit' && selected) {
@@ -125,8 +128,14 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
       const path = `${BASE_PATH}/${serviceId}`;
       showMessage(path, savedText('Palvelu tallennettu.'));
       navigate(path);
-    } catch {
-      setSaveFailed(true);
+    } catch (error) {
+      let unconfirmed = SERVICE_UNCONFIRMED_MESSAGE;
+      if (location.mode === 'edit') {
+        unconfirmed = CHANGE_UNCONFIRMED_MESSAGE;
+      }
+      setSaveError(saveErrorMessage(error, unconfirmed));
+      // The list is loaded again, so that it shows whether the service was saved after all.
+      await refresh();
     } finally {
       setIsSaving(false);
     }
@@ -134,7 +143,9 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
 
   /** The table keeps its own address; the details open the service, so that it can be undone there. */
   async function changeArchived(serviceId: number, archived: boolean, fromTable = false) {
-    if (isSaving) {
+    const archiveService = gateway.archiveService;
+    const restoreService = gateway.restoreService;
+    if (isSaving || archiveService === null || restoreService === null) {
       return;
     }
     setIsSaving(true);
@@ -144,9 +155,9 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
     }
     try {
       if (archived) {
-        await gateway.archiveService(serviceId);
+        await archiveService(serviceId);
       } else {
-        await gateway.restoreService(serviceId);
+        await restoreService(serviceId);
       }
       await refresh();
       if (archived) {
@@ -154,8 +165,9 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
       } else {
         showMessage(path, savedText('Palvelu palautettu aktiiviseksi.'));
       }
-    } catch {
-      showMessage(path, SAVE_ERROR_MESSAGE, 'error');
+    } catch (error) {
+      showMessage(path, saveErrorMessage(error, CHANGE_UNCONFIRMED_MESSAGE), 'error');
+      await refresh();
     } finally {
       setIsSaving(false);
     }
@@ -233,6 +245,7 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
         onNew={openNew}
         onQueryChange={setQuery}
         onFilterChange={setFilter}
+        hasArchive={canArchive}
       />
     );
 
@@ -244,7 +257,7 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
           service={null}
           back={back}
           isSaving={isSaving}
-          saveFailed={saveFailed}
+          saveError={saveError}
           onSave={saveService}
           onCancel={cancelForm}
         />
@@ -256,7 +269,7 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
           service={selected}
           back={back}
           isSaving={isSaving}
-          saveFailed={saveFailed}
+          saveError={saveError}
           onSave={saveService}
           onCancel={cancelForm}
         />
@@ -274,6 +287,7 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
           onToggleMore={() => toggleMore(serviceId)}
           onArchive={() => changeArchived(serviceId, true)}
           onRestore={() => changeArchived(serviceId, false)}
+          canArchive={canArchive}
         />
       );
     } else if (location.mode === 'browse') {
@@ -308,6 +322,7 @@ export function ServicesPage({ gateway }: ServicesPageProps) {
           onToggleMore={toggleMore}
           onArchive={(serviceId) => changeArchived(serviceId, true, true)}
           onRestore={(serviceId) => changeArchived(serviceId, false, true)}
+          canArchive={canArchive}
         />
       );
     } else {

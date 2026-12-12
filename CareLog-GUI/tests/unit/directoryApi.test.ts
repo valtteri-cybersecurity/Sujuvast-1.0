@@ -162,7 +162,7 @@ describe('HTTP client gateway', () => {
       await expect(gateway.archiveClient(clientId)).rejects.toMatchObject({ kind: 'invalid' });
       await expect(gateway.loadClientRoutes(clientId)).rejects.toMatchObject({ kind: 'invalid' });
     }
-    await expect(gateway.restoreClient(4)).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(gateway.restoreClient).toBeNull();
     expect(gateway.linkServices).toBeNull();
     expect(gateway.isPreview).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -265,15 +265,15 @@ describe('HTTP service gateway', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('sends nothing for an invalid id or for archiving, which the backend does not support', async () => {
+  it('sends nothing for an invalid id and offers no archiving, which the backend does not support', async () => {
     stubCookie('__Host-carelog_csrf=token-value');
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const gateway = createHttpServiceGateway(1);
 
     await expect(gateway.updateService(0, {})).rejects.toMatchObject({ kind: 'invalid' });
-    await expect(gateway.archiveService(2)).rejects.toMatchObject({ kind: 'unavailable' });
-    await expect(gateway.restoreService(2)).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(gateway.archiveService).toBeNull();
+    expect(gateway.restoreService).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

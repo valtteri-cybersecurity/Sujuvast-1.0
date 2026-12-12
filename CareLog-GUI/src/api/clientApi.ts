@@ -89,10 +89,8 @@ export function createHttpClientGateway(organizationId: number): ClientGateway {
       await requests.write<void>(`/v1/clients/${clientId}/archive`, 'POST', undefined);
     },
 
-    // The backend can neither list nor restore an archived client yet. Nothing is sent.
-    async restoreClient() {
-      throw new VisitGatewayError('unavailable');
-    },
+    // The backend can neither list nor restore an archived client yet.
+    restoreClient: null,
 
     async loadClientRoutes(clientId: number) {
       return loadClientTrips(requests, clientId);

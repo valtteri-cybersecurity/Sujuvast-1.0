@@ -9,7 +9,6 @@ import { StatusBanner } from '../../components/StatusBanner';
 import type { ClientCreateRequest, ClientDraft, ClientErrors, ClientRecord } from '../../types/client';
 import type { ServiceRecord } from '../../types/service';
 import { DetailHeader } from '../directory/DetailHeader';
-import { SAVE_ERROR_MESSAGE } from '../directory/directoryRules';
 import { TextField } from '../directory/TextField';
 import { CheckboxField } from '../visits/components/CheckboxField';
 import { DisclosureButton } from '../visits/components/DisclosureButton';
@@ -26,7 +25,8 @@ interface ClientFormProps {
   canLinkServices: boolean;
   back: { to: string; label: string } | null;
   isSaving: boolean;
-  saveFailed: boolean;
+  /** The message of the last failed save, or null. */
+  saveError: string | null;
   onSave: (request: ClientCreateRequest, serviceIds: number[]) => void;
   onCancel: () => void;
 }
@@ -52,7 +52,7 @@ export function ClientForm({
   canLinkServices,
   back,
   isSaving,
-  saveFailed,
+  saveError,
   onSave,
   onCancel,
 }: ClientFormProps) {
@@ -148,9 +148,9 @@ export function ClientForm({
     );
   }
 
-  let saveError = null;
-  if (saveFailed) {
-    saveError = <StatusBanner variant="error" message={SAVE_ERROR_MESSAGE} />;
+  let saveBanner = null;
+  if (saveError) {
+    saveBanner = <StatusBanner variant="error" message={saveError} />;
   }
 
   let saveLabel = 'Tallenna';
@@ -250,7 +250,7 @@ export function ClientForm({
         </div>
       </fieldset>
 
-      {saveError}
+      {saveBanner}
       <ActionBar>
         <Button variant="secondary" icon={X} onClick={onCancel} disabled={isSaving}>
           Peruuta

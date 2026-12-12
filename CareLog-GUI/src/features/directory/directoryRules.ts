@@ -1,4 +1,5 @@
 // Rules shared by the client and service views.
+import { errorKindOf } from '../visits/visitGateway';
 
 /** Which records a list shows. */
 export type DirectoryFilter = 'active' | 'archived';
@@ -109,3 +110,20 @@ export function parseDirectoryPath(rest: string | undefined): DirectoryLocation 
 export const PREVIEW_SAVE_NOTICE = 'Kehitysesikatselu: tietoja ei tallennettu palvelimelle.';
 export const LOAD_ERROR_MESSAGE = 'Tietoja ei voitu ladata. Yritä uudelleen.';
 export const SAVE_ERROR_MESSAGE = 'Tallennus ei onnistunut. Yritä uudelleen.';
+export const CLIENT_UNCONFIRMED_MESSAGE =
+  'Tallennuksen onnistumista ei voitu varmistaa. Tarkista asiakaslista ennen uutta yritystä, ettei asiakas tallennu kahdesti.';
+export const CHANGE_UNCONFIRMED_MESSAGE =
+  'Muutoksen tallentumista ei voitu varmistaa. Tarkista tiedot ennen uutta yritystä.';
+export const SERVICE_UNCONFIRMED_MESSAGE =
+  'Tallennuksen onnistumista ei voitu varmistaa. Tarkista palvelulista ennen uutta yritystä, ettei palvelu tallennu kahdesti.';
+
+/**
+ * The message of a failed save. A save whose outcome is unknown may have been stored, so it is
+ * never offered as a plain retry: the user checks the list first.
+ */
+export function saveErrorMessage(error: unknown, unconfirmedMessage: string): string {
+  if (errorKindOf(error) === 'unknown-outcome') {
+    return unconfirmedMessage;
+  }
+  return SAVE_ERROR_MESSAGE;
+}
