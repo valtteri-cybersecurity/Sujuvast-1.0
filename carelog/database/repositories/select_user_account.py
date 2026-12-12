@@ -1,25 +1,20 @@
 from psycopg import Cursor
 
 
-def select_user_account(
-    cursor: Cursor,
-    user_id: int,
-    for_update: bool = False
-) -> dict | None:
+def select_user_account(cursor: Cursor, user_id: int) -> dict | None:
 
-    # One user account with the columns the API may show, or None.
-    sql = """
+    # One user account with the columns the API may show, or None. It takes no
+    # row lock: the application account has no UPDATE privilege on users, which
+    # every row lock needs. A caller that must keep the state of an account
+    # stable writes the account fence first (bump_account_fence).
+    cursor.execute(
+        """
         SELECT id, email, display_name, role, is_active
         FROM users
         WHERE id = %s
-    """
-
-    # FOR NO KEY UPDATE blocks other changes of the account, but not the
-    # new records that refer to the user with a foreign key.
-    if for_update:
-        sql += " FOR NO KEY UPDATE"
-
-    cursor.execute(sql, (user_id,))
+        """,
+        (user_id,)
+    )
 
     result = cursor.fetchone()
 

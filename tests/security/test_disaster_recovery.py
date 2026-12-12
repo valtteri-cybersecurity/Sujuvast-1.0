@@ -46,8 +46,10 @@ ENDPOINT_ID = "dsql-restore-1"
 OTHER_ENDPOINT_ID = "dsql-other-1"
 BUSINESS = km.KEY_PURPOSE_BUSINESS_FIELD
 AUTHENTICATOR = km.KEY_PURPOSE_AUTHENTICATOR_SEED
+RECOVERY_DIGEST = km.KEY_PURPOSE_RECOVERY_CODE_DIGEST
 BIZ_KEK = "biz-kek"
 AUTH_KEK = "auth-kek"
+RECOVERY_KEK = "recovery-kek"
 KEY_OLD = bytes(range(1, 33))
 KEY_NEW = bytes(range(33, 65))
 AUTH_KEY = bytes(range(97, 129))
@@ -170,6 +172,14 @@ def default_entries(provider_id=DEV_PROVIDER_ID):
             kek_id=AUTH_KEK,
             kek_version=1,
             key_purpose=AUTHENTICATOR,
+            key_state="active",
+            provider_id=provider_id,
+        ),
+        # Every approved key purpose needs one active entry (SEC-V1-04).
+        make_entry(
+            kek_id=RECOVERY_KEK,
+            kek_version=1,
+            key_purpose=RECOVERY_DIGEST,
             key_state="active",
             provider_id=provider_id,
         ),

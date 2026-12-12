@@ -592,15 +592,36 @@ def test_auth_role_cannot_append_generation_or_change_credentials(env):
     assert ledger_rows(env.cursor, user_id) == [1]
 
 
+def get_account_fence(cursor, user_id):
+    cursor.execute(
+        "SELECT fence_version FROM account_fences WHERE user_id = %s", (user_id,)
+    )
+    return cursor.fetchone()[0]
+
+
 def test_auth_role_cannot_revoke_all_sessions(env, clock):
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     token = issue_token(env, result_for(env.cursor, user_id), clock, WIDE_POLICY)
+    fence_before = get_account_fence(env.cursor, user_id)
 
     with pytest.raises(service.SessionUnavailableError):
         service.revoke_all_sessions(user_id, env.connect_as_auth, WIDE_POLICY)
 
+    # The auth role still cannot do the real revoke-all: the fences and the new
+    # generation (phase 2) are refused, so the generation is not advanced and
+    # the account fence is unchanged.
     assert ledger_rows(env.cursor, user_id) == [1]
-    assert validate(env, token, clock, WIDE_POLICY).valid
+    assert get_account_fence(env.cursor, user_id) == fence_before
+
+    # SEC-V1-04D-R4B (H1): revoke_all_sessions decides first and drains after.
+    # Phase 1 only inserts the revocation markers, with the connection of the
+    # caller, and the auth role holds that privilege already (it is the logout
+    # privilege). So the marker committed and the session is revoked although
+    # phase 2 failed: a failed revoke-all fails toward revocation and is never
+    # reported as a success.
+    outcome = validate(env, token, clock, WIDE_POLICY)
+    assert not outcome.valid
+    assert outcome.reason == service.REASON_REVOKED
 
 
 def test_state_role_cannot_issue_sessions_or_read_secrets(env, runtime_roles, clock):
@@ -627,7 +648,11 @@ def test_state_role_cannot_issue_sessions_or_read_secrets(env, runtime_roles, cl
     assert session_count(env.cursor, user_id) == 0
 
 
-def test_credential_role_cannot_touch_sessions_or_mfa(env, runtime_roles, clock):
+def test_credential_role_cannot_issue_sessions_or_touch_mfa(env, runtime_roles, clock):
+    # Since SEC-V1-04 the credential role reads the session columns that the
+    # step-up proof needs and writes the revocation markers of a password
+    # change. It still cannot issue or change a session, read a token digest
+    # or touch any MFA table.
     user_id = seed_user_with_credential(env.cursor, EMAIL)
 
     connection = connect_writer(env, runtime_roles, "credential")
@@ -635,9 +660,15 @@ def test_credential_role_cannot_touch_sessions_or_mfa(env, runtime_roles, clock)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             insert_session_as(cursor, user_id, 1, clock)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            cursor.execute("SELECT id FROM sessions")
+            cursor.execute("SELECT token_digest FROM sessions")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            cursor.execute("INSERT INTO session_revocations (session_id) VALUES (1)")
+            cursor.execute("UPDATE sessions SET expires_at = expires_at")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            cursor.execute("DELETE FROM sessions")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            cursor.execute("UPDATE session_revocations SET revoked_at = revoked_at")
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            cursor.execute("DELETE FROM session_revocations")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             cursor.execute("SELECT id FROM mfa_authenticators")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -672,12 +703,23 @@ def test_capability_table_keeps_the_separation():
 
     assert "sessions" in state
     assert "INSERT" not in state["sessions"]
-    assert "password_credentials" not in state
-    assert "mfa_challenges" not in state
     assert "token_digest" not in state["sessions"]["SELECT"]
 
-    assert "sessions" not in credential
-    assert "session_revocations" not in credential
+    # SEC-V1-04: the state role reads the id, the owner and the version of a
+    # credential (the binding of a step-up proof) and the columns of a
+    # recovery proof, never a verifier, a challenge write or a seed.
+    assert set(state["password_credentials"]) == {"SELECT"}
+    assert "verifier" not in state["password_credentials"]["SELECT"]
+    assert set(state["mfa_challenges"]) == {"SELECT"}
+    assert "INSERT" not in state["mfa_challenges"]
+
+    # SEC-V1-04: the credential role reads session columns without the token
+    # digest and writes revocation markers of a password change. It never
+    # issues or changes a session.
+    assert set(credential["sessions"]) == {"SELECT"}
+    assert "token_digest" not in credential["sessions"]["SELECT"]
+    assert set(credential["session_revocations"]) == {"SELECT", "INSERT"}
+    assert credential["session_revocations"]["INSERT"] == ("session_id",)
     assert "mfa_authenticators" not in credential
 
 

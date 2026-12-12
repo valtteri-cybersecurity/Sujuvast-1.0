@@ -19,7 +19,9 @@ from carelog.security import security_context
 from carelog.security import session_service as service
 from carelog.security.session_policy import ASSURANCE_AAL2
 from carelog.security.session_policy import ASSURANCE_AAL3
+from carelog.security.tokens import decode_token
 from carelog.security.tokens import generate_token
+from carelog.security.tokens import hash_token
 from tests.test_auth_runtime_roles import runtime_roles
 from tests.test_postgres_permissions import app_database
 from tests.test_postgres_permissions import app_users
@@ -51,6 +53,7 @@ def valid_values():
         "assurance_level": ASSURANCE_AAL2,
         "authenticated_at": NOW,
         "expires_at": NOW + timedelta(hours=1),
+        "session_digest": bytes(range(32)),
     }
 
 
@@ -63,6 +66,7 @@ def build(key, values):
         values["assurance_level"],
         values["authenticated_at"],
         values["expires_at"],
+        values["session_digest"],
     )
 
 
@@ -215,6 +219,8 @@ def test_context_cannot_be_built_without_the_private_key(key):
         ("assurance_level", "admin"),
         ("authenticated_at", datetime(2030, 1, 1)),
         ("expires_at", NOW),
+        ("session_digest", bytes(31)),
+        ("session_digest", "00" * 32),
         # The same moment in another zone than UTC is refused
         ("expires_at", (NOW + timedelta(hours=1)).astimezone(timezone(timedelta(hours=2)))),
     ],
@@ -274,10 +280,19 @@ def test_context_holds_no_token_secret_or_personal_data(env, clock):
         "_assurance_level",
         "_authenticated_at",
         "_expires_at",
+        # The purpose-bound SHA-256 digest of the session token, kept only as a
+        # binding value (SEC-V1-04F-R03C): never the raw token
+        "_session_digest",
     }
     for name in security_context.SecurityContext.__slots__:
         value = getattr(context, name)
         assert value != token
         assert value != EMAIL
+        if name == "_session_digest":
+            assert type(value) is bytes
+            assert len(value) == 32
+            assert value == hash_token(token, purpose="session")
+            assert value != token.encode("ascii")
+            assert value != decode_token(token)
     assert token not in repr(context)
     assert not hasattr(context, "__dict__")

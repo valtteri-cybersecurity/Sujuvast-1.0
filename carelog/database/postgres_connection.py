@@ -6,6 +6,7 @@ import psycopg
 
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
+from carelog.config.operation_budget import get_current_budget
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.config.runtime_mode import is_production_mode
 from carelog.database.database_settings import AUTH_MODE_IAM_TOKEN
@@ -22,6 +23,17 @@ ENV_FILE = PROJECT_DIR / ".env"
 OVERRIDE_NOT_ALLOWED_ERROR = "connection overrides are not allowed in production"
 PASSWORD_OVERRIDE_ERROR = "a password override is not allowed with iam-token"
 CONNECTION_FAILED_ERROR = "the database connection failed"
+
+# TCP keepalive and user timeout of every connection (SEC-V1-04D-R4B, H2). A
+# peer that stops answering (a network black hole) fails the socket after
+# about 4 to 5 s on Linux, so a statement or a commit cannot wait without end:
+# psycopg raises OperationalError (a rollback before the commit, an unknown
+# result during it).
+KEEPALIVES = 1
+KEEPALIVES_IDLE_SECONDS = 2
+KEEPALIVES_INTERVAL_SECONDS = 1
+KEEPALIVES_COUNT = 2
+TCP_USER_TIMEOUT_MS = 4000
 
 
 def load_postgres_config():
@@ -106,14 +118,26 @@ def get_postgres_connection(
         else:
             password = settings.secret.reveal()
 
+    # The connect timeout comes from the time budget of the operation, when
+    # there is one, and is never longer than the configured one.
+    connect_timeout = settings.connect_timeout
+    budget = get_current_budget()
+    if budget is not None:
+        connect_timeout = budget.get_connect_timeout_seconds(settings.connect_timeout)
+
     arguments = {
         "host": settings.host,
         "port": settings.port,
         "dbname": database,
         "user": user,
         "password": password,
-        "connect_timeout": settings.connect_timeout,
+        "connect_timeout": connect_timeout,
         "options": "-c timezone=UTC",
+        "keepalives": KEEPALIVES,
+        "keepalives_idle": KEEPALIVES_IDLE_SECONDS,
+        "keepalives_interval": KEEPALIVES_INTERVAL_SECONDS,
+        "keepalives_count": KEEPALIVES_COUNT,
+        "tcp_user_timeout": TCP_USER_TIMEOUT_MS,
     }
 
     # These TLS settings go to psycopg (libpq) unchanged. Production always

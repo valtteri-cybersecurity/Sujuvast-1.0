@@ -16,12 +16,18 @@ TOKEN_ALPHABET = (
 # authentication challenge and of the proof of a used recovery code. Their digests
 # are stored in mfa_challenges, so a digest of one purpose is never valid for
 # another one.
+# "invitation" and "step-up" (SEC-V1-04) are the purposes of the emailed
+# invitation token and of the proof of a recent password and second factor
+# check. "activation" is the purpose of the activation process token and
+# "password-reset" of the emailed reset token.
 ALLOWED_PURPOSES = (
     "session",
     "activation",
     "password-reset",
     "mfa-challenge",
     "recovery-proof",
+    "invitation",
+    "step-up",
 )
 HASH_LABEL = b"carelog-token-v1"
 HASH_SEPARATOR = b"\x00"
@@ -61,6 +67,19 @@ def hash_token(token: str, *, purpose: str) -> bytes:
     hash_input += purpose.encode("ascii") + HASH_SEPARATOR
     hash_input += token_bytes
     return hashlib.sha256(hash_input).digest()
+
+
+def decode_token(token: str) -> bytes:
+    """Return the 32 raw bytes of a well formed token or raise.
+
+    The same checks as hash_token (exact type, length, alphabet, canonical
+    encoding). Used only where the database verifies a token itself (the
+    definer functions of the activation boundary, design 20.7): the raw
+    bytes are a bind parameter of that call and are never stored or logged.
+    """
+    if type(token) is not str:
+        raise TypeError(TOKEN_TYPE_ERROR)
+    return _decode_token(token)
 
 
 def _encode_token(token_bytes: bytes) -> str:

@@ -13,6 +13,9 @@ def select_authorization_state(
     # organization: the account, the membership, the organization, the
     # current generation and, for a session, its state. Never a token digest,
     # an email or a name.
+    # The session expiry is judged on a fresh reading of the database clock
+    # (clock_timestamp(), SEC-V1-04D-R2B), taken after the fence lock of the
+    # caller, not on the transaction start.
     # Returns None if the user does not exist.
     cursor.execute(
         """
@@ -28,7 +31,7 @@ def select_authorization_state(
                ),
                s.id,
                s.auth_generation,
-               s.expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+               s.expires_at > (pg_catalog.clock_timestamp() AT TIME ZONE 'UTC'),
                EXISTS (
                    SELECT 1
                    FROM session_revocations AS r

@@ -143,7 +143,7 @@ def test_disabled_external_identity_is_refused(env, clock, adapter):
 def test_external_identity_of_an_inactive_account_is_refused(env, clock, adapter):
     user_id = seed_user(env.cursor, EMAIL)
     link(env.cursor, clock, user_id)
-    env.cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (user_id,))
+    env.cursor.execute("UPDATE users SET is_active = false, lifecycle_state = 'deactivated' WHERE id = %s", (user_id,))
 
     assert adapter.resolve(make_assertion(clock)).reason == identity.REASON_INACTIVE_ACCOUNT
 
