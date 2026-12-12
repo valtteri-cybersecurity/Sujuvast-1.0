@@ -1,8 +1,12 @@
 import { BarChart3 } from 'lucide-react';
 import { Card } from '../../components/Card';
-import { weeklyMetrics } from '../../mocks/homeData';
+import type { WeeklyMetric } from '../../types/home';
 
-export function SummarySection() {
+interface SummarySectionProps {
+  weeklyMetrics: WeeklyMetric[];
+}
+
+export function SummarySection({ weeklyMetrics }: SummarySectionProps) {
   return (
     <Card className="weekly-summary" labelledBy="weekly-summary-title">
       <div className="section-card-header">

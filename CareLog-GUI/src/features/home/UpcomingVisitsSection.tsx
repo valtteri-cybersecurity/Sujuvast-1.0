@@ -1,14 +1,15 @@
 import { CalendarDays, ChevronRight } from 'lucide-react';
 import { Card } from '../../components/Card';
-import { upcomingVisits } from '../../mocks/homeData';
+import type { UpcomingVisit } from '../../types/home';
 
-export function UpcomingVisitsSection() {
-  return (
-    <Card className="upcoming-visits" labelledBy="upcoming-visits-title">
-      <div className="section-card-header">
-        <CalendarDays aria-hidden="true" />
-        <h2 id="upcoming-visits-title">Tulevat käynnit</h2>
-      </div>
+interface UpcomingVisitsSectionProps {
+  upcomingVisits: UpcomingVisit[];
+}
+
+export function UpcomingVisitsSection({ upcomingVisits }: UpcomingVisitsSectionProps) {
+  let list = <p className="upcoming-visits__empty">Ei tulevia käyntejä.</p>;
+  if (upcomingVisits.length > 0) {
+    list = (
       <ul className="upcoming-visits__list">
         {upcomingVisits.map((visit) => (
           <li className="upcoming-visits__item" key={visit.id}>
@@ -23,6 +24,16 @@ export function UpcomingVisitsSection() {
           </li>
         ))}
       </ul>
+    );
+  }
+
+  return (
+    <Card className="upcoming-visits" labelledBy="upcoming-visits-title">
+      <div className="section-card-header">
+        <CalendarDays aria-hidden="true" />
+        <h2 id="upcoming-visits-title">Tulevat käynnit</h2>
+      </div>
+      {list}
     </Card>
   );
 }

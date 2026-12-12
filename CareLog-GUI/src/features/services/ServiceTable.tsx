@@ -28,6 +28,8 @@ interface ServiceTableProps {
   onToggleMore: (serviceId: number) => void;
   onArchive: (serviceId: number) => void;
   onRestore: (serviceId: number) => void;
+  /** False while services cannot be archived: no archive actions are shown. */
+  canArchive?: boolean;
 }
 
 /** Keeps a click on a control inside a row from also opening the row. */
@@ -53,6 +55,7 @@ export function ServiceTable({
   onToggleMore,
   onArchive,
   onRestore,
+  canArchive = true,
 }: ServiceTableProps) {
   let rows: ReactNode = (
     <tr>
@@ -66,7 +69,7 @@ export function ServiceTable({
       const panelId = `service-more-${service.id}`;
       const isOpen = moreOpenFor === service.id;
       let panelRow = null;
-      if (isOpen) {
+      if (isOpen && canArchive) {
         panelRow = (
           <tr className="directory-table__panel-row">
             <td colSpan={4}>
@@ -80,6 +83,17 @@ export function ServiceTable({
               />
             </td>
           </tr>
+        );
+      }
+      let moreButton = null;
+      if (canArchive) {
+        moreButton = (
+          <MoreButton
+            controls={panelId}
+            isExpanded={isOpen}
+            recordName={service.name}
+            onToggle={() => onToggleMore(service.id)}
+          />
         );
       }
       return (
@@ -105,12 +119,7 @@ export function ServiceTable({
                 >
                   Muokkaa
                 </Button>
-                <MoreButton
-                  controls={panelId}
-                  isExpanded={isOpen}
-                  recordName={service.name}
-                  onToggle={() => onToggleMore(service.id)}
-                />
+                {moreButton}
               </div>
             </td>
           </tr>
@@ -133,6 +142,7 @@ export function ServiceTable({
         onNew={onNew}
         onQueryChange={onQueryChange}
         onFilterChange={onFilterChange}
+        hasArchive={canArchive}
       />
       {message}
       <div className="directory-table__scroll">

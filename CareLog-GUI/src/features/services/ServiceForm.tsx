@@ -8,7 +8,6 @@ import { FormSection } from '../../components/FormSection';
 import { StatusBanner } from '../../components/StatusBanner';
 import type { ServiceCreateRequest, ServiceDraft, ServiceErrors, ServiceRecord } from '../../types/service';
 import { DetailHeader } from '../directory/DetailHeader';
-import { SAVE_ERROR_MESSAGE } from '../directory/directoryRules';
 import { TextField } from '../directory/TextField';
 import { focusFirstInvalid } from '../visits/formFocus';
 import { buildServiceRequest, createServiceDraft, serviceFieldOrder } from './serviceRules';
@@ -18,13 +17,14 @@ interface ServiceFormProps {
   service: ServiceRecord | null;
   back: { to: string; label: string } | null;
   isSaving: boolean;
-  saveFailed: boolean;
+  /** The message of the last failed save, or null. */
+  saveError: string | null;
   onSave: (request: ServiceCreateRequest) => void;
   onCancel: () => void;
 }
 
 /** Adds or edits a service: its name, hourly price and description. */
-export function ServiceForm({ service, back, isSaving, saveFailed, onSave, onCancel }: ServiceFormProps) {
+export function ServiceForm({ service, back, isSaving, saveError, onSave, onCancel }: ServiceFormProps) {
   const [draft, setDraft] = useState<ServiceDraft>(() => createServiceDraft(service));
   const [errors, setErrors] = useState<ServiceErrors>({});
 
@@ -57,9 +57,9 @@ export function ServiceForm({ service, back, isSaving, saveFailed, onSave, onCan
     title = 'Muokkaa palvelua';
   }
 
-  let saveError = null;
-  if (saveFailed) {
-    saveError = <StatusBanner variant="error" message={SAVE_ERROR_MESSAGE} />;
+  let saveBanner = null;
+  if (saveError) {
+    saveBanner = <StatusBanner variant="error" message={saveError} />;
   }
 
   let saveLabel = 'Tallenna';
@@ -107,7 +107,7 @@ export function ServiceForm({ service, back, isSaving, saveFailed, onSave, onCan
         </FormGrid>
       </fieldset>
 
-      {saveError}
+      {saveBanner}
       <ActionBar>
         <Button variant="secondary" icon={X} onClick={onCancel} disabled={isSaving}>
           Peruuta
