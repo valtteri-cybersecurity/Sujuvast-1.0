@@ -4,14 +4,15 @@ import { describe, expect, it } from 'vitest';
 import { AppRoutes } from '../../src/app/router';
 
 describe('HomePage', () => {
-  it('renders all synthetic sections and industry-independent wording', () => {
+  it('renders all synthetic sections and industry-independent wording', async () => {
     const { container } = render(
       <MemoryRouter initialEntries={['/etusivu']}>
         <AppRoutes />
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole('heading', { name: 'Tänään' })).toBeInTheDocument();
+    // The preview data is loaded through the home gateway.
+    expect(await screen.findByRole('heading', { name: 'Tänään' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Tämän viikon yhteenveto' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Tulevat käynnit' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Viikon yhteenveto' })).toBeInTheDocument();

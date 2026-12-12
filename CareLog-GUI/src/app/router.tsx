@@ -16,6 +16,7 @@ import {
   previewVisitCalendarGateway,
   previewVisitGateway,
 } from '../mocks/visitFixtures';
+import { previewHomeGateway } from '../mocks/homeData';
 import { previewReportGateway } from '../mocks/reportPreview';
 import { isDevPreviewEnabled } from './env';
 
@@ -35,7 +36,7 @@ function renderPreviewRoutes() {
 
   return (
     <Route element={<HomeAccess />}>
-      <Route path="/etusivu" element={<HomePage />} />
+      <Route path="/etusivu" element={<HomePage gateway={previewHomeGateway} />} />
       <Route
         path="/luo-kaynti"
         element={<VisitPage gateway={previewVisitGateway} calendarGateway={previewVisitCalendarGateway} />}

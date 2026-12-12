@@ -70,9 +70,12 @@ function periodParameters(query: ReportQuery): string {
   return parameters.toString();
 }
 
-/** The whole organization from the reporting engine: GET /v1/reports/summary. */
-async function loadSummaryFigures(requests: OrganizationRequests, query: ReportQuery): Promise<ReportFigures> {
-  const summary = asRow(await requests.read<unknown>(`/v1/reports/summary?period=custom&${periodParameters(query)}`));
+/**
+ * The whole organization from the reporting engine: GET /v1/reports/summary with the given
+ * period parameters, for example period=day&anchor=2026-12-12. Shared with the home page.
+ */
+export async function loadSummary(requests: OrganizationRequests, parameters: string): Promise<ReportFigures> {
+  const summary = asRow(await requests.read<unknown>(`/v1/reports/summary?${parameters}`));
   const totals = asRow(summary.totals);
   return {
     completedVisitCount: wholeNumber(totals, 'completed_visit_count'),
@@ -210,7 +213,7 @@ export function createHttpReportGateway(organizationId: number): ReportGateway {
         }
         return loadServiceFigures(requests, query, query.serviceId);
       }
-      return loadSummaryFigures(requests, query);
+      return loadSummary(requests, `period=custom&${periodParameters(query)}`);
     },
 
     async exportReport(query: ReportQuery) {
