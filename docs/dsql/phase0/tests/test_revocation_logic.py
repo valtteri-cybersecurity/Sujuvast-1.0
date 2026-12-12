@@ -7,6 +7,7 @@ check are run through a fake probe context.
 
 import sys
 import threading
+import time
 
 import pytest
 from psycopg import pq
@@ -601,3 +602,53 @@ def test_rv10_connect_path_closed_only_with_denial_and_a_working_control():
     ctx = FakeCtx()
     ctx.fresh_handler = make_handler(None, True)
     assert rv.fresh_state(ctx, path)[0] == "open"
+
+
+def test_the_last_poll_is_at_the_bound_not_after_it(monkeypatch):
+    """With 5 s and 30 s pauses the loop must not sleep past its bound."""
+    clock = {"now": 1000.0}
+    poll_times = []
+
+    def fake_monotonic():
+        return clock["now"]
+
+    def fake_sleep(seconds):
+        clock["now"] = clock["now"] + seconds
+
+    class TimedConn(ScriptConn):
+        def execute(self, sql, params=None):
+            poll_times.append(clock["now"] - 1000.0)
+            return super().execute(sql, params)
+
+    monkeypatch.setattr(time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    info = rv.poll_until_denied(TimedConn([ok_item()]), None, POLL_SQL, 310, "extended", lib.Stopwatch())
+    assert poll_times[len(poll_times) - 1] == 310.0
+    assert clock["now"] - 1000.0 == 310.0, "no pause after the poll at the bound"
+    assert info["last_success_ms"] == 310000
+    # 30 polls a second apart, 54 polls 5 s apart, then the clamped last one.
+    assert len(poll_times) == 30 + 54 + 2
+
+
+def test_no_long_pause_after_the_bound_when_the_connection_has_latency(monkeypatch):
+    clock = {"now": 1000.0}
+    latency = 0.05
+
+    def fake_monotonic():
+        return clock["now"]
+
+    def fake_sleep(seconds):
+        clock["now"] = clock["now"] + seconds
+
+    class SlowConn(ScriptConn):
+        def execute(self, sql, params=None):
+            clock["now"] = clock["now"] + latency
+            return super().execute(sql, params)
+
+    monkeypatch.setattr(time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    for bound in (20, 60, 308, 310):
+        clock["now"] = 1000.0
+        rv.poll_until_denied(SlowConn([ok_item()]), None, POLL_SQL, bound, "extended", lib.Stopwatch())
+        returned_at = clock["now"] - 1000.0
+        assert returned_at <= bound + 2 * latency + 0.01, "bound " + str(bound) + " returned at " + str(returned_at)

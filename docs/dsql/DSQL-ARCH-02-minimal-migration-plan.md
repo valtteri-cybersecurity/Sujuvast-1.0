@@ -1526,3 +1526,21 @@ three roles, delete the cluster; proof: no cluster with the tag, no role under
 
 **Sequencing.** The DSQL work does not start before the FAST-SYNC-MASTER
 integration is finished (user instruction 2026-12-12).
+
+### 17.17 Zero-cost tooling in the code (DSQL-LITE-01D, 2026-12-12)
+
+The load bounds of 17.16 are now implemented in the phase 0 code; nothing has been run
+against AWS.
+
+- `phase0/probe_plan.py`: phases P1C, P1, P2, P3, P4, P5, P7 (P1C = calibration half of
+  P1; P6 is gone), groups T0–T5, per-probe statement and connection caps.
+- `phase0/cost_gate.py`, `phase0/phase_gate.py`: Q/U0/B/S/A rules and the ledger.
+- `phase0/dsql_probe_lib.py`: load guard; `run_probes.py`: `--phase` and ledger approval;
+  `kms`, `limits` and `all` are refused.
+- Reduced probes: RV-02/RV-08 cohorts, RV-07 (gated), RV-10 one path at a time, OC-08,
+  DG-05.
+- Finding that changes a precondition: the Billing Free Tier page is not documented to
+  show DSQL. The U0 source must be confirmed by the operator, else U0 is `unknown` and
+  nothing starts.
+- Approval package: `phase0/P1-APPROVAL.md`; open criteria and integration order:
+  `phase0/HANDOVER.md`.

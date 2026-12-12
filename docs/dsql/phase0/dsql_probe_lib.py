@@ -56,6 +56,233 @@ class ProbeToolError(Exception):
     """A tool problem (AWS CLI, arguments, safety gate). The text has no secret."""
 
 
+class LoadLimitStop(Exception):
+    """The load guard stopped the run (plan section 17.16). The text has no secret."""
+
+
+# ---------------------------------------------------------------------------
+# Load guard: statement and connection caps of the zero-cost plan (section 17.16)
+# ---------------------------------------------------------------------------
+
+STATEMENT_CLASSES = ("connect", "read", "write", "ddl", "other")
+READ_CLASS_WORDS = ("SELECT", "WITH", "EXPLAIN", "SHOW", "BEGIN", "START", "ROLLBACK", "SET", "RESET", "PREPARE", "EXECUTE")
+WRITE_CLASS_WORDS = ("INSERT", "UPDATE", "DELETE", "COMMIT", "END", "CALL")
+DDL_CLASS_WORDS = ("CREATE", "ALTER", "DROP", "GRANT", "REVOKE", "AWS")
+DATA_CHANGING_WORDS = ("INSERT", "UPDATE", "DELETE")
+IDENTIFIER_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789_"
+# Statements that the restore hook may still run after the guard has stopped a probe.
+CLEANUP_RESERVE_STATEMENTS = 150
+
+
+def first_sql_word(sql):
+    """Return the first word of a statement in upper case (comment lines are skipped)."""
+    for line in str(sql).splitlines():
+        stripped = line.strip()
+        if stripped == "" or stripped.startswith("--"):
+            continue
+        word = ""
+        for character in stripped:
+            if character.isalpha() or character == "_":
+                word = word + character
+            else:
+                break
+        return word.upper()
+    return ""
+
+
+def has_probe_function_call(sql):
+    """True when the text calls a function of a probe schema, like probe.redeem_invitation(...).
+
+    Such a call may write (a definer function), so the statement is counted as a write.
+    """
+    lowered = str(sql).lower()
+    position = lowered.find("probe")
+    while position >= 0:
+        index = position + len("probe")
+        while index < len(lowered) and lowered[index] in IDENTIFIER_CHARACTERS:
+            index = index + 1
+        if index < len(lowered) and lowered[index] == ".":
+            name_start = index + 1
+            index = name_start
+            while index < len(lowered) and lowered[index] in IDENTIFIER_CHARACTERS:
+                index = index + 1
+            if index > name_start and index < len(lowered) and lowered[index] == "(":
+                return True
+        position = lowered.find("probe", position + 1)
+    return False
+
+
+def classify_statement(sql):
+    """Return the statement class used by the load guard and the cost gate.
+
+    read: plain reads and transaction control. write: data changes, COMMIT and calls of probe
+    functions. ddl: schema and privilege statements. other: anything else (the gate prices it
+    like the most expensive class).
+    """
+    word = first_sql_word(sql)
+    if word in DDL_CLASS_WORDS:
+        return "ddl"
+    if word in WRITE_CLASS_WORDS:
+        return "write"
+    if word in READ_CLASS_WORDS:
+        if has_probe_function_call(sql):
+            return "write"
+        if word == "WITH":
+            cleaned = str(sql).upper()
+            for character in "(),;":
+                cleaned = cleaned.replace(character, " ")
+            for part in cleaned.split():
+                if part in DATA_CHANGING_WORDS:
+                    return "write"
+        return "read"
+    return "other"
+
+
+class LoadGuard:
+    """Counts connects and statements of the running probe and stops the run at a cap.
+
+    The caps come from probe_plan.py. A probe without caps may not run anything. Once the
+    guard has tripped every later statement is refused, except the bounded restore that
+    run_probe starts with enter_cleanup().
+    """
+
+    def __init__(self):
+        self.probe_id = ""
+        self.caps = None
+        self.max_connections = 0
+        self.counts = {}
+        self.per_probe = {}
+        self.tripped = ""
+        self.in_cleanup = False
+        self.cleanup_left = 0
+        self.cleanup_used = 0
+        self.cleanup_thread = None
+        self._lock = threading.Lock()
+
+    def start_probe(self, probe_id, caps, max_connections):
+        """Set the caps of the next probe. caps maps every statement class to a number."""
+        with self._lock:
+            self.probe_id = probe_id
+            self.caps = {}
+            self.counts = {}
+            for name in STATEMENT_CLASSES:
+                self.caps[name] = int(caps.get(name, 0))
+                self.counts[name] = 0
+            self.max_connections = int(max_connections)
+            self.per_probe[probe_id] = self.counts
+            self.in_cleanup = False
+
+    def trip(self, reason):
+        """Stop the run. Returns the reason that is kept (the first one wins)."""
+        with self._lock:
+            if self.tripped == "":
+                self.tripped = reason
+            return self.tripped
+
+    def note(self, statement_class):
+        """Count one connect or statement; raise LoadLimitStop when it is over a cap."""
+        with self._lock:
+            if self.in_cleanup:
+                if threading.get_ident() != self.cleanup_thread:
+                    # A worker thread that is still running must not use up the restore reserve.
+                    raise LoadLimitStop("the run is being cleaned up: no other thread may run anything")
+                if self.cleanup_left <= 0:
+                    raise LoadLimitStop("the restore reserve of the load guard is used up")
+                self.cleanup_left = self.cleanup_left - 1
+                self.cleanup_used = self.cleanup_used + 1
+                return
+            if self.tripped != "":
+                raise LoadLimitStop(self.tripped)
+            if self.caps is None:
+                self.tripped = "no load caps are set: nothing may run"
+                raise LoadLimitStop(self.tripped)
+            name = statement_class
+            if name not in self.caps:
+                name = "other"
+            if self.counts[name] + 1 > self.caps[name]:
+                self.tripped = (
+                    "load cap reached in " + self.probe_id + ": more than " + str(self.caps[name])
+                    + " statements of class " + name
+                )
+                raise LoadLimitStop(self.tripped)
+            self.counts[name] = self.counts[name] + 1
+
+    def note_quiet(self, statement_class):
+        """Count a statement of a cleanup helper without raising (ROLLBACK in a finally block)."""
+        with self._lock:
+            if self.caps is None or self.in_cleanup:
+                return
+            name = statement_class
+            if name not in self.counts:
+                name = "other"
+            self.counts[name] = self.counts[name] + 1
+
+    def enter_cleanup(self):
+        """Allow the restore hook (the calling thread only) a bounded number of statements."""
+        with self._lock:
+            if self.in_cleanup:
+                return
+            self.in_cleanup = True
+            self.cleanup_left = CLEANUP_RESERVE_STATEMENTS
+            self.cleanup_thread = threading.get_ident()
+
+    def totals(self):
+        """Return the counts of the whole run per statement class."""
+        with self._lock:
+            sums = {}
+            for name in STATEMENT_CLASSES:
+                sums[name] = 0
+            for probe_id in self.per_probe:
+                for name in STATEMENT_CLASSES:
+                    sums[name] = sums[name] + self.per_probe[probe_id].get(name, 0)
+            return sums
+
+    def report(self):
+        """Return a JSON-safe summary for the results file and the budget ledger."""
+        totals = self.totals()
+        with self._lock:
+            per_probe = {}
+            for probe_id in self.per_probe:
+                per_probe[probe_id] = dict(self.per_probe[probe_id])
+            return {
+                "per_probe": per_probe,
+                "totals": totals,
+                "stopped": self.tripped,
+                "restore_statements_after_stop": self.cleanup_used,
+            }
+
+
+_load_guard = None
+
+
+def install_load_guard(guard):
+    """Make guard the load guard of this process (None removes it; only tests do that)."""
+    global _load_guard
+    _load_guard = guard
+
+
+def current_load_guard():
+    return _load_guard
+
+
+def note_statement(sql):
+    """Count one statement on the installed load guard (may raise LoadLimitStop)."""
+    guard = _load_guard
+    if guard is not None:
+        guard.note(classify_statement(sql))
+
+
+def note_connect():
+    """Count one connection attempt on the installed load guard (may raise LoadLimitStop).
+
+    Refuses when no load guard is installed: nothing may connect without caps.
+    """
+    guard = _load_guard
+    if guard is None:
+        raise ProbeToolError("no load guard is installed: connections are refused")
+    guard.note("connect")
+
+
 # ---------------------------------------------------------------------------
 # Secrets, time, timer
 # ---------------------------------------------------------------------------
@@ -318,7 +545,13 @@ def open_connection(
     hostaddr=None,
     sslmode="verify-full",
 ):
-    """Open one real connection. The password is the IAM token."""
+    """Open one real connection. The password is the IAM token.
+
+    Refuses when no load guard is installed: a process without statement and connection
+    caps must never reach the cluster.
+    """
+    if current_load_guard() is None:
+        raise ProbeToolError("no load guard is installed: connections are refused")
     settings = {
         "host": endpoint,
         "dbname": "postgres",
@@ -397,6 +630,7 @@ class StatementOutcome:
 
 def run_statement(conn, sql, params=None):
     """Run one statement and capture rows, SQLSTATE and the time in ms."""
+    note_statement(sql)
     outcome = StatementOutcome()
     timer = Stopwatch()
     try:
@@ -417,6 +651,7 @@ def run_statement(conn, sql, params=None):
 
 def run_simple_query(conn, sql):
     """Run a statement with the simple query protocol (psql style, no binding)."""
+    note_statement(sql)
     outcome = StatementOutcome()
     timer = Stopwatch()
     try:
@@ -458,6 +693,9 @@ def cancel_connection(conn):
 
 def rollback_quietly(conn):
     """Send ROLLBACK and ignore every error (the transaction may be gone)."""
+    guard = _load_guard
+    if guard is not None:
+        guard.note_quiet("read")
     try:
         conn.execute("ROLLBACK")
     except psycopg.Error:
@@ -481,24 +719,29 @@ def run_transaction(conn, statements):
     rolled back and the failing outcome is the last one in the list.
     """
     outcomes = []
-    begin_outcome = run_statement(conn, "BEGIN")
-    outcomes.append(begin_outcome)
-    if not begin_outcome.ok:
-        return False, outcomes
-    for statement in statements:
-        sql = statement[0]
-        params = statement[1]
-        outcome = run_statement(conn, sql, params)
-        outcomes.append(outcome)
-        if not outcome.ok:
+    try:
+        begin_outcome = run_statement(conn, "BEGIN")
+        outcomes.append(begin_outcome)
+        if not begin_outcome.ok:
+            return False, outcomes
+        for statement in statements:
+            sql = statement[0]
+            params = statement[1]
+            outcome = run_statement(conn, sql, params)
+            outcomes.append(outcome)
+            if not outcome.ok:
+                rollback_quietly(conn)
+                return False, outcomes
+        commit_outcome = run_statement(conn, "COMMIT")
+        outcomes.append(commit_outcome)
+        if not commit_outcome.ok:
             rollback_quietly(conn)
             return False, outcomes
-    commit_outcome = run_statement(conn, "COMMIT")
-    outcomes.append(commit_outcome)
-    if not commit_outcome.ok:
+        return True, outcomes
+    except BaseException:
+        # A load stop or Ctrl-C in the middle: the restore must not run inside this transaction.
         rollback_quietly(conn)
-        return False, outcomes
-    return True, outcomes
+        raise
 
 
 def send_commit_and_abandon(conn):
@@ -506,6 +749,7 @@ def send_commit_and_abandon(conn):
 
     This simulates an ambiguous commit: the server may or may not apply it.
     """
+    note_statement("COMMIT")
     pgconn = conn.pgconn
     pgconn.send_query(b"COMMIT")
     attempts = 0
@@ -541,6 +785,7 @@ def abort_socket(conn):
 
 def send_commit_and_abort(conn):
     """Send COMMIT, then abort the socket without reading the answer."""
+    note_statement("COMMIT")
     pgconn = conn.pgconn
     pgconn.send_query(b"COMMIT")
     attempts = 0
@@ -720,6 +965,7 @@ class ProbeConfig:
         self.account_id = ""
         self.allow_cluster_wide_ddl = False
         self.manual_o1 = False
+        self.rv07_reduced = False
 
 
 class ProbeContext:
@@ -735,6 +981,63 @@ class ProbeContext:
         self._cache_lock = threading.Lock()
         self._admin = None
         self._admin_opened = 0.0
+        self._pending_connects = 0
+
+    # --- load guard -------------------------------------------------------
+
+    def reserve_connection(self):
+        """Check the connection cap and count one connect, before the connection is opened.
+
+        Refuses when no load guard is installed: a context without caps must never connect.
+        Every reserve_connection() is followed by release_connection().
+        """
+        guard = current_load_guard()
+        if guard is None:
+            raise ProbeToolError("no load guard is installed: connections are refused")
+        with self._connections_lock:
+            still_open = []
+            for conn in self._connections:
+                if not getattr(conn, "closed", False):
+                    still_open.append(conn)
+            self._connections = still_open
+            open_now = len(still_open) + self._pending_connects
+            over_the_cap = open_now >= guard.max_connections and not guard.in_cleanup
+            if not over_the_cap:
+                self._pending_connects = self._pending_connects + 1
+        if over_the_cap:
+            reason = guard.trip(
+                "connection cap reached in " + guard.probe_id + ": " + str(open_now)
+                + " connections are open and the cap is " + str(guard.max_connections)
+            )
+            raise LoadLimitStop(reason)
+        try:
+            guard.note("connect")
+        except LoadLimitStop:
+            self.release_connection()
+            raise
+
+    def release_connection(self):
+        """The connection attempt is over (the connection is tracked now, or it failed)."""
+        with self._connections_lock:
+            if self._pending_connects > 0:
+                self._pending_connects = self._pending_connects - 1
+
+    def open_connection_counted(self, user, token, autocommit=True, options=None):
+        """The only way this context opens a connection: cap check, connect, track."""
+        self.reserve_connection()
+        try:
+            conn = open_connection(
+                self.config.endpoint,
+                self.config.root_cert,
+                user,
+                token,
+                autocommit=autocommit,
+                options=options,
+            )
+            self.track(conn)
+        finally:
+            self.release_connection()
+        return conn
 
     # --- tokens -----------------------------------------------------------
 
@@ -790,15 +1093,7 @@ class ProbeContext:
     def open_admin(self, autocommit=True):
         """Open a new tracked connection as admin."""
         token = self.get_token(None)
-        conn = open_connection(
-            self.config.endpoint,
-            self.config.root_cert,
-            "admin",
-            token,
-            autocommit=autocommit,
-        )
-        self.track(conn)
-        return conn
+        return self.open_connection_counted("admin", token, autocommit=autocommit)
 
     def open_role(self, db_role, autocommit=True, options=None, user=None):
         """Open a new tracked connection with the IAM role mapped to db_role.
@@ -809,16 +1104,7 @@ class ProbeContext:
         user_name = db_role
         if user is not None:
             user_name = user
-        conn = open_connection(
-            self.config.endpoint,
-            self.config.root_cert,
-            user_name,
-            token,
-            autocommit=autocommit,
-            options=options,
-        )
-        self.track(conn)
-        return conn
+        return self.open_connection_counted(user_name, token, autocommit=autocommit, options=options)
 
     def try_open_role(self, db_role, user=None, options=None):
         """Return (connection or None, StatementOutcome describing a failure)."""
@@ -886,10 +1172,7 @@ class ProbeContext:
         age = time.monotonic() - minted_at
         conn = None
         try:
-            conn = open_connection(
-                self.config.endpoint, self.config.root_cert, user_name, token
-            )
-            self.track(conn)
+            conn = self.open_connection_counted(user_name, token)
             outcome.ok = True
         except psycopg.Error as exc:
             outcome.ok = False
@@ -965,6 +1248,17 @@ def run_probe(ctx, probe_id, function):
         function(ctx, result)
         if result.outcome == "":
             result.error("the probe did not set an outcome")
+    except LoadLimitStop as exc:
+        # A cap of the zero-cost plan was reached: keep the partial result, undo what the
+        # probes change with the bounded restore reserve, then stop the whole run.
+        result.error("stopped by the load guard: " + scrub_text(str(exc)))
+        guard = current_load_guard()
+        if guard is not None:
+            guard.enter_cleanup()
+        run_restore_hook(ctx, result)
+        result.finish()
+        ctx.shared["stopped_result"] = result
+        raise
     except ProbeToolError as exc:
         result.error("tool error: " + scrub_text(str(exc)))
     except psycopg.Error as exc:
@@ -974,6 +1268,9 @@ def run_probe(ctx, probe_id, function):
     except KeyboardInterrupt:
         # Keep the partial result, undo what the probes change, then re-raise.
         result.error("interrupted by the operator")
+        guard = current_load_guard()
+        if guard is not None:
+            guard.enter_cleanup()
         run_restore_hook(ctx, result)
         result.finish()
         ctx.shared["interrupted_result"] = result
@@ -982,6 +1279,13 @@ def run_probe(ctx, probe_id, function):
         result.error(
             "unexpected " + type(exc).__name__ + ": " + short_message(exc)
         )
+    guard = current_load_guard()
+    if guard is not None and guard.tripped != "":
+        # A worker thread hit a cap, whatever the probe concluded or raised afterwards: it is
+        # not a PASS. The probe's own cleanup may have been refused, so the restore runs.
+        result.flag_problem("the load guard stopped a statement of this probe: " + guard.tripped)
+        guard.enter_cleanup()
+        run_restore_hook(ctx, result)
     result.finish()
     return result
 
@@ -992,6 +1296,10 @@ def run_restore_hook(ctx, result):
     if hook is None:
         return
     try:
+        # A probe that stopped inside an explicit admin transaction leaves it open.
+        admin = getattr(ctx, "_admin", None)
+        if admin is not None and not admin.closed:
+            rollback_quietly(admin)
         hook(ctx, result)
     except KeyboardInterrupt:
         result.flag_problem("the restore was interrupted")
@@ -1074,6 +1382,7 @@ ALLOWED_OUTSIDE_STATEMENTS = ("DROP TABLE IF EXISTS public.rt_made",)
 # single probes (each of them is dropped again by its probe or by the teardown).
 ALLOWED_SCHEMAS = (
     "probe",
+    "probe_cal",
     "probe_attack",
     "probe_pr03s",
     "probe_rt_schema",

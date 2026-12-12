@@ -6,6 +6,7 @@ Tests that need one of these replace it with their own recording fake.
 """
 
 import builtins
+import datetime
 import os
 import socket
 import subprocess
@@ -25,6 +26,10 @@ if TESTS_DIR not in sys.path:
     sys.path.insert(0, TESTS_DIR)
 
 BLOCK_MESSAGE = "network blocked in tests"
+# A fixed day in the middle of a month: the gate refuses every run on the last day of a month.
+FIXED_TODAY = datetime.date(2026, 12, 12)
+TEST_GUARD_CAPS = {"connect": 100000, "read": 100000, "write": 100000, "ddl": 100000, "other": 100000}
+TEST_GUARD_CONNECTIONS = 1000
 INPUT_MESSAGE = "input blocked in tests"
 
 
@@ -90,3 +95,30 @@ def clean_registered_secrets():
     lib._registered_secrets.clear()
     yield
     lib._registered_secrets.clear()
+
+
+def fixed_today():
+    return FIXED_TODAY
+
+
+@pytest.fixture(autouse=True)
+def load_guard_for_tests():
+    """Install a generous load guard (the fixture value). Tests of the guard install their own."""
+    import dsql_probe_lib as lib
+
+    guard = lib.LoadGuard()
+    guard.start_probe("TEST", TEST_GUARD_CAPS, TEST_GUARD_CONNECTIONS)
+    lib.install_load_guard(guard)
+    yield guard
+    lib.install_load_guard(None)
+
+
+@pytest.fixture(autouse=True)
+def isolated_gate_state(monkeypatch, tmp_path):
+    """The budget ledger lives in a temporary folder and today is a fixed day (the fixture value is the folder)."""
+    import cost_gate
+
+    state_root = os.path.join(str(tmp_path), "gate-state")
+    monkeypatch.setattr(cost_gate, "STATE_ROOT", state_root)
+    monkeypatch.setattr(cost_gate, "utc_today", fixed_today)
+    return state_root

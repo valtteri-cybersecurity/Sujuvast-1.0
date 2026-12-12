@@ -224,7 +224,9 @@ def test_planner_boundary_is_exactly_the_wall_time_limit(monkeypatch, capsys):
     capsys.readouterr()
     assert samples == []
     assert result.facts["worst_case_seconds"] == rv.WALL_TIME_LIMIT_SECONDS
-    assert rounds == [10]
+    # The connection cap of RV-02 (10) allows four pre-opened pairs per round.
+    assert rounds == [4]
+    assert result.facts["connections_per_round"] == 4
     over = make_planner_ctx(allowed + 1)
     result_over = lib.ProbeResult("RV-02")
     assert rv.run_timing_rounds(over, result_over, rv.PROFILES_LONG, "extended", "RV-02") is None
@@ -260,9 +262,10 @@ def test_quick_rounds_follow_only_when_every_sample_was_refused_at_once(monkeypa
     result = lib.ProbeResult("RV-02")
     samples = rv.run_timing_rounds(ctx, result, rv.PROFILES_LONG, "extended", "RV-02")
     capsys.readouterr()
-    assert calls == [10, 4, 4, 4, 4, 4, 4, 4, 4, 4]
-    assert len(samples) == 10 + 9 * 4
-    assert result.facts["rounds_run"] == 10
+    # Four samples per round; the quick rounds stop as soon as ten valid samples exist.
+    assert calls == [4, 4, 4]
+    assert len(samples) == 12
+    assert result.facts["rounds_run"] == 3
 
 
 def test_no_quick_round_after_a_slow_first_round(monkeypatch, capsys):
@@ -280,8 +283,66 @@ def test_no_quick_round_after_a_slow_first_round(monkeypatch, capsys):
     result = lib.ProbeResult("RV-02")
     rv.run_timing_rounds(ctx, result, rv.PROFILES_LONG, "extended", "RV-02")
     capsys.readouterr()
-    assert calls == [10]
+    assert calls == [4]
     assert result.facts["rounds_run"] == 1
+
+
+def test_cohort_size_follows_the_connection_cap():
+    import probe_plan
+
+    assert rv.cohort_size(probe_plan.max_connections("RV-02")) == 4
+    assert rv.cohort_size(probe_plan.max_connections("RV-08")) == 1
+    assert rv.cohort_size(2) == 1
+    # Pre-opened pairs, the admin connection and one fresh check stay inside the cap.
+    for probe_id in ("RV-02", "RV-08"):
+        cap = probe_plan.max_connections(probe_id)
+        assert 2 * rv.cohort_size(cap) + 2 <= cap
+
+
+def test_pick_ages_keeps_the_longest_age_and_varies_a_single_pick():
+    assert rv.pick_ages(rv.PROFILES_LONG, 4) == (0, 3, 60, 590)
+    assert rv.pick_ages(rv.QUICK_AGES, 4) == (0, 1, 5, 20)
+    assert rv.pick_ages(rv.QUICK_AGES, 9) == (0, 1, 5, 20)
+    assert rv.pick_ages(rv.PROFILES_SHORT, 1) == (45,)
+    seen = []
+    for offset in range(4):
+        picked = rv.pick_ages(rv.QUICK_AGES, 1, offset)
+        assert len(picked) == 1
+        seen.append(picked[0])
+    assert sorted(seen) == [0, 1, 5, 20]
+
+
+def test_a_one_pair_probe_stops_after_ten_rounds(monkeypatch, capsys):
+    """RV-08 has a connection cap of 4: one pair per round, at most MAX_ROUNDS rounds."""
+    calls = []
+
+    def fake_round(ctx_arg, result_arg, ages, protocol, bound):
+        calls.append(len(ages))
+        return [{"valid": True, "first_poll_kind": "privilege"}]
+
+    monkeypatch.setattr(rv, "run_cohort_round", fake_round)
+    ctx = make_planner_ctx(3900)
+    result = lib.ProbeResult("RV-08")
+    samples = rv.run_timing_rounds(ctx, result, rv.PROFILES_SHORT, "simple", "RV-08")
+    capsys.readouterr()
+    assert calls == [1] * rv.MAX_ROUNDS
+    assert len(samples) == rv.MAX_ROUNDS
+    assert result.facts["rounds_run"] == rv.MAX_ROUNDS
+
+
+def test_poll_interval_thins_out():
+    assert rv.poll_interval_seconds(0) == 1.0
+    assert rv.poll_interval_seconds(29.9) == 1.0
+    assert rv.poll_interval_seconds(30) == 5.0
+    assert rv.poll_interval_seconds(299) == 5.0
+    assert rv.poll_interval_seconds(300) == 30.0
+    # A connection that is never refused in a 3900 s round is polled about 204 times, not 3900.
+    elapsed = 0.0
+    polls = 0
+    while elapsed < 3900:
+        polls = polls + 1
+        elapsed = elapsed + rv.poll_interval_seconds(elapsed)
+    assert polls == 30 + 54 + 120
 
 
 # ---------------------------------------------------------------------------
@@ -358,3 +419,43 @@ def test_a_cohort_round_closes_the_connections_that_were_opened_even_when_one_op
     assert invalid == 1
     status, text, summary = rv.judge_samples(samples)
     assert status == "RECORDED"
+
+
+def test_an_invalid_sample_ends_the_quick_rounds(monkeypatch, capsys):
+    calls = []
+
+    def fake_round(ctx_arg, result_arg, ages, protocol, bound):
+        calls.append(len(ages))
+        return [{"valid": False, "first_poll_kind": "privilege"}]
+
+    monkeypatch.setattr(rv, "run_cohort_round", fake_round)
+    rv.run_timing_rounds(make_planner_ctx(3900), lib.ProbeResult("RV-08"), rv.PROFILES_SHORT, "simple", "RV-08")
+    capsys.readouterr()
+    assert calls == [1]
+
+
+def test_later_rounds_sample_every_idle_age_of_the_profile(monkeypatch, capsys):
+    """Round 1 takes four ages; the quick rounds must take the ages it left out."""
+    for probe_name, profile in (("RV-02", rv.PROFILES_LONG), ("RV-08", rv.PROFILES_SHORT)):
+        sampled = []
+
+        def fake_round(ctx_arg, result_arg, ages, protocol, bound):
+            samples = []
+            for age in ages:
+                sampled.append(age)
+                samples.append({"valid": True, "first_poll_kind": "privilege"})
+            return samples
+
+        monkeypatch.setattr(rv, "run_cohort_round", fake_round)
+        rv.run_timing_rounds(make_planner_ctx(3900), lib.ProbeResult(probe_name), profile, "extended", probe_name)
+        capsys.readouterr()
+        assert len(sampled) >= rv.MINIMUM_SAMPLES
+        for age in profile:
+            assert age in sampled, probe_name + " never sampled idle age " + str(age)
+
+
+def test_the_rotation_is_part_of_the_worst_case():
+    assert rv.rotation_extra_seconds(rv.PROFILES_LONG, (0, 3, 60, 590), 4) == 2 * 290
+    assert rv.rotation_extra_seconds((0, 1), (0, 1), 4) == 0
+    plain = rv.worst_case_seconds(590, 10, 20)
+    assert rv.worst_case_seconds(590, 10, 20, 580) == plain + 580
