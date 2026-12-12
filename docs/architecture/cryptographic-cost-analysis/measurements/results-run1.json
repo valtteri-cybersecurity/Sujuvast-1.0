@@ -1,0 +1,660 @@
+{
+  "client_open_2_name_fields": {
+    "attempts": {
+      "Decrypt": 2,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.000488,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 2,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "client_open_7_fields": {
+    "attempts": {
+      "Decrypt": 7,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.002983,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 7,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "client_seal_7_fields": {
+    "attempts": {
+      "Decrypt": 0,
+      "GenerateDataKey": 7,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.002435,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 0,
+      "GenerateDataKey": 7,
+      "ReEncrypt": 0
+    }
+  },
+  "concurrent_200_records_x5_opens_2_fields": {
+    "attempts": {
+      "Decrypt": 2000,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.982208,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 2000,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "failures_and_retries": {
+    "access_denied": {
+      "attempts": 1,
+      "failures": 1,
+      "outcome": "KeyUnavailableError",
+      "retry_waits": [],
+      "successes": 0
+    },
+    "backend_error": {
+      "attempts": 1,
+      "failures": 1,
+      "outcome": "KeyUnavailableError",
+      "retry_waits": [],
+      "successes": 0
+    },
+    "disabled_key": {
+      "attempts": 1,
+      "failures": 1,
+      "outcome": "KeyUnavailableError",
+      "retry_waits": [],
+      "successes": 0
+    },
+    "generate_throttled_once_then_ok": {
+      "attempts": 2,
+      "failures": 1,
+      "outcome": "ok",
+      "retry_waits": [
+        0.1
+      ],
+      "successes": 1
+    },
+    "generate_throttled_twice": {
+      "attempts": 2,
+      "failures": 2,
+      "outcome": "KeyUnavailableError",
+      "retry_waits": [
+        0.1
+      ],
+      "successes": 0
+    },
+    "internal_error_once_then_ok": {
+      "attempts": 2,
+      "failures": 1,
+      "outcome": "ok",
+      "retry_waits": [
+        0.1
+      ],
+      "successes": 1
+    },
+    "invalid_ciphertext": {
+      "attempts": 1,
+      "failures": 1,
+      "outcome": "EncryptedDataError",
+      "retry_waits": [],
+      "successes": 0
+    },
+    "throttled_once_then_ok": {
+      "attempts": 2,
+      "failures": 1,
+      "outcome": "ok",
+      "retry_waits": [
+        0.1
+      ],
+      "successes": 1
+    },
+    "throttled_twice": {
+      "attempts": 2,
+      "failures": 2,
+      "outcome": "KeyUnavailableError",
+      "retry_waits": [
+        0.1
+      ],
+      "successes": 0
+    },
+    "transport_timeout_once_then_ok": {
+      "attempts": 2,
+      "failures": 1,
+      "outcome": "ok",
+      "retry_waits": [
+        0.1
+      ],
+      "successes": 1
+    }
+  },
+  "invalid_field_rejected_before_kms": {
+    "attempts": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 5.4e-05,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "local_crypto": {
+    "aes_gcm_decrypt_microseconds_1024_bytes": 14.6,
+    "aes_gcm_decrypt_microseconds_16_bytes": 11.34,
+    "aes_gcm_decrypt_microseconds_64_bytes": 15.53,
+    "aes_gcm_decrypt_microseconds_65535_bytes": 34.8,
+    "aes_gcm_encrypt_microseconds_1024_bytes": 22.18,
+    "aes_gcm_encrypt_microseconds_16_bytes": 13.57,
+    "aes_gcm_encrypt_microseconds_64_bytes": 17.64,
+    "aes_gcm_encrypt_microseconds_65535_bytes": 42.63,
+    "dek_id_bytes": 16,
+    "metadata_text_bytes": 26,
+    "open_field_microseconds_zero_latency_kms": 126.81,
+    "payload_overhead_bytes": 34,
+    "seal_field_microseconds_zero_latency_kms": 129.24,
+    "simulated_wrapped_key_bytes": 184
+  },
+  "maintenance": {
+    "dek_reseal": {
+      "attempts": {
+        "Decrypt": 200,
+        "GenerateDataKey": 100,
+        "ReEncrypt": 0
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 0.056679,
+      "other_operations": {},
+      "outcomes": {
+        "committed": 100
+      },
+      "records": 100,
+      "successes": {
+        "Decrypt": 200,
+        "GenerateDataKey": 100,
+        "ReEncrypt": 0
+      }
+    },
+    "kek_replacement_other_kek_id": {
+      "attempts": {
+        "Decrypt": 100,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 100
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 0.122862,
+      "other_operations": {},
+      "outcomes": {
+        "committed": 100
+      },
+      "records": 100,
+      "successes": {
+        "Decrypt": 100,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 100
+      }
+    },
+    "kek_rewrap_repeated_delivery": {
+      "attempts": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 0.000562,
+      "other_operations": {},
+      "outcomes": {
+        "already-applied": 100
+      },
+      "records": 100,
+      "successes": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      }
+    },
+    "kek_rewrap_same_kek_id": {
+      "attempts": {
+        "Decrypt": 100,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 100
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 0.122461,
+      "other_operations": {},
+      "outcomes": {
+        "committed": 100
+      },
+      "records": 100,
+      "successes": {
+        "Decrypt": 100,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 100
+      }
+    },
+    "verify_every_envelope_one_pass": {
+      "attempts": {
+        "Decrypt": 100,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 0.016378,
+      "other_operations": {},
+      "records": 100,
+      "successes": {
+        "Decrypt": 100,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      }
+    }
+  },
+  "mfa_open_totp_seed": {
+    "attempts": {
+      "Decrypt": 1,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.000131,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 1,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "mfa_seal_totp_seed": {
+    "attempts": {
+      "Decrypt": 0,
+      "GenerateDataKey": 1,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.000174,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 0,
+      "GenerateDataKey": 1,
+      "ReEncrypt": 0
+    }
+  },
+  "mfa_seed_roundtrip_ok": true,
+  "mfa_seed_with_business_capability_refused": {
+    "attempts": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 5.6e-05,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "mfa_service_chain": {
+    "confirm_reason_with_wrong_code": "invalid_code",
+    "enrollment_begin_create_pending": {
+      "attempts": {
+        "Decrypt": 0,
+        "GenerateDataKey": 1,
+        "ReEncrypt": 0
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 0.000341,
+      "other_operations": {},
+      "successes": {
+        "Decrypt": 0,
+        "GenerateDataKey": 1,
+        "ReEncrypt": 0
+      }
+    },
+    "enrollment_confirm_open_pending_seed": {
+      "attempts": {
+        "Decrypt": 1,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 0.000227,
+      "other_operations": {},
+      "successes": {
+        "Decrypt": 1,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      }
+    },
+    "enrollment_reason": "started",
+    "login_mfa_account_without_authenticator": {
+      "attempts": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 3e-06,
+      "other_operations": {},
+      "successes": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      }
+    },
+    "login_mfa_read_seed": {
+      "attempts": {
+        "Decrypt": 1,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "failures": {
+        "Decrypt": 0,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      },
+      "local_seconds": 0.000158,
+      "other_operations": {},
+      "successes": {
+        "Decrypt": 1,
+        "GenerateDataKey": 0,
+        "ReEncrypt": 0
+      }
+    },
+    "status": "measured"
+  },
+  "open_with_wrong_record_id": {
+    "attempts": {
+      "Decrypt": 1,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.000632,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 1,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "primitive_open_one_field": {
+    "attempts": {
+      "Decrypt": 1,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.000168,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 1,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "primitive_open_same_field_three_times": {
+    "attempts": {
+      "Decrypt": 3,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.00048,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 3,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    }
+  },
+  "primitive_seal_one_field": {
+    "attempts": {
+      "Decrypt": 0,
+      "GenerateDataKey": 1,
+      "ReEncrypt": 0
+    },
+    "failures": {
+      "Decrypt": 0,
+      "GenerateDataKey": 0,
+      "ReEncrypt": 0
+    },
+    "local_seconds": 0.001323,
+    "other_operations": {},
+    "successes": {
+      "Decrypt": 0,
+      "GenerateDataKey": 1,
+      "ReEncrypt": 0
+    }
+  },
+  "scaling": {
+    "nimimalli_all_7_fields": [
+      {
+        "read_decrypt": 7,
+        "read_local_seconds": 0.001988,
+        "records": 1,
+        "write_generate_data_key": 7
+      },
+      {
+        "read_decrypt": 70,
+        "read_local_seconds": 0.016886,
+        "records": 10,
+        "write_generate_data_key": 70
+      },
+      {
+        "read_decrypt": 350,
+        "read_local_seconds": 0.058444,
+        "records": 50,
+        "write_generate_data_key": 350
+      },
+      {
+        "read_decrypt": 700,
+        "read_local_seconds": 0.143989,
+        "records": 100,
+        "write_generate_data_key": 700
+      },
+      {
+        "read_decrypt": 3500,
+        "read_local_seconds": 0.585034,
+        "records": 500,
+        "write_generate_data_key": 3500
+      },
+      {
+        "read_decrypt": 7000,
+        "read_local_seconds": 2.274377,
+        "records": 1000,
+        "write_generate_data_key": 7000
+      },
+      {
+        "read_decrypt": 70000,
+        "read_local_seconds": 9.776117,
+        "records": 10000,
+        "write_generate_data_key": 70000
+      }
+    ],
+    "nimimalli_names_2_fields": [
+      {
+        "read_decrypt": 2,
+        "read_local_seconds": 0.000287,
+        "records": 1,
+        "write_generate_data_key": 2
+      },
+      {
+        "read_decrypt": 20,
+        "read_local_seconds": 0.002055,
+        "records": 10,
+        "write_generate_data_key": 20
+      },
+      {
+        "read_decrypt": 100,
+        "read_local_seconds": 0.009977,
+        "records": 50,
+        "write_generate_data_key": 100
+      },
+      {
+        "read_decrypt": 200,
+        "read_local_seconds": 0.033684,
+        "records": 100,
+        "write_generate_data_key": 200
+      },
+      {
+        "read_decrypt": 1000,
+        "read_local_seconds": 0.100693,
+        "records": 500,
+        "write_generate_data_key": 1000
+      },
+      {
+        "read_decrypt": 2000,
+        "read_local_seconds": 0.414795,
+        "records": 1000,
+        "write_generate_data_key": 2000
+      },
+      {
+        "read_decrypt": 20000,
+        "read_local_seconds": 2.76678,
+        "records": 10000,
+        "write_generate_data_key": 20000
+      }
+    ],
+    "one_field_per_record": [
+      {
+        "read_decrypt": 1,
+        "read_local_seconds": 0.000105,
+        "records": 1,
+        "write_generate_data_key": 1
+      },
+      {
+        "read_decrypt": 10,
+        "read_local_seconds": 0.000823,
+        "records": 10,
+        "write_generate_data_key": 10
+      },
+      {
+        "read_decrypt": 50,
+        "read_local_seconds": 0.004612,
+        "records": 50,
+        "write_generate_data_key": 50
+      },
+      {
+        "read_decrypt": 100,
+        "read_local_seconds": 0.009273,
+        "records": 100,
+        "write_generate_data_key": 100
+      },
+      {
+        "read_decrypt": 500,
+        "read_local_seconds": 0.072012,
+        "records": 500,
+        "write_generate_data_key": 500
+      },
+      {
+        "read_decrypt": 1000,
+        "read_local_seconds": 0.123276,
+        "records": 1000,
+        "write_generate_data_key": 1000
+      },
+      {
+        "read_decrypt": 10000,
+        "read_local_seconds": 1.344318,
+        "records": 10000,
+        "write_generate_data_key": 10000
+      }
+    ]
+  }
+}

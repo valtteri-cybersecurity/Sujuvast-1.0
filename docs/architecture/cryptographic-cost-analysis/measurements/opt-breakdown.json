@@ -1,0 +1,110 @@
+{
+ "heavy/alias_encrypted": {
+  "OPT-02": 217374.0,
+  "OPT-03": 631321.8,
+  "OPT-04": 14820.0,
+  "OPT-05": 368000.0,
+  "calendar_open_after": 180.2,
+  "calendar_open_before": 423.0,
+  "grouped": 656868.3,
+  "naive": 1888404.1,
+  "optimized": 656888.3,
+  "sum_of_parts": 1231515.9
+ },
+ "heavy/alias_plain": {
+  "OPT-02": 121721.8,
+  "OPT-03": 465160.9,
+  "OPT-04": 9060.0,
+  "OPT-05": 208000.0,
+  "calendar_open_after": 60.2,
+  "calendar_open_before": 239.1,
+  "grouped": 166218.3,
+  "naive": 970161.0,
+  "optimized": 166218.3,
+  "sum_of_parts": 803942.8
+ },
+ "heavy/nimimalli": {
+  "OPT-02": 547326.2,
+  "OPT-03": 797482.8,
+  "OPT-04": 20580.0,
+  "OPT-05": 816000.0,
+  "calendar_open_after": 300.2,
+  "calendar_open_before": 606.9,
+  "grouped": 662478.3,
+  "naive": 3336517.2,
+  "optimized": 1155128.3,
+  "sum_of_parts": 2181389.0
+ },
+ "light/alias_encrypted": {
+  "OPT-02": 615.5,
+  "OPT-03": 1693.1,
+  "OPT-04": 122.0,
+  "OPT-05": 2070.0,
+  "calendar_open_after": 14.8,
+  "calendar_open_before": 31.7,
+  "grouped": 3052.8,
+  "naive": 7554.4,
+  "optimized": 3053.8,
+  "sum_of_parts": 4500.6
+ },
+ "light/alias_plain": {
+  "OPT-02": 338.6,
+  "OPT-03": 1279.3,
+  "OPT-04": 74.0,
+  "OPT-05": 1170.0,
+  "calendar_open_after": 5.1,
+  "calendar_open_before": 17.9,
+  "grouped": 824.3,
+  "naive": 3686.2,
+  "optimized": 824.3,
+  "sum_of_parts": 2861.9
+ },
+ "light/nimimalli": {
+  "OPT-02": 1807.3,
+  "OPT-03": 2106.9,
+  "OPT-04": 170.0,
+  "OPT-05": 5670.0,
+  "calendar_open_after": 24.4,
+  "calendar_open_before": 45.5,
+  "grouped": 3323.8,
+  "naive": 15367.6,
+  "optimized": 5613.3,
+  "sum_of_parts": 9754.2
+ },
+ "normal/alias_encrypted": {
+  "OPT-02": 9134.7,
+  "OPT-03": 25418.9,
+  "OPT-04": 984.0,
+  "OPT-05": 23000.0,
+  "calendar_open_after": 48.0,
+  "calendar_open_before": 105.7,
+  "grouped": 35492.9,
+  "naive": 94035.5,
+  "optimized": 35497.9,
+  "sum_of_parts": 58537.6
+ },
+ "normal/alias_plain": {
+  "OPT-02": 5083.8,
+  "OPT-03": 19349.9,
+  "OPT-04": 600.0,
+  "OPT-05": 13000.0,
+  "calendar_open_after": 15.8,
+  "calendar_open_before": 59.8,
+  "grouped": 8479.0,
+  "naive": 46512.6,
+  "optimized": 8479.0,
+  "sum_of_parts": 38033.7
+ },
+ "normal/nimimalli": {
+  "OPT-02": 26460.7,
+  "OPT-03": 31487.8,
+  "OPT-04": 1368.0,
+  "OPT-05": 57000.0,
+  "calendar_open_after": 80.2,
+  "calendar_open_before": 151.7,
+  "grouped": 36695.9,
+  "naive": 180427.3,
+  "optimized": 64110.8,
+  "sum_of_parts": 116316.5
+ }
+}
