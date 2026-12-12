@@ -12,7 +12,7 @@
     padding-left: max(16px, var(--safe-area-left));
   }
 
-  .public-workspace,
+  .auth-workspace,
   .app-workspace {
     padding-right: var(--safe-area-right);
     padding-left: var(--safe-area-left);
@@ -217,7 +217,7 @@
 
   /* The page names stay available to screen readers without using space. */
   .mobile-home-heading,
-  .visit-heading {
+  .page-header {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -284,7 +284,7 @@
     padding-bottom: 0.35rem;
   }
 
-  .public-page__lily {
+  .auth-page__lily {
     width: 110px;
   }
 
@@ -324,27 +324,27 @@
     gap: 8px;
   }
 
-  .visit-section {
+  .form-section {
     gap: 3px;
   }
 
-  .visit-section__title {
+  .form-section__title {
     gap: var(--space-2);
     font-size: var(--font-size-base);
     line-height: 1.3;
   }
 
-  .visit-section__title svg {
+  .form-section__title svg {
     width: 1.125rem;
     height: 1.125rem;
   }
 
   /* These controls name themselves; the headings remain for screen readers. */
-  .visit-section--client > .visit-section__title,
-  .visit-section--service > .visit-section__title,
-  .visit-section--date > .visit-section__title,
-  .visit-section--time > .visit-section__title,
-  .visit-section--note > .visit-section__title {
+  .form-section--client > .form-section__title,
+  .form-section--service > .form-section__title,
+  .form-section--date > .form-section__title,
+  .form-section--time > .form-section__title,
+  .form-section--note > .form-section__title {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -394,7 +394,7 @@
   }
 
   /* The times and, in the detailed view, Kesto and Tulos below them. */
-  .visit-section--time {
+  .form-section--time {
     gap: var(--space-2);
   }
 
@@ -476,7 +476,7 @@
     width: min(46%, 180px);
   }
 
-  .public-page__lily {
+  .auth-page__lily {
     display: none;
   }
 }

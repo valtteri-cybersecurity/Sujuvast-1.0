@@ -9,7 +9,7 @@ html {
   max-width: 100%;
   background: var(--color-cream-200);
   color-scheme: light;
-  overflow-x: hidden;
+  overflow-x: clip;
   scroll-behavior: smooth;
 }
 
@@ -18,7 +18,7 @@ body {
   min-height: 100vh;
   max-width: 100%;
   margin: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
   background: var(--color-cream-200);
   color: var(--color-text-primary);
   font-family: var(--font-body);
@@ -108,14 +108,6 @@ svg {
 
 .skip-link:focus {
   transform: translateY(0);
-}
-
-.page-container {
-  min-width: 0;
-}
-
-.page-container:focus {
-  outline: none;
 }
 
 .card {
@@ -224,6 +216,18 @@ svg {
 .button--secondary:not(:disabled):hover {
   background: var(--color-pink-100);
   box-shadow: var(--shadow-card);
+}
+
+.button--brand {
+  border-color: var(--color-burgundy-800);
+  background: var(--color-burgundy-800);
+  box-shadow: var(--shadow-card);
+  color: var(--color-text-on-dark);
+}
+
+.button--brand:not(:disabled):hover {
+  border-color: var(--color-burgundy-900);
+  background: var(--color-burgundy-900);
 }
 
 .button--utility {
@@ -433,7 +437,153 @@ svg {
   margin: 0 auto var(--space-4);
 }
 
-/* Desktop navigation */
+/*
+ * Shared layout layer (GUI-R01): app shell, sidebar, top bar, page container, page header,
+ * content card, form section, form grid and action bar. Sizes come from tokens.css. Pages use
+ * these through the shared components and do not redefine the frame.
+ */
+#main-content:focus {
+  outline: none;
+}
+
+.page-container {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  align-content: start;
+  gap: var(--page-gap);
+  margin: 0 auto;
+}
+
+.page-container--compact {
+  max-width: var(--content-width-compact);
+}
+
+.page-container--standard {
+  max-width: var(--content-width-standard);
+}
+
+.page-container--wide {
+  max-width: var(--content-width-wide);
+}
+
+.page-container > .layout-notice {
+  margin-bottom: 0;
+}
+
+.page-header {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--color-text-primary);
+}
+
+.page-header__icon {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+
+.page-header__text {
+  min-width: 0;
+}
+
+.page-header__title {
+  font-family: var(--font-heading);
+  font-size: var(--font-size-page-title);
+  font-style: italic;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.page-header__swoop {
+  display: block;
+  width: 100%;
+  max-width: 14rem;
+  height: 0.875rem;
+  object-fit: contain;
+  object-position: left center;
+}
+
+.page-header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-left: auto;
+}
+
+.card--padded {
+  padding: var(--card-padding);
+}
+
+.form-section {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--space-3);
+}
+
+.form-section__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  color: var(--color-text-primary);
+  font-family: var(--font-body);
+  font-size: var(--font-size-section-title);
+  line-height: 1.25;
+}
+
+.form-section__title svg {
+  width: var(--icon-size-lg);
+  height: var(--icon-size-lg);
+  flex: none;
+}
+
+.form-grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--field-gap) var(--section-gap);
+}
+
+.action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+}
+
+/* Low specificity, so that a view may tune the size of its own button on a phone. */
+:where(.action-bar) > .button {
+  min-width: min(100%, var(--action-width));
+  max-width: 100%;
+  min-height: var(--button-height-primary);
+  font-size: var(--font-size-lg);
+}
+
+@media (min-width: 1024px) {
+  .form-grid--2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .form-grid--3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .form-field__label {
+    font-size: var(--font-size-label);
+  }
+}
+
+@media (max-width: 599px) {
+  :where(.action-bar) > .button {
+    width: 100%;
+  }
+}
+
+/* Desktop navigation: the brand, the main links, and settings and sign-out at the bottom. */
 .desktop-sidebar {
   position: sticky;
   top: 0;
@@ -441,17 +591,20 @@ svg {
   display: flex;
   width: var(--sidebar-width);
   height: 100dvh;
-  min-height: 620px;
   flex-direction: column;
   align-self: start;
-  padding: 24px 12px 28px;
-  overflow: hidden;
+  padding: 24px 12px 20px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   background: var(--gradient-burgundy);
   color: var(--color-text-on-dark);
 }
 
 .desktop-sidebar__brand {
-  margin: 0 10px 38px;
+  flex: none;
+  margin: 0 10px 32px;
 }
 
 .desktop-sidebar__list {
@@ -461,7 +614,9 @@ svg {
 }
 
 .desktop-sidebar__secondary {
-  margin-top: var(--space-5);
+  flex: none;
+  margin-top: auto;
+  padding-top: var(--space-5);
 }
 
 .desktop-sidebar__divider,
@@ -471,7 +626,12 @@ svg {
   background: rgb(255 248 236 / 65%);
 }
 
+.desktop-sidebar__secondary .desktop-sidebar__divider {
+  margin-top: 0;
+}
+
 .desktop-sidebar__lily {
+  flex: none;
   width: 250px;
   margin: auto auto -25px -22px;
   transform: rotate(-8deg);
@@ -480,16 +640,17 @@ svg {
 .nav-item {
   display: flex;
   width: 100%;
-  min-height: 56px;
+  min-height: var(--nav-item-height);
   align-items: center;
   gap: 14px;
-  padding: 0.7rem 1rem;
+  padding: 0.6rem 1rem;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--color-text-on-dark);
-  font-size: 1.075rem;
+  font-size: var(--font-size-nav);
   font-weight: var(--font-weight-medium);
+  line-height: 1.25;
   text-align: left;
   white-space: nowrap;
 }
@@ -499,8 +660,8 @@ svg {
 }
 
 .nav-item__icon {
-  width: 27px;
-  height: 27px;
+  width: var(--icon-size-lg);
+  height: var(--icon-size-lg);
 }
 
 .nav-item--active,
@@ -517,23 +678,97 @@ svg {
   outline-color: var(--color-gold-200);
 }
 
+/* A low screen keeps every link: the brand and the gaps give way, then the sidebar scrolls. */
+@media (min-width: 1024px) and (max-height: 720px) {
+  .desktop-sidebar {
+    padding-top: 16px;
+  }
+
+  .desktop-sidebar__brand {
+    margin-bottom: 16px;
+  }
+
+  .desktop-sidebar__list {
+    gap: 2px;
+  }
+
+  .desktop-sidebar__secondary {
+    padding-top: var(--space-3);
+  }
+}
+
 /* Headers and utility actions */
 .mobile-header {
   display: none;
 }
 
-.app-workspace__utility {
+/* Top bar: the shared actions at the top right of every page on a wide screen. */
+.app-topbar {
+  position: relative;
+  z-index: 15;
   display: flex;
-  height: 84px;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0 44px;
+  grid-row: 1;
+  grid-column: 1;
+  align-self: start;
+  justify-self: end;
+  padding: var(--page-padding-top) var(--page-padding-x) 0;
 }
 
 .utility-bar {
   display: flex;
+  min-height: var(--topbar-height);
   align-items: center;
   gap: 12px;
+}
+
+/* App shell and sign-in frame: the sidebar beside the workspace. */
+.auth-shell,
+.app-shell {
+  display: grid;
+  min-height: 100dvh;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+
+/* The sidebar column keeps its colour wherever the sticky sidebar cannot reach, such as a whole-page capture. */
+.app-shell {
+  background: linear-gradient(90deg, #5b0614 var(--sidebar-width), transparent var(--sidebar-width));
+}
+
+.auth-workspace,
+.app-workspace {
+  min-width: 0;
+  overflow-x: clip;
+  background: var(--color-cream-200);
+}
+
+.app-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+/*
+ * The page area. The top bar floats over its first row, which the page header shares; a page
+ * without a header starts below the top bar.
+ */
+.app-page {
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+  grid-row: 1 / span 2;
+  grid-column: 1;
+  padding: var(--page-padding-top) var(--page-padding-x) var(--page-padding-bottom);
+}
+
+@media (min-width: 1024px) {
+  .page-container > .page-header {
+    min-height: var(--topbar-height);
+    padding-right: var(--topbar-reserved-width);
+  }
+
+  .page-container:not(.page-container--with-header) {
+    padding-top: calc(var(--topbar-height) + var(--page-gap));
+  }
 }
 
 .utility-bar__action {
@@ -574,27 +809,13 @@ svg {
   color: var(--color-text-on-dark);
 }
 
-/* Public layout and login */
-.public-shell,
-.app-shell {
-  display: grid;
-  min-height: 100dvh;
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-}
-
-.public-workspace,
-.app-workspace {
-  min-width: 0;
-  overflow: hidden;
-  background: var(--color-cream-200);
-}
-
-.public-workspace {
+/* Sign-in layout and login */
+.auth-workspace {
   display: flex;
   flex-direction: column;
 }
 
-.public-page {
+.auth-page {
   position: relative;
   display: flex;
   min-height: 100dvh;
@@ -606,19 +827,19 @@ svg {
   overflow: hidden;
 }
 
-.public-page__lily {
+.auth-page__lily {
   position: absolute;
   z-index: 0;
   width: 275px;
 }
 
-.public-page__lily--top {
+.auth-page__lily--top {
   top: 12px;
   left: -42px;
   transform: rotate(-16deg);
 }
 
-.public-page__lily--bottom {
+.auth-page__lily--bottom {
   right: -45px;
   bottom: -8px;
   transform: rotate(10deg);
@@ -634,8 +855,8 @@ svg {
 }
 
 .login-card {
-  width: min(100%, 540px);
-  padding: 30px 48px 34px;
+  width: min(100%, 600px);
+  padding: 36px 56px 40px;
   border-radius: var(--radius-2xl);
 }
 
@@ -685,8 +906,8 @@ svg {
 .login-form {
   display: flex;
   flex-direction: column;
-  gap: 17px;
-  margin-top: 24px;
+  gap: 20px;
+  margin-top: 28px;
 }
 
 .login-form__options {
@@ -783,12 +1004,6 @@ svg {
 }
 
 /* Home */
-.app-page {
-  width: min(100%, calc(var(--content-max-width) + 88px));
-  margin: 0 auto;
-  padding: 0 44px 60px;
-}
-
 .home-page {
   position: relative;
   min-width: 0;
@@ -854,19 +1069,19 @@ svg {
 .primary-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
-  margin-bottom: 40px;
+  gap: var(--card-gap);
+  margin-bottom: var(--space-8);
 }
 
 .primary-actions__action {
-  min-height: 106px;
-  border-radius: 26px;
-  font-size: clamp(1.5rem, 2.4vw, 2rem);
+  min-height: 7.25rem;
+  border-radius: 28px;
+  font-size: clamp(1.75rem, 1rem + 1.3vw, 2.375rem);
 }
 
 .primary-actions__action .button__icon {
-  width: 42px;
-  height: 42px;
+  width: 48px;
+  height: 48px;
 }
 
 .primary-actions__action .button__trailing-icon {
@@ -876,12 +1091,7 @@ svg {
 .home-page__daily-summaries {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px;
-  margin-bottom: 32px;
-}
-
-.summary-card {
-  padding: 22px;
+  gap: var(--card-gap);
 }
 
 .summary-card__header {
@@ -892,8 +1102,8 @@ svg {
 }
 
 .summary-card__header > svg {
-  width: 42px;
-  height: 42px;
+  width: 48px;
+  height: 48px;
   margin-top: 2px;
 }
 
@@ -902,29 +1112,29 @@ svg {
 }
 
 .summary-card h2 {
-  font-size: clamp(1.25rem, 1.8vw, 1.65rem);
+  font-size: clamp(1.5rem, 1rem + 0.9vw, 1.875rem);
   line-height: 1.2;
 }
 
 .summary-card__subtitle {
   margin-top: 3px;
-  font-size: var(--font-size-base);
+  font-size: var(--font-size-md);
 }
 
 .summary-card__metrics {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  margin-top: 22px;
+  gap: 10px;
+  margin-top: var(--space-6);
 }
 
 .summary-card__metric {
   display: flex;
-  min-height: 58px;
+  min-height: 64px;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: 10px 16px;
+  padding: 10px 18px;
   border-radius: var(--radius-md);
   background: var(--color-pink-100);
 }
@@ -933,23 +1143,23 @@ svg {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 12px;
-  font-size: var(--font-size-md);
+  gap: 14px;
+  font-size: var(--font-size-lg);
   font-weight: var(--font-weight-semibold);
 }
 
 .summary-card__metric dt svg {
-  width: 27px;
-  height: 27px;
+  width: var(--icon-size-lg);
+  height: var(--icon-size-lg);
 }
 
 .summary-card__metric dd {
-  min-width: 96px;
+  min-width: 108px;
   flex-shrink: 0;
   padding: 6px 18px;
   border-radius: 10px;
   background: #f2d5d1;
-  font-size: 1.65rem;
+  font-size: 1.875rem;
   font-weight: var(--font-weight-extrabold);
   text-align: right;
 }
@@ -1092,12 +1302,8 @@ svg {
   display: none;
 }
 
-/* Medium desktop */
-@media (min-width: 1024px) and (max-width: 1200px) {
-  :root {
-    --sidebar-width: 248px;
-  }
-
+/* Medium desktop: the content beside the narrower sidebar. */
+@media (min-width: 1024px) and (max-width: 1199px) {
   .desktop-sidebar {
     padding-right: 8px;
     padding-left: 8px;
@@ -1111,61 +1317,54 @@ svg {
     width: 216px;
   }
 
-  .brand-logo__wordmark > span {
-    font-size: 3.45rem;
-  }
-
   .nav-item {
-    gap: 11px;
+    gap: 12px;
     padding-right: 0.75rem;
     padding-left: 0.75rem;
-    font-size: 0.98rem;
   }
 
-  .app-workspace__utility {
-    padding-right: 24px;
-    padding-left: 24px;
+  /* The narrower hero keeps the lilies beside the greeting instead of over it. */
+  .welcome-hero .welcome-hero__content h1 {
+    width: min(100%, 440px);
   }
 
-  .app-page {
-    padding-right: 24px;
-    padding-left: 24px;
+  .welcome-hero .welcome-hero__lily {
+    width: 170px;
   }
 
-  .welcome-hero__lily {
-    width: 220px;
-  }
-
-  .welcome-hero__lily--left {
+  .welcome-hero .welcome-hero__lily--left {
     left: -38px;
   }
 
-  .welcome-hero__lily--right {
+  .welcome-hero .welcome-hero__lily--right {
     right: -38px;
   }
 
   .primary-actions__action {
-    min-height: 92px;
+    min-height: 6.25rem;
     padding-right: 1rem;
     padding-left: 1rem;
-    font-size: 1.45rem;
-  }
-
-  .summary-card {
-    padding: 18px;
+    font-size: 1.625rem;
   }
 
   .summary-card__metric {
-    padding-right: 12px;
-    padding-left: 12px;
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  .summary-card h2 {
+    font-size: 1.375rem;
   }
 
   .summary-card__metric dt {
-    font-size: 1rem;
+    font-size: var(--font-size-base);
   }
 
   .summary-card__metric dd {
-    font-size: 1.4rem;
+    min-width: 88px;
+    padding-right: 14px;
+    padding-left: 14px;
+    font-size: 1.375rem;
   }
 
   .home-page__details {
@@ -1175,14 +1374,22 @@ svg {
 
 /* Mobile and tablet navigation */
 @media (max-width: 1023px) {
-  .public-shell,
+  .auth-shell,
   .app-shell {
     display: block;
   }
 
   .desktop-sidebar,
-  .app-workspace__utility {
+  .app-topbar {
     display: none;
+  }
+
+  .app-shell {
+    background: none;
+  }
+
+  .app-workspace {
+    display: block;
   }
 
   .mobile-header {
@@ -1241,7 +1448,7 @@ svg {
     height: 36px;
   }
 
-  .public-workspace,
+  .auth-workspace,
   .app-workspace {
     background: var(--gradient-burgundy);
   }
@@ -1254,7 +1461,7 @@ svg {
     z-index: 30;
   }
 
-  .public-page {
+  .auth-page {
     position: relative;
     z-index: 10;
     min-height: calc(100dvh - var(--mobile-header-height));
@@ -1264,14 +1471,14 @@ svg {
     background: var(--color-cream-200);
   }
 
-  .public-page__lily--top {
+  .auth-page__lily--top {
     top: auto;
     bottom: -30px;
     left: -40px;
     width: 190px;
   }
 
-  .public-page__lily--bottom {
+  .auth-page__lily--bottom {
     right: -45px;
     bottom: -25px;
     width: 195px;
@@ -1479,12 +1686,12 @@ svg {
 
 /* Small mobile login and content */
 @media (max-width: 767px) {
-  .public-page {
+  .auth-page {
     padding: 0 0 100px;
     overflow: hidden;
   }
 
-  .public-page > .layout-notice {
+  .auth-page > .layout-notice {
     width: calc(100% - 32px);
     margin-top: 16px;
   }
@@ -1834,22 +2041,22 @@ svg {
     display: block;
   }
 
-  .public-page {
+  .auth-page {
     padding: 0;
     overflow: hidden;
   }
 
-  .public-page__lily {
+  .auth-page__lily {
     z-index: 5;
     width: 145px;
   }
 
-  .public-page__lily--top {
+  .auth-page__lily--top {
     bottom: -12px;
     left: -30px;
   }
 
-  .public-page__lily--bottom {
+  .auth-page__lily--bottom {
     right: -30px;
     bottom: -12px;
   }
@@ -2136,7 +2343,7 @@ svg {
   font-weight: var(--font-weight-regular);
 }
 
-.public-page__lily--bottom {
+.auth-page__lily--bottom {
   transform: scaleX(-1) rotate(7deg);
 }
 
@@ -2314,7 +2521,7 @@ svg {
     transform: scaleX(-1) rotate(7deg);
   }
 
-  .public-page__lily--bottom {
+  .auth-page__lily--bottom {
     transform: scaleX(-1) rotate(7deg);
   }
 }

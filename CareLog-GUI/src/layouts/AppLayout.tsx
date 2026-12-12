@@ -2,20 +2,37 @@ import { useCallback, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { BottomNavigation } from '../components/BottomNavigation';
 import { DesktopSidebar } from '../components/DesktopSidebar';
-import { Header, UtilityBar } from '../components/Header';
+import { Header } from '../components/Header';
 import { MobileNavigation } from '../components/MobileNavigation';
-import { PageContainer } from '../components/PageContainer';
 import { StatusBanner } from '../components/StatusBanner';
+import { TopBar } from '../components/TopBar';
 import { useCompactLayout } from '../hooks/useCompactLayout';
 import { getUnavailableMessage } from '../navigation/navigationConfig';
-import type { LayoutOutletContext, NavigationItem } from '../types/navigation';
+import type { LayoutOutletContext, LeaveGuard, NavigationItem } from '../types/navigation';
+import { LayoutNoticeContext } from './LayoutNoticeContext';
 
+/**
+ * The app shell of every page after sign-in: the sidebar, the top bar and the main area on a
+ * wide screen; the burgundy header, the menu and the bottom bar on a compact screen. Each page
+ * places its content in the shared page container.
+ */
 export function AppLayout() {
   const navigate = useNavigate();
-  const isVisitView = useLocation().pathname === '/luo-kaynti';
+  const pathname = useLocation().pathname;
+  const isVisitView = pathname === '/luo-kaynti';
   let activeItemId = 'home';
   if (isVisitView) {
     activeItemId = '';
+  } else if (pathname.startsWith('/asiakkaat')) {
+    activeItemId = 'customers';
+  } else if (pathname.startsWith('/palvelut')) {
+    activeItemId = 'services';
+  } else if (pathname.startsWith('/kaynnit')) {
+    activeItemId = 'week';
+  } else if (pathname.startsWith('/reitit')) {
+    activeItemId = 'routes';
+  } else if (pathname.startsWith('/raportit')) {
+    activeItemId = 'reports';
   }
   const isCompact = useCompactLayout();
   const noticeRef = useRef<HTMLDivElement>(null);
@@ -34,7 +51,22 @@ export function AppLayout() {
     setNotice(message);
   }, []);
 
+  // A page with unsaved changes asks before the navigation leaves it.
+  const leaveGuard = useRef<LeaveGuard | null>(null);
+  const setLeaveGuard = useCallback((guard: LeaveGuard | null) => {
+    leaveGuard.current = guard;
+  }, []);
+
   function handleNavigate(item: NavigationItem) {
+    const guard = leaveGuard.current;
+    if (guard && (item.action === 'logout' || (item.implemented && item.path))) {
+      guard(() => navigateTo(item));
+      return;
+    }
+    navigateTo(item);
+  }
+
+  function navigateTo(item: NavigationItem) {
     if (item.action === 'logout') {
       setNotice('');
       setIsMenuOpen(false);
@@ -62,8 +94,12 @@ export function AppLayout() {
     // The visit view gives the whole height to its form and relies on the header menu.
     if (!isVisitView) {
       shellClassName = 'app-shell app-shell--compact app-shell--bottom-nav';
-      // No view that shows the bar is one of its destinations yet.
-      bottomNavigation = <BottomNavigation activeItemId="" onNavigate={handleBottomNavigate} />;
+      // Of the views that show the bar, the visits and the reports views are its destinations.
+      let bottomActiveId = '';
+      if (activeItemId === 'week' || activeItemId === 'reports') {
+        bottomActiveId = activeItemId;
+      }
+      bottomNavigation = <BottomNavigation activeItemId={bottomActiveId} onNavigate={handleBottomNavigate} />;
     }
   }
 
@@ -76,7 +112,7 @@ export function AppLayout() {
     );
   }
 
-  const outletContext: LayoutOutletContext = { notify };
+  const outletContext: LayoutOutletContext = { notify, setLeaveGuard };
 
   return (
     <div className={shellClassName}>
@@ -86,13 +122,12 @@ export function AppLayout() {
       <DesktopSidebar variant="authenticated" activeItemId={activeItemId} onNavigate={handleNavigate} />
       <Header variant="authenticated" onMenuOpen={openMenu} menuOpen={isMenuOpen} showLily={isVisitView} />
       <div className="app-workspace">
-        <div className="app-workspace__utility">
-          <UtilityBar onNavigate={handleNavigate} />
-        </div>
-        <PageContainer className="app-page">
-          {statusMessage}
-          <Outlet context={outletContext} />
-        </PageContainer>
+        <TopBar onNavigate={handleNavigate} />
+        <main id="main-content" className="app-page" tabIndex={-1}>
+          <LayoutNoticeContext.Provider value={statusMessage}>
+            <Outlet context={outletContext} />
+          </LayoutNoticeContext.Provider>
+        </main>
       </div>
       {bottomNavigation}
       <MobileNavigation

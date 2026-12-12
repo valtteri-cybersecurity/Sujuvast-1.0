@@ -487,7 +487,7 @@ async function styleOf(locator: Locator) {
 
 async function frameOf(page: Page, mode: string, width: number) {
   const boxes: Record<string, unknown> = {};
-  for (const selector of ['.mobile-header', '.desktop-sidebar', '.app-workspace__utility', '.visit-heading', '.visit-modes']) {
+  for (const selector of ['.mobile-header', '.desktop-sidebar', '.app-topbar', '.page-header', '.visit-modes']) {
     const element = page.locator(selector).first();
     if ((await element.count()) > 0 && (await element.isVisible())) {
       boxes[selector] = await box(element);
@@ -515,9 +515,9 @@ async function frameOf(page: Page, mode: string, width: number) {
     form: await styleOf(page.getByRole('form', { name: mode })),
     activeMode: await styleOf(page.locator('.visit-modes__button[aria-pressed="true"]')),
     otherMode: await styleOf(page.locator('.visit-modes__button[aria-pressed="false"]').first()),
-    sectionTitle: await styleOf(page.locator('.visit-section__title').first()),
+    sectionTitle: await styleOf(page.locator('.form-section__title').first()),
     timeToggle: await styleOf(page.locator('.visit-time__toggle').first()),
-    actions: await styleOf(page.locator('.visit-form__actions')),
+    actions: await styleOf(page.locator('.action-bar')),
   };
   const saveStyle = await styleOf(page.locator('.visit-form__save'));
   // Below 360px the long completion name needs a narrower side padding; see visitModes.css.
@@ -561,6 +561,18 @@ test('the three modes share the frame and the look of quick entry', async ({ pag
         delete expected[name];
         delete actual[name];
       }
+      // GUI-03B-R01: from 1024px the detailed view has more parts, so they are 16px apart instead
+      // of 20px, to fit the screen. The rest of the look of the form is the same as quick entry.
+      if (mode === 'Laajanäkymä' && viewport.width >= 1024) {
+        const quickForm = { ...(expected.form as Record<string, string>) };
+        const detailedForm = { ...(actual.form as Record<string, string>) };
+        expect(quickForm.gap, `${size} quick entry gap`).toBe('20px 20px');
+        expect(detailedForm.gap, `${size} detailed gap`).toBe('16px 16px');
+        delete quickForm.gap;
+        delete detailedForm.gap;
+        expected.form = quickForm;
+        actual.form = detailedForm;
+      }
       expect(actual, `${mode} ${size} styles`).toEqual(expected);
       const quickSave = { ...(frames['Pikamerkintä'].styles.save as Record<string, string>) };
       const modeSave = frames[mode].styles.save as Record<string, string>;
@@ -586,7 +598,10 @@ test('the three modes share the frame and the look of quick entry', async ({ pag
         await openAnyMode(page, 'Pikamerkintä');
         await page.setViewportSize({ width: 390, height: 844 });
         const note = await styleOf(page.locator('.visit-note__toggle'));
-        expect(row, `${mode} ${size} collapsible row`).toEqual(note);
+        // GUI-R01: on the desktop the row has the shared desktop control height; the rest of its
+        // look is that of the phone's note button.
+        expect(row.minHeight, `${mode} ${size} collapsible row height`).toBe('56px');
+        expect({ ...row, minHeight: 'shared' }, `${mode} ${size} collapsible row`).toEqual({ ...note, minHeight: 'shared' });
         await page.setViewportSize(viewport);
       }
     }
@@ -639,34 +654,39 @@ test('the desktop sidebar covers the whole height when a new mode scrolls', asyn
     const size = `${viewport.width}x${viewport.height}`;
     await page.setViewportSize(viewport);
 
-    // Home keeps the frame it has, and its sidebar is the reference.
-    const unchanged = { bodyOverflowX: 'hidden', shellBackground: 'none' };
+    // GUI-R01: the shared app shell gives every page the same frame: the page only clips its
+    // horizontal overflow, so the sticky sidebar works on every page, and the sidebar column
+    // keeps its colour below the sidebar. Home is the reference.
+    const sharedFrame = { bodyOverflowX: 'clip', shellBackground: expect.stringContaining('linear-gradient') };
     await page.goto('/etusivu');
     await expect(page.locator('.app-shell')).toBeVisible();
-    expect(await page.evaluate(frameStyle), `home ${size}`).toEqual(unchanged);
+    expect(await page.evaluate(frameStyle), `home ${size}`).toEqual(sharedFrame);
     const home = await sidebarLayout(page);
 
-    // GUI-08: the larger quick entry can be taller than the screen as well, so it has the frame
-    // of the other modes and the sidebar looks as it does on home.
     await openAnyMode(page, 'Pikamerkintä');
-    expect(await page.evaluate(frameStyle), `quick ${size}`).toEqual({
-      bodyOverflowX: 'clip',
-      shellBackground: expect.stringContaining('linear-gradient'),
-    });
+    expect(await page.evaluate(frameStyle), `quick ${size}`).toEqual(sharedFrame);
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     // At the top the sidebar fills the screen from its top edge to its bottom edge.
     const quick = await sidebarLayout(page);
     expect(quick[0].y).toBe(0);
     expect(quick[0].height).toBeGreaterThanOrEqual(viewport.height);
     expectSameSidebar(quick, home, `quick ${size} as on home`);
-    await scrollToBottom(page);
-    expectSameSidebar(await sidebarLayout(page), quick, `quick ${size} at the bottom`);
+    // Quick entry fits on the larger desktop screen; where it does not, the sidebar stays in view.
+    const quickRoom = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+    if (quickRoom > 0) {
+      await scrollToBottom(page);
+      expectSameSidebar(await sidebarLayout(page), quick, `quick ${size} at the bottom`);
+    }
 
-    // The detailed view, with the start time open as in quick entry.
+    // The detailed view, with the start time open as in quick entry. GUI-R01: it fits on the
+    // larger desktop screen; where it does not, the sidebar stays in view.
     await openMode(page, 'Laajanäkymä');
     expectSameSidebar(await sidebarLayout(page), quick, `detailed ${size} at the top`);
-    await scrollToBottom(page);
-    expectSameSidebar(await sidebarLayout(page), quick, `detailed ${size} at the bottom`);
+    const detailedRoom = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+    if (detailedRoom > 0) {
+      await scrollToBottom(page);
+      expectSameSidebar(await sidebarLayout(page), quick, `detailed ${size} at the bottom`);
+    }
 
     // The completion view with its extra options open.
     await openMode(page, 'Merkitse toteutuneeksi');

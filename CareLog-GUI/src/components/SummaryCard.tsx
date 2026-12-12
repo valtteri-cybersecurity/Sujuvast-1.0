@@ -14,7 +14,7 @@ export function SummaryCard({ data }: SummaryCardProps) {
   }
 
   return (
-    <Card className="summary-card" labelledBy={titleId}>
+    <Card className="summary-card" labelledBy={titleId} padded>
       <div className="summary-card__header">
         <CalendarDays aria-hidden="true" />
         <div>

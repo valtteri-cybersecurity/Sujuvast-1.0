@@ -2,7 +2,8 @@ import type { ButtonHTMLAttributes } from 'react';
 import type { LucideIcon } from 'lucide-react';
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary' | 'utility';
+  /** brand: burgundy filled, for the main actions of the register views. */
+  variant?: 'primary' | 'secondary' | 'utility' | 'brand';
   icon?: LucideIcon;
   trailingIcon?: LucideIcon;
   fullWidth?: boolean;

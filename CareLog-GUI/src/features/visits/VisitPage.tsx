@@ -1,11 +1,15 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarPlus } from 'lucide-react';
-import { useOutletContext } from 'react-router-dom';
-import { GoldSwoop } from '../../assets/decorations/GoldSwoop';
+import { useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/Button';
+import { Card } from '../../components/Card';
 import { LilyDecoration } from '../../components/LilyDecoration';
+import { PageContainer } from '../../components/PageContainer';
+import { PageHeader } from '../../components/PageHeader';
 import { StatusBanner } from '../../components/StatusBanner';
 import type { LayoutOutletContext } from '../../types/navigation';
+import type { VisitCalendarGateway } from '../calendar/calendarGateway';
+import { calendarReturnPath } from '../calendar/calendarState';
 import type {
   CompletedVisitRequest,
   CompletionDraft,
@@ -18,12 +22,22 @@ import type {
   VisitMode,
   VisitTripRequest,
 } from '../../types/visit';
+import {
+  completedChanges,
+  draftFromVisit,
+  extrasFromVisit,
+  manualDraftFromVisit,
+  plannedChanges,
+  readFormRequest,
+  toPlannedSummary,
+} from './calendarPrefill';
+import type { FormRequest } from './calendarPrefill';
 import { CompleteVisitForm } from './CompleteVisitForm';
 import type { CompletionInfo } from './CompleteVisitForm';
 import { DetailedEntryForm } from './DetailedEntryForm';
 import { ModeSelector } from './components/ModeSelector';
 import { SaveConfirmation } from './components/SaveConfirmation';
-import { createEmptyCompletionDraft } from './completionRules';
+import { createEmptyCompletionDraft, prefillFromVisit } from './completionRules';
 import { QuickEntryForm } from './QuickEntryForm';
 import { requestToLegDrafts } from './routeRules';
 import { TripRetryPanel } from './TripRetryPanel';
@@ -81,16 +95,66 @@ function describeUnsavedExtras(extras: PlanExtras): string {
 
 interface VisitPageProps {
   gateway: VisitGateway;
+  /** Lets the calendar open a visit for editing, copying or completing. */
+  calendarGateway?: VisitCalendarGateway;
 }
 
-export function VisitPage({ gateway }: VisitPageProps) {
+/** The visit being edited: a plan in the detailed view, or completed details in the completion. */
+interface EditTarget {
+  id: number;
+  kind: 'planned' | 'completed';
+}
+
+function initialMode(request: FormRequest): VisitMode {
+  if (request.mode) {
+    return request.mode;
+  }
+  return 'quick';
+}
+
+/** A day chosen in the calendar starts a new plan on that day. */
+function initialDraft(request: FormRequest): VisitDraft {
+  const draft = createEmptyDraft();
+  if (request.date && request.mode === 'detailed') {
+    draft.dateChoice = 'other';
+    draft.otherDate = request.date;
+  }
+  return draft;
+}
+
+/** A past day chosen in the calendar starts a visit entered by hand on that day. */
+function initialCompletion(request: FormRequest): CompletionDraft {
+  const completion = createEmptyCompletionDraft(new Date());
+  if (request.date && request.mode === 'complete') {
+    completion.manual = true;
+    completion.manualDraft = { ...completion.manualDraft, date: request.date };
+  }
+  return completion;
+}
+
+/** Another address of the view, for example a visit opened from the calendar, starts the view anew. */
+export function VisitPage(props: VisitPageProps) {
+  const location = useLocation();
+  return <VisitPageContent key={location.search} {...props} />;
+}
+
+function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
   const { notify } = useOutletContext<LayoutOutletContext>();
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const [request] = useState<FormRequest>(() => readFormRequest(searchParams));
   const { options, errorKind, reload } = useVisitOptions(gateway);
-  const [mode, setMode] = useState<VisitMode>('quick');
+  const [mode, setMode] = useState<VisitMode>(() => initialMode(request));
   // The drafts live here, in memory only, so that they survive a change of mode.
-  const [draft, setDraft] = useState<VisitDraft>(createEmptyDraft);
+  const [draft, setDraft] = useState<VisitDraft>(() => initialDraft(request));
   const [extras, setExtras] = useState<PlanExtras>(createEmptyPlanExtras);
-  const [completion, setCompletion] = useState<CompletionDraft>(() => createEmptyCompletionDraft(new Date()));
+  const [completion, setCompletion] = useState<CompletionDraft>(() => initialCompletion(request));
+  const [editTarget, setEditTarget] = useState<EditTarget | null>(null);
+  // A visit named by the calendar is loaded before the form is shown.
+  const [isPrefilling, setIsPrefilling] = useState(
+    calendarGateway !== undefined &&
+      (request.editId !== null || request.copyId !== null || request.completeId !== null),
+  );
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   // Saving is tracked here, so that a save in progress cannot be left for another mode.
   const [isSaving, setIsSaving] = useState(false);
@@ -106,6 +170,91 @@ export function VisitPage({ gateway }: VisitPageProps) {
   const [recordedOwnRoutes, setRecordedOwnRoutes] = useState<string[]>([]);
   // Errand places named in the route menus, shared by the detailed view and the completion.
   const places = usePlaces(gateway);
+
+  // Fills the form from the visit the calendar named, once the clients and services are known.
+  useEffect(() => {
+    if (!isPrefilling || !options || !calendarGateway) {
+      return undefined;
+    }
+    let isCurrent = true;
+    const services = options.services;
+
+    async function prefill(source: VisitCalendarGateway) {
+      let wantedId = request.editId;
+      if (wantedId === null) {
+        wantedId = request.copyId;
+      }
+      if (wantedId === null) {
+        wantedId = request.completeId;
+      }
+      let found = null;
+      try {
+        for (const visit of await source.loadVisits()) {
+          if (visit.id === wantedId) {
+            found = visit;
+          }
+        }
+      } catch {
+        found = null;
+      }
+      if (!isCurrent) {
+        return;
+      }
+      const now = new Date();
+      if (!found) {
+        notify('Valittua käyntiä ei löytynyt.');
+      } else if (request.editId !== null && found.status === 'completed') {
+        // Kirjaa matka starts off, so that the recorded kilometres stay unless a route is chosen.
+        setCompletion({
+          ...createEmptyCompletionDraft(now),
+          manual: true,
+          manualDraft: manualDraftFromVisit(found, now),
+          note: found.note || '',
+          tripConfirmed: false,
+        });
+        setMode('complete');
+        setEditTarget({ id: found.id, kind: 'completed' });
+      } else if (request.editId !== null && found.status === 'planned') {
+        setDraft(draftFromVisit(found, true));
+        setExtras({ ...createEmptyPlanExtras(), ...extrasFromVisit(found) });
+        setMode('detailed');
+        setEditTarget({ id: found.id, kind: 'planned' });
+      } else if (request.copyId !== null) {
+        setDraft(draftFromVisit(found, false));
+        setExtras({ ...createEmptyPlanExtras(), ...extrasFromVisit(found) });
+        setMode('detailed');
+      } else if (request.completeId !== null && found.status === 'planned') {
+        const summary = toPlannedSummary(found);
+        setCompletion({ ...createEmptyCompletionDraft(now), ...prefillFromVisit(summary, services, now) });
+        setMode('complete');
+      } else {
+        notify('Käyntiä ei voi enää muuttaa tässä tilassa.');
+      }
+      setIsPrefilling(false);
+    }
+
+    prefill(calendarGateway);
+    return () => {
+      isCurrent = false;
+    };
+  }, [isPrefilling, options, calendarGateway, request, notify]);
+
+  /** Back to the calendar it was opened from, with what happened as the layout's message. */
+  function returnToCalendar(title: string, notices: string[]): boolean {
+    if (request.returnTo === null) {
+      return false;
+    }
+    const parts = [`${title}.`];
+    for (const notice of notices) {
+      parts.push(notice);
+    }
+    if (gateway.isPreview) {
+      parts.push('Kehitysesikatselu: tietoja ei tallennettu palvelimelle.');
+    }
+    notify(parts.join(' '));
+    navigate(calendarReturnPath(request.returnTo));
+    return true;
+  }
 
   function changeDraft(changes: Partial<VisitDraft>) {
     // The routes belong to the client, so another client starts the route over.
@@ -161,11 +310,18 @@ export function VisitPage({ gateway }: VisitPageProps) {
     }
     setPlanError(null);
     try {
-      const created = await gateway.createPlannedVisit(request);
+      let visitId = 0;
+      if (editTarget && editTarget.kind === 'planned' && calendarGateway) {
+        await calendarGateway.updateVisit(editTarget.id, plannedChanges(request));
+        visitId = editTarget.id;
+      } else {
+        const created = await gateway.createPlannedVisit(request);
+        visitId = created.id;
+      }
       if (route) {
         let remembered = false;
         try {
-          remembered = await gateway.rememberPlannedRoute(created.id, route);
+          remembered = await gateway.rememberPlannedRoute(visitId, route);
         } catch {
           remembered = false;
         }
@@ -174,6 +330,9 @@ export function VisitPage({ gateway }: VisitPageProps) {
         } else {
           notices.push('Reittiä ei tallennettu, koska reittien tallennus suunnitelmaan ei ole vielä käytössä.');
         }
+      }
+      if (returnToCalendar('Käynti tallennettu', notices)) {
+        return;
       }
       setDraft(createEmptyDraft());
       setExtras(createEmptyPlanExtras());
@@ -223,6 +382,13 @@ export function VisitPage({ gateway }: VisitPageProps) {
     }
     if (tripSaved && info.ownRouteKey) {
       setRecordedOwnRoutes((current) => [...current, info.ownRouteKey]);
+    }
+    let title = 'Käynti merkitty toteutuneeksi';
+    if (editTarget && editTarget.kind === 'completed') {
+      title = 'Käynnin tiedot tallennettu';
+    }
+    if (returnToCalendar(title, notices)) {
+      return;
     }
     setCompletion(createEmptyCompletionDraft(new Date()));
     setPendingTrip(null);
@@ -289,6 +455,10 @@ export function VisitPage({ gateway }: VisitPageProps) {
   ): Promise<VisitErrorKind | null> {
     return submitCompletion(
       async () => {
+        if (editTarget && editTarget.kind === 'completed' && calendarGateway) {
+          await calendarGateway.updateVisit(editTarget.id, completedChanges(request));
+          return editTarget.id;
+        }
         const created = await gateway.createCompletedVisit(request);
         return created.id;
       },
@@ -332,7 +502,7 @@ export function VisitPage({ gateway }: VisitPageProps) {
         </Button>
       </div>
     );
-  } else if (!options) {
+  } else if (!options || isPrefilling) {
     content = <StatusBanner variant="loading" message="Ladataan tietoja…" />;
   } else if (confirmation) {
     content = (
@@ -402,21 +572,27 @@ export function VisitPage({ gateway }: VisitPageProps) {
     );
   }
 
+  // An edit keeps its form: another mode would save a new visit instead.
+  let pageTitle = 'Luo käynti';
+  let modeSelector = null;
+  if (editTarget) {
+    pageTitle = 'Muokkaa käyntiä';
+  } else {
+    modeSelector = <ModeSelector active={mode} onSelect={selectMode} />;
+  }
+
   return (
-    <div className="visit-page">
-      <div className="visit-heading">
-        <CalendarPlus aria-hidden="true" />
-        <div>
-          <h1>Luo käynti</h1>
-          <GoldSwoop className="visit-heading__swoop" />
+    <PageContainer header={<PageHeader title={pageTitle} icon={CalendarPlus} />}>
+      <div className="visit-page">
+        {modeSelector}
+        <Card as="div" padded className="visit-card">
+          {content}
+        </Card>
+        <div className="visit-page__decorations" aria-hidden="true">
+          <LilyDecoration variant="mobile-bottom-left" className="visit-page__lily visit-page__lily--left" />
+          <LilyDecoration variant="mobile-bottom-right" className="visit-page__lily visit-page__lily--right" />
         </div>
       </div>
-      <ModeSelector active={mode} onSelect={selectMode} />
-      <div className="visit-card">{content}</div>
-      <div className="visit-page__decorations" aria-hidden="true">
-        <LilyDecoration variant="mobile-bottom-left" className="visit-page__lily visit-page__lily--left" />
-        <LilyDecoration variant="mobile-bottom-right" className="visit-page__lily visit-page__lily--right" />
-      </div>
-    </div>
+    </PageContainer>
   );
 }

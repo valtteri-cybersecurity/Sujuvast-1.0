@@ -99,9 +99,9 @@
 }
 
 /*
- * The detailed view on a wide screen: Kesto and Tulos, then Kirjaa matka with its route and
- * the additional options, together above the note. From 1200px they sit in the two columns
- * of the client and the service, below one row with Kesto and Tulos.
+ * The detailed view on a wide screen: Kirjaa matka with its route and the additional options,
+ * together above the note. From 1200px they sit in the two columns of the client and the service.
+ * Kesto and Tulos sit with the times (visitPlanning.css).
  */
 /* A compact screen keeps its own layout: the parts inside the wrapper are laid out as parts of the form. */
 @media (max-width: 1023px) {
@@ -123,10 +123,6 @@
   .visit-plan__summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: var(--space-6);
-  }
-
-  .visit-plan__summary > .visit-summary {
-    grid-column: 1 / -1;
   }
 }
 
@@ -335,7 +331,7 @@
 .visit-moment__input {
   grid-column: 1;
   grid-row: 2;
-  min-height: 52px;
+  min-height: max(52px, var(--control-min-height));
 }
 
 .visit-moment__date > .form-field__error {
@@ -446,6 +442,39 @@
 
 .visit-pick__separator {
   display: none;
+}
+
+/*
+ * A narrow desktop keeps the completion in one column, as before: the day and the time of each
+ * moment need the whole width side by side.
+ */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .visit-complete .visit-form__selection {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A wide screen: larger visit cards with room for their names and times. */
+@media (min-width: 1024px) {
+  .visit-pick {
+    min-height: 4.5rem;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .visit-pick__icon,
+  .visit-pick__mark {
+    width: var(--icon-size-lg);
+    height: var(--icon-size-lg);
+  }
+
+  .visit-pick__title {
+    font-size: var(--font-size-md);
+  }
+
+  .visit-pick__meta {
+    font-size: var(--font-size-base);
+  }
 }
 
 /* The compact control is a visit-control field, as the selects of quick entry. */
@@ -563,8 +592,8 @@
   }
 
   /* The same headings as quick entry hides: they remain for screen readers. */
-  .visit-complete__visits > .visit-section__title,
-  .visit-complete__times > .visit-section__title {
+  .visit-complete__visits > .form-section__title,
+  .visit-complete__times > .form-section__title {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -679,23 +708,6 @@
 
   .visit-pick-menu__panel {
     padding: 4px 6px;
-  }
-}
-
-/*
- * The page frame sets overflow-x: hidden on both html and body, which makes body a scroll
- * container that never scrolls, so the sticky desktop sidebar scrolls away with a page taller
- * than the screen. Every visit mode can be taller than the screen: here body only clips, so the
- * sidebar stays in view from top to bottom. Where the sidebar cannot stay in view, such as a
- * whole-page capture, the column below it keeps the colour at the bottom of the sidebar.
- */
-@media (min-width: 1024px) {
-  body:has(.visit-planning, .visit-complete, .visit-trip-retry) {
-    overflow-x: clip;
-  }
-
-  .app-shell:has(.visit-planning, .visit-complete, .visit-trip-retry) {
-    background: linear-gradient(90deg, #5b0614 var(--sidebar-width), transparent var(--sidebar-width));
   }
 }
 
