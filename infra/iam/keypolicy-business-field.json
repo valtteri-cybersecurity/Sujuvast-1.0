@@ -1,0 +1,187 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "KeyAdministrationWithoutUse",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-key-admin"
+      },
+      "Action": [
+        "kms:DescribeKey",
+        "kms:GetKeyPolicy",
+        "kms:PutKeyPolicy",
+        "kms:GetKeyRotationStatus",
+        "kms:EnableKeyRotation",
+        "kms:ListResourceTags",
+        "kms:TagResource",
+        "kms:CancelKeyDeletion",
+        "kms:EnableKey"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "BreakGlassAdministrationWithoutUse",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-key-breakglass"
+      },
+      "Action": [
+        "kms:DescribeKey",
+        "kms:GetKeyPolicy",
+        "kms:PutKeyPolicy",
+        "kms:GetKeyRotationStatus",
+        "kms:EnableKeyRotation",
+        "kms:ListResourceTags",
+        "kms:TagResource",
+        "kms:CancelKeyDeletion",
+        "kms:ScheduleKeyDeletion",
+        "kms:DisableKey",
+        "kms:EnableKey"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "FoundationReadOnly",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "${FoundationOperatorRoleArn}"
+      },
+      "Action": [
+        "kms:DescribeKey",
+        "kms:GetKeyPolicy",
+        "kms:GetKeyRotationStatus",
+        "kms:ListResourceTags"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "UseApiBusiness",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-business"
+      },
+      "Action": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:app": "CareLog",
+          "kms:EncryptionContext:purpose": "business-field",
+          "aws:SourceVpc": "${VpcId}"
+        }
+      }
+    },
+    {
+      "Sid": "UseEnvelopeVerifierBusinessField",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-envelope-verifier-business-field"
+      },
+      "Action": [
+        "kms:Decrypt"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:app": "CareLog",
+          "kms:EncryptionContext:purpose": "business-field",
+          "aws:SourceVpc": "${VpcId}"
+        }
+      }
+    },
+    {
+      "Sid": "UseKeyMaintenance",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-maintenance"
+      },
+      "Action": [
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:app": "CareLog",
+          "kms:EncryptionContext:purpose": "business-field",
+          "aws:SourceVpc": "${VpcId}"
+        },
+        "Bool": {
+          "kms:ReEncryptOnSameKey": "true"
+        }
+      }
+    },
+    {
+      "Sid": "NoCryptoForAnyoneElse",
+      "Effect": "Deny",
+      "Principal": {
+        "AWS": "*"
+      },
+      "Action": [
+        "kms:Decrypt",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "kms:CreateGrant"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-business",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-envelope-verifier-business-field",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-maintenance"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CryptoOnlyFromTheStageVpc",
+      "Effect": "Deny",
+      "Principal": {
+        "AWS": "*"
+      },
+      "Action": [
+        "kms:Decrypt",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "kms:CreateGrant"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "aws:SourceVpc": "${VpcId}"
+        }
+      }
+    },
+    {
+      "Sid": "NoReEncryptToAnotherKey",
+      "Effect": "Deny",
+      "Principal": {
+        "AWS": "*"
+      },
+      "Action": [
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "kms:ReEncryptOnSameKey": "false"
+        }
+      }
+    }
+  ]
+}

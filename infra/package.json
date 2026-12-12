@@ -1,0 +1,13 @@
+{
+  "name": "sujuvast-infra",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck:modules": "tsc -p tsconfig.check.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "sst": "4.17.0",
+    "typescript": "5.9.3"
+  }
+}

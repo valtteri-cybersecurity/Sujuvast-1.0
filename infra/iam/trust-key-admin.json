@@ -1,0 +1,18 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "KeyAdminPermissionSetOnly",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${AccountId}:root"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": "arn:aws:iam::${AccountId}:role/aws-reserved/sso.amazonaws.com/${Region}/AWSReservedSSO_SujuvastKeyAdmin_*"
+        }
+      }
+    }
+  ]
+}

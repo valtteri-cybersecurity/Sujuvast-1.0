@@ -1,0 +1,19 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "GitHubActionsEnvironment",
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::${AccountId}:oidc-provider/token.actions.githubusercontent.com"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+          "token.actions.githubusercontent.com:sub": "repository_owner_id:${GitHubOwnerId}:repository_id:${GitHubRepositoryId}:environment:production:job_workflow_ref:valtteri-cybersecurity/CareLog/.github/workflows/cloud-deploy.yml@refs/heads/main"
+        }
+      }
+    }
+  ]
+}

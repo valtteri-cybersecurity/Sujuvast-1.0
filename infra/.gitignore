@@ -1,0 +1,6 @@
+node_modules/
+.sst/
+build/
+design/threat-model.md
+design/handover-agent-a.md
+design/handover-agent-b.md

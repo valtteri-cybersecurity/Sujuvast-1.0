@@ -1,0 +1,26 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AccountEmailOnly",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": [
+        "ses:SendEmail"
+      ],
+      "Resource": [
+        "${SesIdentityArn}",
+        "${SesConfigurationSetArn}"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:PrincipalAccount": "${AccountId}",
+          "ses:FromAddress": "no-reply@${WebDomain}"
+        },
+        "ArnEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-identity"
+        }
+      }
+    }
+  ]
+}

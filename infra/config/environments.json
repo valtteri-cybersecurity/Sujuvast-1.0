@@ -1,0 +1,205 @@
+{
+  "schemaVersion": 1,
+  "region": "eu-north-1",
+  "certificateRegion": "us-east-1",
+  "rootDomain": "sujuvast.fi",
+  "accountPlaceholderPrefix": "ACCOUNT_ID_",
+  "environments": {
+    "local": {
+      "aws": false,
+      "account": null,
+      "isolation": "workstation",
+      "runtimeMode": "development",
+      "webDomain": null,
+      "apiDomain": null,
+      "api": false,
+      "database": "local-postgresql",
+      "kmsKeys": [],
+      "syntheticDataOnly": true,
+      "demoContent": false,
+      "logRetentionDays": 0,
+      "removal": "none",
+      "protect": false,
+      "monthlyBudgetUsd": 0,
+      "deployFrom": [],
+      "apiThrottle": null,
+      "functionConcurrency": {},
+      "auroraMaxAcu": 0,
+      "network": null
+    },
+    "development": {
+      "aws": true,
+      "account": "ACCOUNT_ID_NONPROD",
+      "isolation": "nonprod-account",
+      "runtimeMode": "staging",
+      "webDomain": "dev.sujuvast.fi",
+      "apiDomain": "api.dev.sujuvast.fi",
+      "api": true,
+      "database": "per-stage",
+      "kmsKeys": [
+        "business-field",
+        "authenticator-seed"
+      ],
+      "syntheticDataOnly": true,
+      "demoContent": false,
+      "logRetentionDays": 7,
+      "removal": "remove",
+      "protect": false,
+      "monthlyBudgetUsd": 15,
+      "deployFrom": [
+        "workflow_dispatch:nonprod"
+      ],
+      "apiThrottle": {
+        "rateLimit": 5,
+        "burstLimit": 10
+      },
+      "functionConcurrency": {
+        "api-business": 10,
+        "api-identity": 5,
+        "api-activation": 2,
+        "scheduled-cleanup": 1,
+        "migrator": 1,
+        "key-maintenance": 1,
+        "envelope-verifier-business-field": 1,
+        "envelope-verifier-authenticator-seed": 1
+      },
+      "auroraMaxAcu": 1,
+      "network": {
+        "privateSubnetAzCount": 2,
+        "internetGateway": false,
+        "natGateway": false,
+        "ipv6Egress": false,
+        "interfaceEndpoints": [
+          "kms",
+          "email"
+        ],
+        "endpointAzCount": 1,
+        "dnsFirewall": "allowlist-only"
+      }
+    },
+    "test": {
+      "aws": true,
+      "account": "ACCOUNT_ID_NONPROD",
+      "isolation": "nonprod-account",
+      "runtimeMode": "staging",
+      "webDomain": "test.sujuvast.fi",
+      "apiDomain": "api.test.sujuvast.fi",
+      "api": true,
+      "database": "per-stage",
+      "kmsKeys": [
+        "business-field",
+        "authenticator-seed"
+      ],
+      "syntheticDataOnly": true,
+      "demoContent": false,
+      "logRetentionDays": 3,
+      "removal": "remove",
+      "protect": false,
+      "monthlyBudgetUsd": 10,
+      "deployFrom": [
+        "workflow_dispatch:nonprod"
+      ],
+      "apiThrottle": {
+        "rateLimit": 5,
+        "burstLimit": 10
+      },
+      "functionConcurrency": {
+        "api-business": 10,
+        "api-identity": 5,
+        "api-activation": 2,
+        "scheduled-cleanup": 1,
+        "migrator": 1,
+        "key-maintenance": 1,
+        "envelope-verifier-business-field": 1,
+        "envelope-verifier-authenticator-seed": 1
+      },
+      "auroraMaxAcu": 1,
+      "network": {
+        "privateSubnetAzCount": 2,
+        "internetGateway": false,
+        "natGateway": false,
+        "ipv6Egress": false,
+        "interfaceEndpoints": [
+          "kms",
+          "email"
+        ],
+        "endpointAzCount": 1,
+        "dnsFirewall": "allowlist-only"
+      }
+    },
+    "demo": {
+      "aws": true,
+      "account": "ACCOUNT_ID_DEMO",
+      "isolation": "demo-account",
+      "runtimeMode": null,
+      "webDomain": "demo.sujuvast.fi",
+      "apiDomain": null,
+      "api": false,
+      "database": "none",
+      "kmsKeys": [],
+      "syntheticDataOnly": true,
+      "demoContent": true,
+      "logRetentionDays": 0,
+      "removal": "remove",
+      "protect": false,
+      "monthlyBudgetUsd": 2,
+      "deployFrom": [
+        "workflow_dispatch:demo"
+      ],
+      "apiThrottle": null,
+      "functionConcurrency": {},
+      "auroraMaxAcu": 0,
+      "network": null
+    },
+    "production": {
+      "aws": true,
+      "account": "ACCOUNT_ID_PROD",
+      "isolation": "prod-account",
+      "runtimeMode": "production",
+      "webDomain": "sujuvast.fi",
+      "apiDomain": "api.sujuvast.fi",
+      "api": true,
+      "database": "per-stage",
+      "kmsKeys": [
+        "business-field",
+        "authenticator-seed"
+      ],
+      "syntheticDataOnly": false,
+      "demoContent": false,
+      "logRetentionDays": 30,
+      "removal": "retain",
+      "protect": true,
+      "monthlyBudgetUsd": 30,
+      "deployFrom": [
+        "workflow_dispatch:production+manual-approval"
+      ],
+      "apiThrottle": {
+        "rateLimit": 10,
+        "burstLimit": 20
+      },
+      "functionConcurrency": {
+        "api-business": 10,
+        "api-identity": 5,
+        "api-activation": 2,
+        "scheduled-cleanup": 1,
+        "migrator": 1,
+        "key-maintenance": 1,
+        "envelope-verifier-business-field": 1,
+        "envelope-verifier-authenticator-seed": 1
+      },
+      "auroraMaxAcu": 2,
+      "network": {
+        "privateSubnetAzCount": 2,
+        "internetGateway": false,
+        "natGateway": false,
+        "ipv6Egress": false,
+        "interfaceEndpoints": [
+          "kms",
+          "email"
+        ],
+        "endpointAzCount": 1,
+        "dnsFirewall": "allowlist-only"
+      }
+    }
+  }
+}

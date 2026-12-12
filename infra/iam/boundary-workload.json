@@ -1,0 +1,185 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "WorkloadMaximum",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "kms:GenerateDataKey",
+        "kms:Decrypt",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "ses:SendEmail",
+        "lambda:InvokeFunction"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceAccount": "${AccountId}"
+        }
+      }
+    },
+    {
+      "Sid": "WorkloadDatabaseLogin",
+      "Effect": "Allow",
+      "Action": [
+        "rds-db:connect"
+      ],
+      "Resource": "arn:aws:rds-db:${Region}:${AccountId}:dbuser:*/carelog_*"
+    },
+    {
+      "Sid": "WorkloadNetworkInterfaces",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DeleteNetworkInterface",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NoControlPlaneFromWorkloads",
+      "Effect": "Deny",
+      "NotAction": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "kms:GenerateDataKey",
+        "kms:Decrypt",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "ses:SendEmail",
+        "lambda:InvokeFunction",
+        "rds-db:connect",
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DeleteNetworkInterface",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OnlyApplicationDatabaseAccounts",
+      "Effect": "Deny",
+      "Action": [
+        "rds-db:connect"
+      ],
+      "NotResource": "arn:aws:rds-db:${Region}:${AccountId}:dbuser:*/carelog_*"
+    },
+    {
+      "Sid": "KmsOnlyWithApplicationContext",
+      "Effect": "Deny",
+      "Action": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "kms:EncryptionContext:app": "CareLog"
+        }
+      }
+    },
+    {
+      "Sid": "NoDsql",
+      "Effect": "Deny",
+      "Action": [
+        "dsql:*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "MigratorAccountOnlyForMigrator",
+      "Effect": "Deny",
+      "Action": [
+        "rds-db:connect"
+      ],
+      "Resource": "arn:aws:rds-db:${Region}:${AccountId}:dbuser:*/carelog_migrator",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-migrator"
+        }
+      }
+    },
+    {
+      "Sid": "ReEncryptOnlyForKeyMaintenance",
+      "Effect": "Deny",
+      "Action": [
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-maintenance"
+        }
+      }
+    },
+    {
+      "Sid": "EmailOnlyForIdentity",
+      "Effect": "Deny",
+      "Action": [
+        "ses:SendEmail"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-identity"
+        }
+      }
+    },
+    {
+      "Sid": "InvokeOnlyForRotationOrchestrator",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:InvokeFunction"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-rotation-orchestrator",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-scheduler-cleanup"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "NoReEncryptToAnotherKey",
+      "Effect": "Deny",
+      "Action": [
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Bool": {
+          "kms:ReEncryptOnSameKey": "false"
+        }
+      }
+    },
+    {
+      "Sid": "NoEniFromAnyFunctionCode",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DeleteNetworkInterface",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnLike": {
+          "lambda:SourceFunctionArn": "arn:aws:lambda:${Region}:${AccountId}:function:*"
+        }
+      }
+    }
+  ]
+}
