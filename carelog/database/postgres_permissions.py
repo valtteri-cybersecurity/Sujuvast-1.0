@@ -331,11 +331,12 @@ def check_app_table_columns(cursor, app_user, table):
     # table, so a table-wide grant is found as well.
     allowed_privileges = APP_COLUMN_PRIVILEGES[table]
 
+    # The system columns (xmin, ctid and the others, attnum < 0) are checked
+    # too: a column privilege can be granted on them, and none is allowed.
     cursor.execute("""
         SELECT a.attname
         FROM pg_attribute AS a
         WHERE a.attrelid = %s::regclass
-          AND a.attnum > 0
           AND NOT a.attisdropped
         ORDER BY a.attnum
     """, (table,))
@@ -382,6 +383,40 @@ def check_app_table_columns(cursor, app_user, table):
                 f"Application account has excessive privilege: "
                 f"{privilege} on {table}.{column}. Manual review required"
             )
+
+
+def check_app_system_columns(cursor, app_user, table, expected_privileges):
+    # A column privilege on a system column (xmin, ctid and the others,
+    # attnum < 0) is excessive unless the same privilege is allowed for the
+    # whole table. Used for the tables that are not checked column by column.
+    cursor.execute("""
+        SELECT a.attname
+        FROM pg_attribute AS a
+        WHERE a.attrelid = %s::regclass
+          AND a.attnum < 0
+        ORDER BY a.attnum
+    """, (table,))
+
+    columns = []
+
+    for row in cursor.fetchall():
+        columns.append(row[0])
+
+    for column in columns:
+        for privilege in COLUMN_PRIVILEGES:
+            if privilege in expected_privileges:
+                continue
+
+            cursor.execute(
+                "SELECT has_column_privilege(%s, %s, %s, %s)",
+                (app_user, table, column, privilege),
+            )
+
+            if cursor.fetchone()[0]:
+                raise RuntimeError(
+                    f"Application account has excessive privilege: "
+                    f"{privilege} on {table}.{column}. Manual review required"
+                )
 
 
 def check_app_users_columns(cursor, app_user):
@@ -577,6 +612,14 @@ def check_app_permissions(cursor, app_user):
     for table in APP_COLUMN_PRIVILEGES:
         if table in tables:
             check_app_table_columns(cursor, app_user, table)
+
+    # has_any_column_privilege() above sees only the user columns. The
+    # system columns of the other tables are checked here.
+    for table in tables:
+        if table not in APP_COLUMN_PRIVILEGES:
+            check_app_system_columns(
+                cursor, app_user, table, APP_TABLE_PRIVILEGES.get(table, ())
+            )
 
     check_app_view_permissions(cursor, app_user)
 
@@ -2896,12 +2939,13 @@ def check_runtime_view_permissions(cursor, role_user):
 def check_runtime_table_columns(cursor, role_user, table, allowed_columns_by_privilege):
     # Every column of the table must have exactly the listed column
     # privileges. has_column_privilege() is also true when the privilege is
-    # held for the whole table, so a table-wide grant is found as well.
+    # held for the whole table, so a table-wide grant is found as well. The
+    # system columns (xmin, ctid and the others, attnum < 0) are checked too:
+    # a column privilege can be granted on them, and none is allowed.
     cursor.execute("""
         SELECT a.attname
         FROM pg_attribute AS a
         WHERE a.attrelid = %s::regclass
-          AND a.attnum > 0
           AND NOT a.attisdropped
         ORDER BY a.attnum
     """, (table,))

@@ -173,6 +173,23 @@ def test_the_new_capabilities_are_registered():
             "GRANT DELETE ON account_fences TO {}",
             "excessive privilege: DELETE on account_fences",
         ),
+        # A system column is checked like any other column (F-R04, R03D-R3):
+        # a grant on it gives no secret, but it must never pass unnoticed
+        (
+            "operator",
+            "GRANT SELECT (xmin) ON users TO {}",
+            "excessive privilege: SELECT on users.xmin",
+        ),
+        (
+            "recovery",
+            "GRANT SELECT (ctid) ON password_credentials TO {}",
+            "excessive privilege: SELECT on password_credentials.ctid",
+        ),
+        (
+            "auth",
+            "GRANT REFERENCES (xmin) ON account_fences TO {}",
+            "excessive privilege: REFERENCES on account_fences.xmin",
+        ),
         # missing
         (
             "auth",

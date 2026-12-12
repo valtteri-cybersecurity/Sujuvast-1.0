@@ -481,6 +481,27 @@ def test_check_app_permissions_rejects_excessive_privileges(app_database, grant_
             "GRANT SELECT (revoked_at) ON session_revocations TO {}",
             "can read session_revocations.revoked_at",
         ),
+        # A system column is checked like any other column (F-R04, R03D-R3)
+        (
+            "GRANT SELECT (xmin) ON users TO {}",
+            "can read users.xmin",
+        ),
+        (
+            "GRANT SELECT (ctid) ON organization_memberships TO {}",
+            "can read organization_memberships.ctid",
+        ),
+        (
+            "GRANT REFERENCES (xmin) ON users TO {}",
+            "excessive privilege: REFERENCES on users.xmin",
+        ),
+        (
+            "GRANT SELECT (xmin) ON schema_migrations TO {}",
+            "excessive privilege: SELECT on schema_migrations.xmin",
+        ),
+        (
+            "GRANT REFERENCES (ctid) ON clients TO {}",
+            "excessive privilege: REFERENCES on clients.ctid",
+        ),
         (
             "GRANT UPDATE (auth_generation) ON sessions TO {}",
             "excessive privilege: UPDATE on sessions",
