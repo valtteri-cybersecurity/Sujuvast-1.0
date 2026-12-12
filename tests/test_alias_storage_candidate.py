@@ -415,3 +415,30 @@ def test_a_stored_protected_nickname_round_trips(alias_database):
         revision=3,
         protected=build_protected_nickname(lookup_digest=b"u" * 32),
     )
+
+
+# The validator refuses a weaker schema
+
+
+def test_the_validator_refuses_a_partial_unique_index(alias_database):
+    cursor = alias_database.cursor
+    cursor.execute("DROP INDEX " + alias_storage_candidate.UNIQUE_INDEX)
+    cursor.execute(
+        "CREATE UNIQUE INDEX " + alias_storage_candidate.UNIQUE_INDEX
+        + " ON clients (organization_id, alias_lookup_digest) WHERE archived_at IS NULL"
+    )
+    with pytest.raises(RuntimeError):
+        alias_storage_candidate.validate(cursor)
+
+
+def test_the_validator_refuses_a_check_without_a_not_null(alias_database):
+    cursor = alias_database.cursor
+    cursor.execute(
+        "ALTER TABLE clients DROP CONSTRAINT " + alias_storage_candidate.FIELDS_CHECK
+    )
+    cursor.execute(
+        "ALTER TABLE clients ADD CONSTRAINT " + alias_storage_candidate.FIELDS_CHECK
+        + " CHECK (profile_type IN ('person', 'alias'))"
+    )
+    with pytest.raises(RuntimeError):
+        alias_storage_candidate.validate(cursor)

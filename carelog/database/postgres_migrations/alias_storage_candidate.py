@@ -70,6 +70,7 @@ TYPE_CHECK = "chk_clients_profile_type"
 
 INDEX_ERROR = "Invalid index: uq_clients_alias_lookup"
 CHECK_ERROR = "Invalid constraint: chk_clients_profile_fields"
+KEY_TABLE_ERROR = "Invalid table: alias_lookup_keys"
 
 
 def _all_null(columns):
@@ -165,34 +166,67 @@ def upgrade(cursor):
     """)
 
 
+def required_check_parts():
+    # Parts that the row check must contain, as pg_get_constraintdef prints
+    # them. A check without one of them could let a broken alias row in.
+    parts = []
+    for column in ALIAS_COLUMNS:
+        parts.append(column + " IS NOT NULL")
+    for column in PERSON_COLUMNS:
+        parts.append(column + " IS NULL")
+    parts.append("nickname_aad_version >= 2")
+    parts.append("octet_length(alias_lookup_digest) = 32")
+    return parts
+
+
 def validate(cursor):
-    # Raises RuntimeError unless the unique index and the row check exist.
+    # Raises RuntimeError unless the unique index, the row check and the key
+    # table are exactly what upgrade() creates.
     cursor.execute(
         """
-        SELECT indexdef
-        FROM pg_indexes
-        WHERE schemaname = current_schema()
-          AND tablename = 'clients'
-          AND indexname = %s
+        SELECT i.indisunique, i.indisvalid, i.indpred IS NULL,
+               pg_get_indexdef(i.indexrelid)
+        FROM pg_index AS i
+        JOIN pg_class AS c ON c.oid = i.indexrelid
+        WHERE i.indrelid = 'clients'::regclass
+          AND c.relname = %s
         """,
         (UNIQUE_INDEX,),
     )
     rows = cursor.fetchall()
     if len(rows) != 1:
         raise RuntimeError(INDEX_ERROR)
-    if "UNIQUE" not in rows[0][0]:
+    unique, valid, not_partial, definition = rows[0]
+    # A partial index (for example only active rows) would free the
+    # nickname of an archived client; an invalid one checks nothing.
+    if unique is not True or valid is not True or not_partial is not True:
         raise RuntimeError(INDEX_ERROR)
-    if "(organization_id, alias_lookup_digest)" not in rows[0][0]:
+    if not definition.endswith("USING btree (organization_id, alias_lookup_digest)"):
         raise RuntimeError(INDEX_ERROR)
 
     cursor.execute(
         """
-        SELECT convalidated
+        SELECT pg_get_constraintdef(oid), convalidated
         FROM pg_constraint
         WHERE conrelid = 'clients'::regclass
           AND conname = %s
         """,
         (FIELDS_CHECK,),
     )
-    if cursor.fetchall() != [(True,)]:
+    rows = cursor.fetchall()
+    if len(rows) != 1 or rows[0][1] is not True:
         raise RuntimeError(CHECK_ERROR)
+    for part in required_check_parts():
+        if part not in rows[0][0]:
+            raise RuntimeError(CHECK_ERROR)
+
+    cursor.execute(
+        """
+        SELECT count(*)
+        FROM pg_constraint
+        WHERE conrelid = to_regclass('alias_lookup_keys')
+          AND contype = 'p'
+        """
+    )
+    if cursor.fetchone()[0] != 1:
+        raise RuntimeError(KEY_TABLE_ERROR)

@@ -10,6 +10,7 @@ import hashlib
 import logging
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from carelog.security.errors import EncryptedDataError
@@ -23,6 +24,7 @@ from carelog.services.exceptions import AliasNicknameTakenError
 from carelog.services.exceptions import AliasStorageUnavailableError
 from carelog.services.exceptions import CustomerProfileRefusedError
 from carelog.services.exceptions import InputValidationError
+from carelog.services.exceptions import TransactionRolledBackError
 from carelog.services.profile_gate import load_organization_profile_policy
 from carelog.services.profile_runtime import build_profile_resolver
 from tests.alias_support import FakeProtector
@@ -694,3 +696,119 @@ def test_the_store_gets_a_digest_of_the_normalized_key_not_of_the_display_form(
     for text in ("Hilma", "hilma", " Hilma "):
         assert hashlib.sha256(text.encode("utf-8")).digest() != stored.lookup_digest
         assert text.encode("utf-8") not in stored.payload
+
+
+# The key service is never called inside a transaction (review finding 2)
+
+
+class ConnectionWatchingProtector(FakeProtector):
+    """Records how many connections were open whenever it was called."""
+
+    def __init__(self, state):
+        super().__init__()
+        self.state = state
+        self.open_at_protect = []
+
+    def protect(self, **values):
+        self.open_at_protect.append(self.state["open"])
+        return super().protect(**values)
+
+
+@pytest.fixture
+def watched(monkeypatch, database):
+    state = {"open": 0}
+
+    def connect():
+        state["open"] = state["open"] + 1
+        return FakeConnection(database["log"])
+
+    def close(connection):
+        state["open"] = state["open"] - 1
+
+    monkeypatch.setattr(alias_clients, "get_postgres_connection", connect)
+    monkeypatch.setattr(FakeConnection, "close", close)
+    return state
+
+
+def test_create_and_rename_protect_with_no_connection_open(watched):
+    protector = ConnectionWatchingProtector(watched)
+    components = build_test_components(protector=protector)
+    client_id = alias_clients.add_alias_client(access(), {"nickname": "Eka"}, components)
+    alias_clients.update_alias_client(access(), client_id, {"nickname": "Toka"}, components)
+
+    assert protector.open_at_protect == [0, 0]
+    assert watched["open"] == 0
+
+
+def test_a_worker_is_refused_before_any_key_service_call(database):
+    database["role"] = "worker"
+    protector = ConnectionWatchingProtector({"open": 0})
+    components = build_test_components(protector=protector)
+
+    with pytest.raises(AdminRequiredError):
+        alias_clients.add_alias_client(access(), {"nickname": CANARY}, components)
+    with pytest.raises(AdminRequiredError):
+        alias_clients.update_alias_client(access(), 1, {"nickname": CANARY}, components)
+
+    assert protector.open_at_protect == []
+
+
+def test_refused_input_never_reaches_the_key_service(database):
+    protector = ConnectionWatchingProtector({"open": 0})
+    components = build_test_components(protector=protector)
+
+    with pytest.raises(InputValidationError):
+        alias_clients.add_alias_client(access(), {"nickname": "Koti"}, components)
+
+    assert protector.open_at_protect == []
+
+
+class RacingStore(FakeStore):
+    """Another change takes the next revision between the read and the write."""
+
+    def select(self, cursor, *, organization_id, client_id, for_update=False):
+        row = super().select(
+            cursor, organization_id=organization_id, client_id=client_id
+        )
+        if for_update and row is not None:
+            row["revision"] = row["revision"] + 1
+        return row
+
+
+def test_a_change_between_read_and_write_saves_nothing(database):
+    store = RacingStore()
+    components = build_test_components(store=store)
+    client_id = alias_clients.add_alias_client(access(), {"nickname": "Eka"}, components)
+    written = len(store.written)
+
+    with pytest.raises(TransactionRolledBackError):
+        alias_clients.update_alias_client(
+            access(), client_id, {"nickname": "Toka"}, components
+        )
+
+    assert len(store.written) == written
+
+
+class FlakyStore(FakeStore):
+    """The first insert ends in a certain rollback that the runner retries."""
+
+    def __init__(self):
+        super().__init__()
+        self.failures = 1
+
+    def insert(self, cursor, **values):
+        if self.failures > 0:
+            self.failures = self.failures - 1
+            raise psycopg.errors.SerializationFailure()
+        super().insert(cursor, **values)
+
+
+def test_a_retried_write_stores_the_same_envelope_without_new_key_calls(database):
+    store = FlakyStore()
+    protector = ConnectionWatchingProtector({"open": 0})
+    components = build_test_components(protector=protector, store=store)
+
+    alias_clients.add_alias_client(access(), {"nickname": CANARY}, components)
+
+    assert len(protector.open_at_protect) == 1
+    assert len(store.written) == 1

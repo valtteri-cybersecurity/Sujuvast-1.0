@@ -627,3 +627,29 @@ def test_only_an_accepted_nickname_has_a_key(value: object) -> None:
 def test_the_key_is_not_the_display_form() -> None:
     assert uniqueness_key("  Hilma ") == "hilma"
     assert validate_nickname("  Hilma ") == "Hilma"
+
+
+# The stored lookup digests depend on these exact keys. A failure here after
+# a Python upgrade means: reindex every alias client before deploying.
+UNIQUENESS_UNICODE_VERSION = "15.0.0"
+GOLDEN_KEYS = (
+    ("Hilma", "hilma"),
+    ("  HILMA  ", "hilma"),
+    ("Hilma   Esimerkki", "hilma esimerkki"),
+    ("\uff28\uff49\uff4c\uff4d\uff41", "hilma"),
+    ("S\u00e4\u00e4", "s\u00e4\u00e4"),
+    ("sa\u0308a\u0308", "s\u00e4\u00e4"),
+    ("\u00c5sa", "\u00e5sa"),
+    ("Stra\u00dfe", "strasse"),
+    ("\u0130lona", "i\u0307lona"),
+    ("\u2460 Hilma", "1 hilma"),
+)
+
+
+def test_the_unicode_version_of_the_uniqueness_rule_is_pinned() -> None:
+    assert unicodedata.unidata_version == UNIQUENESS_UNICODE_VERSION
+
+
+@pytest.mark.parametrize(("nickname", "key"), GOLDEN_KEYS)
+def test_golden_uniqueness_keys(nickname: str, key: str) -> None:
+    assert uniqueness_key(nickname) == key

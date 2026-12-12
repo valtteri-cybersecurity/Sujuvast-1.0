@@ -71,9 +71,11 @@ one version can be assigned in a later one, and a character can move between
 categories, so the accepted set can change with a Python upgrade. The explicit
 BLANK_CHARACTERS list does not depend on the version.
 
-The same nickname is allowed for several customers of one organization
-(UD-08, 10.12.2026). The nickname is no key, no identifier of a customer and
-no permission identifier: the internal client id identifies the customer.
+Two clients of one organization may not have the same nickname (owner
+decision of PROFILE-ALIAS-02, which replaces UD-08): uniqueness_key() below
+decides what "the same" means, and the database enforces it on the keyed
+lookup digest. The nickname is still no identifier of a customer and no
+permission identifier: the internal client id identifies the customer.
 
 Every other field is refused, including every person field (names, contact
 details, address, distance), so no personal field can be assigned to an alias
@@ -254,6 +256,13 @@ def uniqueness_key(nickname: object) -> str:
 
     The key is personal data. It is only the input of the keyed lookup digest
     and is never stored, logged or returned.
+
+    NFKC and case folding come from the Unicode database of the running
+    Python. A Python upgrade with another Unicode version can change the key
+    of a stored nickname, so its digest would no longer match and a duplicate
+    could be stored. tests/profiles/test_alias_rules.py pins the version and
+    golden keys: when they fail after an upgrade, every alias client of every
+    organization must be reindexed (a migration) before the upgrade goes out.
     """
     accepted = validate_nickname(nickname)
     folded = unicodedata.normalize("NFKC", accepted).casefold()

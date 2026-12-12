@@ -23,7 +23,10 @@ if a wrapped key row was moved to another organization. The full 32 bytes are
 stored.
 
 Rotation keeps uniqueness: the lookup key itself is long lived, and rotation
-of its key encryption key only rewraps it (key_rotation.py). The plaintext
+of its key encryption key only rewraps it, with the rewrap of the existing
+maintenance providers. The rotation targets (alias_lookup_keys and the
+nickname columns) are not yet listed in the rotation tooling; that belongs to
+the activation. The plaintext
 key, and so every digest, stays the same. Replacing the lookup key needs a
 reindex of every alias client of the organization behind a write gate, which
 Sujuvast 1.0 does not have; no code here replaces it.
@@ -31,6 +34,12 @@ Sujuvast 1.0 does not have; no code here replaces it.
 The digest is pseudonymous personal data: whoever holds the lookup key can
 test guesses of a nickname (nicknames have little entropy). It is never
 logged, returned by the API or put into an error.
+
+Known gap until activation: the KMS context of the lookup key has the
+deployment scope and the purpose, not the organization. The HMAC input binds
+the organization, so a key row copied to another organization gives no
+matching digest there, but the key still unwraps. The Security lead adds the
+organization id to the context in the same activation as AAD version 2.
 
 Not active yet. "alias-lookup-digest" is not in APPROVED_KEY_PURPOSES of
 key_management.py, so every key request with it is refused (fail closed)

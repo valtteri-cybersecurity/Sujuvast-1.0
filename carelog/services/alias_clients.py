@@ -175,6 +175,72 @@ def _to_alias_client(
     }
 
 
+def _prepare(
+    access,
+    components: AliasComponents,
+    operation: CustomerOperation,
+    fields: dict,
+    client_id: int | None,
+) -> dict:
+    """The short read transaction before a nickname is protected.
+
+    Authorizes the actor (an admin), resolves the profile, validates the
+    fields and reads what the AAD needs: a new client id, or the current
+    revision of the client. It holds no lock and the connection is closed
+    before any key service is called, so a slow key service never holds a
+    connection, a transaction or a row lock. The write transaction checks
+    everything again.
+    """
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_postgres_connection()
+        cursor = connection.cursor()
+
+        actor = authorize_read(cursor, access)
+
+        if not is_admin(actor):
+            raise AdminRequiredError("Only an admin can change clients")
+
+        organization_id = actor["organization_id"]
+        definition = _resolve(components, organization_id, operation)
+        accepted = _validate(definition, operation, fields)
+
+        if client_id is None:
+            client_id = components.store.reserve_client_id(cursor)
+            revision = FIRST_REVISION
+        else:
+            row = components.store.select(
+                cursor, organization_id=organization_id, client_id=client_id
+            )
+            if row is None:
+                return {"found": False}
+            revision = row["revision"] + 1
+
+    finally:
+        if cursor is not None:
+            cursor.close()
+
+        if connection is not None:
+            connection.close()
+
+    return {
+        "found": True,
+        "organization_id": organization_id,
+        "client_id": client_id,
+        "revision": revision,
+        "nickname": accepted["nickname"],
+    }
+
+
+def _check_same_organization(actor: dict, prepared: dict) -> None:
+    # The write transaction authorizes again; the organization of the access
+    # value is the same, so a difference means the state changed meanwhile.
+    if actor["organization_id"] != prepared["organization_id"]:
+        raise TransactionRolledBackError(REVISION_CONFLICT_ERROR)
+
+
 def add_alias_client(
     access, fields: dict, components: AliasComponents | None = None
 ) -> int:
@@ -184,35 +250,39 @@ def add_alias_client(
     if components is None:
         components = build_alias_components()
 
-    # One unit of work (N1). A retry protects the nickname again, with a new
-    # data key, as the envelope contract requires.
+    prepared = _prepare(access, components, CustomerOperation.CREATE, fields, None)
+
+    # The key service is called here, with no connection open. A retry of
+    # the write below stores this finished envelope again unchanged, which
+    # the envelope contract allows.
+    protected = _protect(
+        components,
+        prepared["organization_id"],
+        prepared["client_id"],
+        prepared["revision"],
+        prepared["nickname"],
+    )
+
+    # One unit of work (N1): the authorization, the profile and the
+    # uniqueness (the UNIQUE constraint) are decided again in it.
     def work(cursor):
         actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can add clients")
 
-        organization_id = actor["organization_id"]
-        definition = _resolve(components, organization_id, CustomerOperation.CREATE)
-        accepted = _validate(definition, CustomerOperation.CREATE, fields)
+        _check_same_organization(actor, prepared)
+        _resolve(components, actor["organization_id"], CustomerOperation.CREATE)
 
-        client_id = components.store.reserve_client_id(cursor)
-        protected = _protect(
-            components,
-            organization_id,
-            client_id,
-            FIRST_REVISION,
-            accepted["nickname"],
-        )
         components.store.insert(
             cursor,
-            organization_id=organization_id,
+            organization_id=actor["organization_id"],
             actor_id=actor["id"],
-            client_id=client_id,
-            revision=FIRST_REVISION,
+            client_id=prepared["client_id"],
+            revision=prepared["revision"],
             protected=protected,
         )
-        return client_id
+        return prepared["client_id"]
 
     return run_protected_transaction(get_postgres_connection, work)
 
@@ -322,45 +392,52 @@ def update_alias_client(
     if components is None:
         components = build_alias_components()
 
+    prepared = _prepare(access, components, CustomerOperation.UPDATE, fields, client_id)
+    if not prepared["found"]:
+        return False
+
+    # Protected for the next revision, with no connection open.
+    protected = _protect(
+        components,
+        prepared["organization_id"],
+        client_id,
+        prepared["revision"],
+        prepared["nickname"],
+    )
+
     def work(cursor):
         actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can update clients")
 
-        organization_id = actor["organization_id"]
-        definition = _resolve(components, organization_id, CustomerOperation.UPDATE)
-        accepted = _validate(definition, CustomerOperation.UPDATE, fields)
+        _check_same_organization(actor, prepared)
+        _resolve(components, actor["organization_id"], CustomerOperation.UPDATE)
+
         # The row is locked, so two changes cannot take the same revision.
         row = components.store.select(
             cursor,
-            organization_id=organization_id,
+            organization_id=actor["organization_id"],
             client_id=client_id,
             for_update=True,
         )
         if row is None:
             return False
 
-        revision = row["revision"] + 1
-        protected = _protect(
-            components,
-            organization_id,
-            client_id,
-            revision,
-            accepted["nickname"],
-        )
+        # Another change came between the read and this write: the envelope
+        # binds the old next revision, so nothing is saved and the client
+        # may repeat the request.
+        if row["revision"] + 1 != prepared["revision"]:
+            raise TransactionRolledBackError(REVISION_CONFLICT_ERROR)
 
         updated = components.store.update(
             cursor,
-            organization_id=organization_id,
+            organization_id=actor["organization_id"],
             actor_id=actor["id"],
             client_id=client_id,
-            revision=revision,
+            revision=prepared["revision"],
             protected=protected,
         )
-        # The row was locked and found above, so a refused write means that
-        # its revision changed meanwhile: nothing was saved, and the client
-        # may repeat the request.
         if not updated:
             raise TransactionRolledBackError(REVISION_CONFLICT_ERROR)
         return True
