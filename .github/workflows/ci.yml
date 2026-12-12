@@ -18,7 +18,11 @@ jobs:
   pytest:
     name: Python 3.12 / PostgreSQL 16
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Temporary limit for the full suite: four workers needed two hours on a
+    # developer machine and a hosted runner may be slower. The pytest step
+    # stops itself earlier (see below), so a slow run still prints its
+    # failures.
+    timeout-minutes: 300
 
     # Fresh, disposable database: never connects to a user's own database server.
     services:
@@ -26,6 +30,10 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_PASSWORD: carelog-ci-only-password
+          # Four workers may need 96 connections (see the pytest step). The
+          # default limit of 100 leaves one spare, so the disposable server
+          # is created with 200 (initdb -c, PostgreSQL 16).
+          POSTGRES_INITDB_ARGS: "-c max_connections=200"
         ports:
           - 5432:5432
         options: >-
@@ -62,6 +70,19 @@ jobs:
           docker exec ${{ job.services.postgres.id }}
           psql -U postgres -c "COMMENT ON DATABASE postgres IS 'carelog-disposable-test-server'"
 
+      # Four workers share the disposable server: every worker may open about
+      # 24 connections (see README.md).
+      # timeout sends SIGINT before the job limit, so pytest still prints the
+      # failures found so far instead of losing them to a cancelled job.
       - name: Run pytest
-        run: python -m pytest -v -rs
+        id: pytest
+        run: timeout --signal=INT --kill-after=120 280m python -m pytest -n 4 -v -rfEs
+
+      # The leftover audit is the only test that must run alone. It is
+      # deselected above and runs here, after the parallel run and its
+      # workers have ended, also when tests failed. After a run that was
+      # stopped by the time limit it is expected to report leftovers.
+      - name: Audit the test server for leftovers
+        if: ${{ !cancelled() && steps.pytest.outcome != 'skipped' }}
+        run: python -m pytest tests/test_parallel_isolation.py -v --audit-test-server-leftovers
 
