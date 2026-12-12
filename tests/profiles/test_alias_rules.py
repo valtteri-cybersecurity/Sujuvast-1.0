@@ -1,6 +1,6 @@
 """Tests for the alias profile validation rules (PROFILE-03, P3-04).
 
-They cover carelog/profiles/alias_rules.py: the nickname input rules, the
+They cover carelog/profiles/alias/alias_rules.py: the nickname input rules, the
 refusal of every other field, and that the rules hold no state and repeat no
 input. The tests use no database, network or environment variable.
 """
@@ -9,31 +9,31 @@ import unicodedata
 
 import pytest
 
-from carelog.profiles.alias_rules import ALIAS_FIELDS
-from carelog.profiles.alias_rules import BLANK_CHARACTERS
-from carelog.profiles.alias_rules import CHANGE_ERROR
-from carelog.profiles.alias_rules import FIELDS_TYPE_ERROR
-from carelog.profiles.alias_rules import INVALID_FIELD_ERROR
-from carelog.profiles.alias_rules import NICKNAME_CHARACTER_ERROR
-from carelog.profiles.alias_rules import NICKNAME_DIGITS_ERROR
-from carelog.profiles.alias_rules import NICKNAME_EMPTY_ERROR
-from carelog.profiles.alias_rules import NICKNAME_FIELD
-from carelog.profiles.alias_rules import NICKNAME_LENGTH_ERROR
-from carelog.profiles.alias_rules import NICKNAME_MAX_LENGTH
-from carelog.profiles.alias_rules import NICKNAME_NORMALIZATION_FORM
-from carelog.profiles.alias_rules import NICKNAME_REQUIRED_ERROR
-from carelog.profiles.alias_rules import NICKNAME_RESERVED_ERROR
-from carelog.profiles.alias_rules import NICKNAME_TYPE_ERROR
-from carelog.profiles.alias_rules import NO_FIELDS_ALLOWED_ERROR
-from carelog.profiles.alias_rules import OPERATION_NOT_VALIDATED_ERROR
-from carelog.profiles.alias_rules import OPERATION_TYPE_ERROR
-from carelog.profiles.alias_rules import AliasValidationRules
-from carelog.profiles.alias_rules import comparison_key
-from carelog.profiles.alias_rules import validate_nickname
+from carelog.profiles.alias.alias_rules import ALIAS_FIELDS
+from carelog.profiles.alias.alias_rules import BLANK_CHARACTERS
+from carelog.profiles.alias.alias_rules import CHANGE_ERROR
+from carelog.profiles.alias.alias_rules import FIELDS_TYPE_ERROR
+from carelog.profiles.alias.alias_rules import INVALID_FIELD_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_CHARACTER_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_DIGITS_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_EMPTY_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_FIELD
+from carelog.profiles.alias.alias_rules import NICKNAME_LENGTH_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_MAX_LENGTH
+from carelog.profiles.alias.alias_rules import NICKNAME_NORMALIZATION_FORM
+from carelog.profiles.alias.alias_rules import NICKNAME_REQUIRED_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_RESERVED_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_TYPE_ERROR
+from carelog.profiles.alias.alias_rules import NO_FIELDS_ALLOWED_ERROR
+from carelog.profiles.alias.alias_rules import OPERATION_NOT_VALIDATED_ERROR
+from carelog.profiles.alias.alias_rules import OPERATION_TYPE_ERROR
+from carelog.profiles.alias.alias_rules import AliasValidationRules
+from carelog.profiles.alias.alias_rules import comparison_key
+from carelog.profiles.alias.alias_rules import validate_nickname
 from carelog.profiles.definitions import ALIAS_OPERATIONS
 from carelog.profiles.definitions import NOT_IMPLEMENTED_ERROR
 from carelog.profiles.definitions import ProfileDefinition
-from carelog.profiles.person_profile import PERSON_FIELDS
+from carelog.profiles.business.person_profile import PERSON_FIELDS
 from carelog.profiles.profile_types import CustomerOperation
 from carelog.profiles.profile_types import ProfileAvailability
 from carelog.profiles.profile_types import ProfileType

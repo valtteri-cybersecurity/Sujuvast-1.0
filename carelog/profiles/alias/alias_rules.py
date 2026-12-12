@@ -3,8 +3,8 @@
 An alias customer has only an internal id and a nickname (UI term
 Kutsumanimi). These rules check the nickname. They do not store or encrypt
 it: the storage contract belongs to SEC-V1-05 (OD-A-21). The alias profile
-stays NOT_IMPLEMENTED in the runtime registry, because an implemented profile
-also needs an adapter, and the adapter needs that storage contract.
+stays NOT_IMPLEMENTED in the runtime registry until that contract exists,
+even though its rules and its adapter (adapter.py) do.
 
 Input rules of the nickname (PRIV-01 document 03 section 5.1, kept in force by
 PRIV-PROF-007 of document 20):
@@ -53,7 +53,8 @@ lets a user type a lookalike of the reserved word on purpose. A nickname may
 also start with a combining mark after stripping; it is stored as given and
 the user interface renders it.
 
-Order of the checks: (1) exact str type; (2) forbidden categories, blank
+Order of the checks: (1) exact str type and a raw input of at most
+NICKNAME_MAX_INPUT_LENGTH code points; (2) forbidden categories, blank
 characters and @ on the raw input, so nothing is hidden by a later step;
 (3) @ on the comparison key; (4) NFC normalization; (5) stripping;
 (6) visible character, length and digits on the stripped NFC value;
@@ -96,6 +97,11 @@ NICKNAME_NORMALIZATION_FORM = "NFC"
 ALIAS_FIELDS = (NICKNAME_FIELD,)
 
 NICKNAME_MAX_LENGTH = 60
+# The longest raw input that is looked at. The checks below read every
+# character several times and NFC reorders runs of combining marks, so an
+# unbounded input could use much processor time. The bound leaves room for a
+# decomposed spelling and surrounding whitespace of a 60 character nickname.
+NICKNAME_MAX_INPUT_LENGTH = 512
 NICKNAME_MAX_DIGITS = 4
 NICKNAME_RESERVED_WORD = "koti"
 NICKNAME_FORBIDDEN_CHARACTERS = ("@",)
@@ -187,6 +193,9 @@ def validate_nickname(value: object) -> str:
     """Return the accepted nickname in NFC, stripped of surrounding whitespace."""
     if type(value) is not str:
         _refuse(NICKNAME_TYPE_ERROR)
+
+    if len(value) > NICKNAME_MAX_INPUT_LENGTH:
+        _refuse(NICKNAME_LENGTH_ERROR)
 
     for character in value:
         if unicodedata.category(character) in FORBIDDEN_CATEGORIES:

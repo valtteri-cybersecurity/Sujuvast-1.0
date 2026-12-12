@@ -31,8 +31,8 @@ from carelog.profiles.errors import PROFILE_DENIED_ERROR
 from carelog.profiles.errors import ProfileDenialReason
 from carelog.profiles.errors import ProfileDeniedError
 from carelog.profiles.models import CustomerProfileRecord
-from carelog.profiles.person_profile import PersonProfileAdapter
-from carelog.profiles.person_profile import PersonValidationRules
+from carelog.profiles.business.person_profile import PersonProfileAdapter
+from carelog.profiles.business.person_profile import PersonValidationRules
 from carelog.profiles.policies import DEVELOPMENT_DEPLOYMENT_POLICY
 from carelog.profiles.policies import PRODUCTION_V1_DEPLOYMENT_POLICY
 from carelog.profiles.policies import OrganizationProfilePolicy
@@ -51,8 +51,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 NEW_SOURCE_FILES = (
     PROJECT_ROOT / "carelog" / "config" / "profile_policy.py",
-    PROJECT_ROOT / "carelog" / "profiles" / "person_profile.py",
-    PROJECT_ROOT / "carelog" / "profiles" / "alias_rules.py",
+    PROJECT_ROOT / "carelog" / "profiles" / "business" / "person_profile.py",
+    PROJECT_ROOT / "carelog" / "profiles" / "alias" / "alias_rules.py",
     PROJECT_ROOT / "carelog" / "services" / "profile_runtime.py",
 )
 NEW_TEST_FILES = (
@@ -605,8 +605,8 @@ print(json.dumps(loaded))
 # The profile modules load no carelog module outside carelog.profiles.
 PROFILE_PROBE = (
     """
-import carelog.profiles.alias_rules
-import carelog.profiles.person_profile
+import carelog.profiles.alias.alias_rules
+import carelog.profiles.business.person_profile
 
 allowed_names = ["carelog", "carelog.profiles"]
 allowed_prefixes = ["carelog.profiles"]
@@ -668,8 +668,8 @@ def imported_modules(tree: ast.AST) -> list:
 
 
 PROFILE_SOURCE_FILES = (
-    PROJECT_ROOT / "carelog" / "profiles" / "person_profile.py",
-    PROJECT_ROOT / "carelog" / "profiles" / "alias_rules.py",
+    PROJECT_ROOT / "carelog" / "profiles" / "business" / "person_profile.py",
+    PROJECT_ROOT / "carelog" / "profiles" / "alias" / "alias_rules.py",
 )
 RUNTIME_SOURCE_FILES = (
     PROJECT_ROOT / "carelog" / "config" / "profile_policy.py",

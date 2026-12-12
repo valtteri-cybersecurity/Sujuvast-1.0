@@ -4,8 +4,8 @@ Every refusal of the engine raises ProfileDeniedError with the same fixed
 message. The reason tells trusted server code which control refused, and it
 never contains an input value.
 
-The field validation rules of a profile (carelog/profiles/person_profile.py
-and carelog/profiles/alias_rules.py) raise ProfileFieldError. Its messages are
+The field validation rules of a profile (carelog/profiles/business/person_profile.py
+and carelog/profiles/alias/alias_rules.py) raise ProfileFieldError. Its messages are
 fixed texts that never contain an input value, and the person rules keep the
 exact texts of carelog/services/clients.py. The profile package must not
 import carelog.services, so it cannot raise InputValidationError itself. The

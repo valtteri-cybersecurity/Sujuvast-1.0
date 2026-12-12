@@ -756,13 +756,13 @@ import json
 import sys
 
 import carelog.profiles
-import carelog.profiles.alias_rules
+import carelog.profiles.alias.alias_rules
 import carelog.profiles.contracts
 import carelog.profiles.definitions
 import carelog.profiles.errors
 import carelog.profiles.immutability
 import carelog.profiles.models
-import carelog.profiles.person_profile
+import carelog.profiles.business.person_profile
 import carelog.profiles.policies
 import carelog.profiles.profile_types
 import carelog.profiles.registry
@@ -860,3 +860,56 @@ def test_reinitialized_record_keeps_its_organization_and_profile() -> None:
     resolver = make_resolver(DEVELOPMENT_DEPLOYMENT_POLICY)
     reason = denied_existing(resolver, PERSON, READ, record, full_grant())
     assert reason is ProfileDenialReason.RECORD_PROFILE_MISMATCH
+
+
+# Operations that name no single record
+
+
+def test_collection_operation_is_refused_by_the_production_policy() -> None:
+    resolver = ProfileResolver(
+        registry=ProfileRegistry((PERSON_DEFINITION,)),
+        deployment_policy=PRODUCTION_V1_DEPLOYMENT_POLICY,
+    )
+    with pytest.raises(ProfileDeniedError) as caught:
+        resolver.resolve_profile_operation(
+            requested_profile=PERSON,
+            operation=CustomerOperation.READ,
+            organization_id=ORGANIZATION_ID,
+            organization_policy=full_grant(),
+        )
+    assert caught.value.reason is ProfileDenialReason.NOT_ALLOWED_IN_DEPLOYMENT
+
+
+@pytest.mark.parametrize(
+    "operation", [CustomerOperation.CREATE, "read", None, ProfileType.PERSON]
+)
+def test_collection_operation_refuses_create_and_unknown_operations(
+    operation: object,
+) -> None:
+    resolver = ProfileResolver(
+        registry=ProfileRegistry((PERSON_DEFINITION,)),
+        deployment_policy=DEVELOPMENT_DEPLOYMENT_POLICY,
+    )
+    with pytest.raises(ProfileDeniedError) as caught:
+        resolver.resolve_profile_operation(
+            requested_profile=PERSON,
+            operation=operation,
+            organization_id=ORGANIZATION_ID,
+            organization_policy=full_grant(),
+        )
+    assert caught.value.reason is ProfileDenialReason.OPERATION_NOT_SUPPORTED
+
+
+def test_collection_operation_refuses_another_organizations_grant() -> None:
+    resolver = ProfileResolver(
+        registry=ProfileRegistry((PERSON_DEFINITION,)),
+        deployment_policy=DEVELOPMENT_DEPLOYMENT_POLICY,
+    )
+    with pytest.raises(ProfileDeniedError) as caught:
+        resolver.resolve_profile_operation(
+            requested_profile=PERSON,
+            operation=CustomerOperation.READ,
+            organization_id=OTHER_ORGANIZATION_ID,
+            organization_policy=full_grant(),
+        )
+    assert caught.value.reason is ProfileDenialReason.ORGANIZATION_MISMATCH

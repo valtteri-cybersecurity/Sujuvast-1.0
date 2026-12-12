@@ -24,7 +24,7 @@ There is no fallback: an invalid configuration raises ConfigurationError, and
 an unknown policy name never falls back to a policy or to the person profile.
 The alias profile stays NOT_IMPLEMENTED until the nickname storage contract of
 SEC-V1-05 exists, even though its validation rules exist
-(carelog/profiles/alias_rules.py). The industry of an organization is not an
+(carelog/profiles/alias/alias_rules.py). The industry of an organization is not an
 input of anything here.
 
 Nothing here is wired into a route or a service yet.
@@ -40,8 +40,8 @@ from carelog.config.profile_policy import get_profile_policy_name
 from carelog.profiles.definitions import ALIAS_OPERATIONS
 from carelog.profiles.definitions import PERSON_OPERATIONS
 from carelog.profiles.definitions import ProfileDefinition
-from carelog.profiles.person_profile import PersonProfileAdapter
-from carelog.profiles.person_profile import PersonValidationRules
+from carelog.profiles.business.person_profile import PersonProfileAdapter
+from carelog.profiles.business.person_profile import PersonValidationRules
 from carelog.profiles.policies import DEVELOPMENT_DEPLOYMENT_POLICY
 from carelog.profiles.policies import PRODUCTION_V1_DEPLOYMENT_POLICY
 from carelog.profiles.policies import DeploymentProfilePolicy
