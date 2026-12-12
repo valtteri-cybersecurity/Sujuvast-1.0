@@ -12,6 +12,12 @@ import './styles/calendar.css';
 import './styles/routes.css';
 import './styles/reports.css';
 
+// Only the static demo build loads the notice styles. The static mode check lets every other
+// build drop the import, so the demo class names never reach the production stylesheet.
+if (import.meta.env.MODE === 'demo') {
+  import('./styles/demo.css');
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

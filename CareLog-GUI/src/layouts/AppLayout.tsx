@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { BottomNavigation } from '../components/BottomNavigation';
+import { DemoNotice } from '../components/DemoNotice';
 import { DesktopSidebar } from '../components/DesktopSidebar';
 import { Header } from '../components/Header';
 import { MobileNavigation } from '../components/MobileNavigation';
@@ -124,6 +125,7 @@ export function AppLayout() {
       <div className="app-workspace">
         <TopBar onNavigate={handleNavigate} />
         <main id="main-content" className="app-page" tabIndex={-1}>
+          <DemoNotice />
           <LayoutNoticeContext.Provider value={statusMessage}>
             <Outlet context={outletContext} />
           </LayoutNoticeContext.Provider>

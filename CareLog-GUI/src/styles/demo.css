@@ -1,0 +1,15 @@
+/* Static demo build (npm run build:demo). main.tsx loads this file only in that build. */
+.demo-notice {
+  position: relative;
+  z-index: 8;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto var(--space-3);
+  padding: 2px 12px;
+  border: 1px solid var(--color-gold-500);
+  border-radius: 999px;
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  text-align: center;
+}

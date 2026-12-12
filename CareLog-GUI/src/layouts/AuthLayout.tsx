@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
+import { DemoNotice } from '../components/DemoNotice';
 import { DesktopSidebar } from '../components/DesktopSidebar';
 import { Header } from '../components/Header';
 import { LilyDecoration } from '../components/LilyDecoration';
@@ -51,6 +52,7 @@ export function AuthLayout() {
             mobileVariant="mobile-bottom-right"
             className="auth-page__lily auth-page__lily--bottom"
           />
+          <DemoNotice />
           {statusMessage}
           <Outlet />
         </main>
