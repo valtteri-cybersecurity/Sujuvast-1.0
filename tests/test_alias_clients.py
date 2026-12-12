@@ -19,6 +19,7 @@ from carelog.services import alias_clients
 from carelog.services.alias_protection import ProtectedNickname
 from carelog.services.alias_protection import UnavailableAliasClientStore
 from carelog.services.alias_protection import UnavailableNicknameProtector
+from carelog.services.authorization import CommitUnknownError
 from carelog.services.exceptions import AdminRequiredError
 from carelog.services.exceptions import AliasNicknameTakenError
 from carelog.services.exceptions import AliasStorageUnavailableError
@@ -812,3 +813,90 @@ def test_a_retried_write_stores_the_same_envelope_without_new_key_calls(database
 
     assert len(protector.open_at_protect) == 1
     assert len(store.written) == 1
+
+
+# An unknown commit result never lets a repeated request store a duplicate
+
+
+class CommitFailsOnce(FakeConnection):
+    """The commit reaches the store but its result is lost once."""
+
+    failures = [1]
+
+    def commit(self):
+        super().commit()
+        if CommitFailsOnce.failures[0] > 0:
+            CommitFailsOnce.failures[0] = CommitFailsOnce.failures[0] - 1
+            raise psycopg.OperationalError("synthetic lost commit")
+
+
+def test_a_repeat_after_an_unknown_commit_result_is_refused(monkeypatch, database):
+    log = database["log"]
+
+    def connect():
+        return CommitFailsOnce(log)
+
+    monkeypatch.setattr(alias_clients, "get_postgres_connection", connect)
+    store = FakeStore()
+    components = build_test_components(store=store)
+
+    with pytest.raises(CommitUnknownError):
+        alias_clients.add_alias_client(access(), {"nickname": CANARY}, components)
+
+    # The client repeats the request: the stored nickname refuses it.
+    with pytest.raises(AliasNicknameTakenError):
+        alias_clients.add_alias_client(access(), {"nickname": CANARY}, components)
+    assert len(store.rows) == 1
+
+
+# Unicode edge cases of the uniqueness rule through the service
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("ﬁona", "fiona"),
+        ("René", "René"),
+        ("Οδός", "οδόσ"),
+        ("Åsa", "Åsa"),
+        ("Hilma　Esimerkki", "hilma esimerkki"),
+    ],
+    ids=["ligature", "combining-acute", "greek-final-sigma", "ring-above", "ideographic-space"],
+)
+def test_equivalent_unicode_spellings_collide(database, first, second):
+    components = build_test_components()
+    alias_clients.add_alias_client(access(), {"nickname": first}, components)
+
+    with pytest.raises(AliasNicknameTakenError):
+        alias_clients.add_alias_client(access(), {"nickname": second}, components)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Hilma", "Нilma"),
+        ("Sara", "Särä"),
+        ("Koira", "Koira 2"),
+        ("Ilona", "ılona"),
+    ],
+    ids=["cyrillic-homoglyph", "umlauts", "suffix", "dotless-i"],
+)
+def test_distinct_nicknames_do_not_collide(database, first, second):
+    components = build_test_components()
+    alias_clients.add_alias_client(access(), {"nickname": first}, components)
+
+    assert alias_clients.add_alias_client(access(), {"nickname": second}, components)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Hil​ma", "Hil‍ma", "Hilma‮", "ㅤ", "Hil\u0000ma", "Hilma "],
+    ids=["zero-width-space", "zero-width-joiner", "bidi-override", "hangul-filler", "nul", "line-separator"],
+)
+def test_invisible_and_control_characters_are_refused(database, value):
+    store = FakeStore()
+    with pytest.raises(InputValidationError):
+        alias_clients.add_alias_client(
+            access(), {"nickname": value}, build_test_components(store=store)
+        )
+    assert store.written == []
