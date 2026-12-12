@@ -68,6 +68,7 @@ FORBIDDEN = {"detail": "Forbidden"}
 INVALID_INPUT = {"detail": "Invalid input"}
 
 MISSING_ID = 9_999_999
+ALIAS_ROUTE_PREFIX = "/api/v1/alias-clients"
 UNKNOWN_ORGANIZATION = 2_000_000
 
 PATH_KIND_NAMES = (
@@ -861,7 +862,11 @@ def test_safe_methods_need_no_csrf_and_do_not_change_anything(world):
     results = run_cases(alice, get_cases, world.org["A"], csrf=False, origin=False)
 
     for case, response in results:
-        assert response.status_code in (200, 404), describe(case)
+        if case.template.startswith(ALIAS_ROUTE_PREFIX):
+            # The alias profile is not available yet: a member gets 403.
+            assert response.status_code == 403, describe(case)
+        else:
+            assert response.status_code in (200, 404), describe(case)
     assert take_snapshot(world.env.cursor) == before
 
 
