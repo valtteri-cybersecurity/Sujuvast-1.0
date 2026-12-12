@@ -177,15 +177,14 @@ def build_local_runtime_parts(
     environ: Mapping[str, str] | None = None,
     *,
     connect_for: Callable | None = None,
-    definer_role: str = postgres_permissions.DEFINER_ROLE,
 ) -> dict:
     """Return the keyword arguments of a SecurityRuntime for local work.
 
     The caller adds allowed_origins and builds the runtime. Raises
     ConfigurationError in production, in staging, with an unreadable mode and
     when any account fails its check. connect_for(capability) returns the
-    connection factory of a capability; only tests pass it and definer_role,
-    to use the disposable accounts of the test server.
+    connection factory of a capability; only tests pass it, to use the
+    disposable accounts of the test server.
     """
     if environ is None:
         environ = os.environ
@@ -199,7 +198,7 @@ def build_local_runtime_parts(
             connects[capability] = connect_for(capability)
 
     for capability in LOCAL_CAPABILITIES:
-        check_capability_account(connects[capability], capability, definer_role)
+        check_capability_account(connects[capability], capability)
 
     keyring = DevKeyring(environment=mode, keys=_new_keys())
     key_provider = DevKeyProvider(keyring=keyring)
@@ -251,9 +250,7 @@ def build_local_runtime_parts(
     }
 
 
-def check_capability_account(
-    connect: Callable, capability: str, definer_role: str = postgres_permissions.DEFINER_ROLE
-) -> None:
+def check_capability_account(connect: Callable, capability: str) -> None:
     """Check one capability account on its own connection, or raise.
 
     The account is the one that the factory logs in as (current_user), so a
@@ -267,9 +264,7 @@ def check_capability_account(
             with connection.cursor() as cursor:
                 cursor.execute("SELECT current_user")
                 role_user = cursor.fetchone()[0]
-                postgres_permissions.check_runtime_permissions(
-                    cursor, role_user, capability, definer_role=definer_role
-                )
+                postgres_permissions.check_runtime_permissions(cursor, role_user, capability)
             passed = True
         finally:
             connection.rollback()

@@ -188,6 +188,23 @@ def test_a_failed_connection_is_the_fixed_check_error():
     assert raised.value.__context__ is None
 
 
+def use_test_definer_role(monkeypatch, create_role):
+    # The production code always checks against the production definer role
+    # (a static test keeps it so). The disposable definer role of the test
+    # server is given here, around the real check.
+    check = local_runtime.postgres_permissions.check_runtime_permissions
+    definer_role = create_role.definer_roles[0]
+
+    def check_with_test_definer(cursor, role_user, capability):
+        return check(cursor, role_user, capability, definer_role=definer_role)
+
+    monkeypatch.setattr(
+        local_runtime.postgres_permissions,
+        "check_runtime_permissions",
+        check_with_test_definer,
+    )
+
+
 def make_role_set(create_role):
     connects = {}
     roles = {}
@@ -206,11 +223,8 @@ def test_the_runtime_is_built_from_checked_accounts(monkeypatch, runtime_roles):
     def connect_for(capability):
         return connects[capability]
 
-    parts = local_runtime.build_local_runtime_parts(
-        {},
-        connect_for=connect_for,
-        definer_role=create_role.definer_roles[0],
-    )
+    use_test_definer_role(monkeypatch, create_role)
+    parts = local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
     runtime = SecurityRuntime(allowed_origins=(), **parts)
 
     assert runtime.lifecycle is not None
@@ -236,10 +250,9 @@ def test_a_factory_that_logs_in_as_another_capability_is_refused(
             return connects["mfa"]
         return connects[capability]
 
+    use_test_definer_role(monkeypatch, create_role)
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts(
-            {}, connect_for=connect_for, definer_role=create_role.definer_roles[0]
-        )
+        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR
 
@@ -260,9 +273,8 @@ def test_an_account_with_an_excess_privilege_is_refused(
     def connect_for(capability):
         return connects[capability]
 
+    use_test_definer_role(monkeypatch, create_role)
     with pytest.raises(ConfigurationError) as raised:
-        local_runtime.build_local_runtime_parts(
-            {}, connect_for=connect_for, definer_role=create_role.definer_roles[0]
-        )
+        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR

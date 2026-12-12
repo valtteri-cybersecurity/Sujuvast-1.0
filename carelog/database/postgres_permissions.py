@@ -626,6 +626,7 @@ def check_app_permissions(cursor, app_user):
     # The application never executes a definer function of the activation
     # boundary and cannot use their schema (v024).
     check_definer_function_access(cursor, app_user, (), "Application account")
+    check_other_definer_functions(cursor, app_user, "Application account")
     check_large_object_functions(cursor, app_user, "Application account")
 
     # Identity columns do not need sequence privileges. Changing a sequence
@@ -2324,6 +2325,32 @@ def apply_definer_permissions(
             connection.close()
 
 
+def check_other_definer_functions(cursor, role_user, label):
+    # A SECURITY DEFINER function outside the definer schema runs with the
+    # rights of its owner. The accounts never execute one: the trigger
+    # functions of the note history are revoked from PUBLIC, and a new
+    # function would get EXECUTE for PUBLIC by default. has_function_privilege()
+    # includes grants to PUBLIC and inherited grants (F-R04, R03D-R3).
+    cursor.execute("""
+        SELECT n.nspname, p.proname
+        FROM pg_proc AS p
+        JOIN pg_namespace AS n
+          ON n.oid = p.pronamespace
+        WHERE p.prosecdef
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema', %s)
+          AND has_function_privilege(%s, p.oid, 'EXECUTE')
+        ORDER BY n.nspname, p.proname, p.oid
+    """, (DEFINER_SCHEMA, role_user))
+
+    row = cursor.fetchone()
+
+    if row is not None:
+        raise RuntimeError(
+            f"{label} has excessive privilege: EXECUTE on security definer "
+            f"function {row[0]}.{row[1]}. Manual review required"
+        )
+
+
 def check_definer_function_access(cursor, role_user, allowed_functions, label):
     # Every function of the definer schema: EXECUTE only for the allowed
     # ones, and USAGE on the schema only if one is allowed. CREATE on the
@@ -2991,6 +3018,7 @@ def check_runtime_permissions(cursor, role_user, capability, *, definer_role=DEF
     check_runtime_default_privileges(cursor, role_user)
     check_exact_table_privileges(cursor, role_user, privileges_by_table)
     check_definer_function_access(cursor, role_user, functions, "Runtime account")
+    check_other_definer_functions(cursor, role_user, "Runtime account")
 
     # A capability that executes a definer function sends a raw token as a
     # bind parameter: the functions must be the reviewed ones (attributes,
