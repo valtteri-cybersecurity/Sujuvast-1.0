@@ -481,6 +481,27 @@ def test_check_app_permissions_rejects_excessive_privileges(app_database, grant_
             "GRANT SELECT (revoked_at) ON session_revocations TO {}",
             "can read session_revocations.revoked_at",
         ),
+        # A system column is checked like any other column (F-R04, R03D-R3)
+        (
+            "GRANT SELECT (xmin) ON users TO {}",
+            "can read users.xmin",
+        ),
+        (
+            "GRANT SELECT (ctid) ON organization_memberships TO {}",
+            "can read organization_memberships.ctid",
+        ),
+        (
+            "GRANT REFERENCES (xmin) ON users TO {}",
+            "excessive privilege: REFERENCES on users.xmin",
+        ),
+        (
+            "GRANT SELECT (xmin) ON schema_migrations TO {}",
+            "excessive privilege: SELECT on schema_migrations.xmin",
+        ),
+        (
+            "GRANT REFERENCES (ctid) ON clients TO {}",
+            "excessive privilege: REFERENCES on clients.ctid",
+        ),
         (
             "GRANT UPDATE (auth_generation) ON sessions TO {}",
             "excessive privilege: UPDATE on sessions",
@@ -494,6 +515,32 @@ def test_check_app_permissions_rejects_wrong_user_privileges(app_database, chang
 
     with pytest.raises(RuntimeError, match=message):
         postgres_permissions.check_app_permissions(cursor, app_user)
+
+
+def test_check_app_permissions_rejects_a_definer_function_that_public_can_execute(
+    app_database,
+):
+    # F-R04 (R03D-R3): a SECURITY DEFINER function outside the definer schema
+    # gets EXECUTE for PUBLIC by default, so every account could run it with
+    # the rights of its owner
+    cursor, app_user, connect_as_app = app_database
+    postgres_permissions.grant_app_permissions(cursor, app_user, get_table_owner(cursor))
+    cursor.execute("""
+        CREATE FUNCTION public.unreviewed_definer() RETURNS integer
+        LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog
+        AS 'SELECT 1'
+    """)
+
+    with pytest.raises(
+        RuntimeError,
+        match="EXECUTE on security definer function public.unreviewed_definer",
+    ):
+        postgres_permissions.check_app_permissions(cursor, app_user)
+
+    # Revoked from PUBLIC, as the trigger functions of the note history are,
+    # the function is not executable and the check passes
+    cursor.execute("REVOKE ALL ON FUNCTION public.unreviewed_definer() FROM PUBLIC")
+    postgres_permissions.check_app_permissions(cursor, app_user)
 
 
 def test_app_account_cannot_write_any_column_of_users(app_database, app_users):

@@ -173,6 +173,33 @@ def test_the_new_capabilities_are_registered():
             "GRANT DELETE ON account_fences TO {}",
             "excessive privilege: DELETE on account_fences",
         ),
+        # A system column is checked like any other column (F-R04, R03D-R3):
+        # a grant on it gives no secret, but it must never pass unnoticed
+        (
+            "operator",
+            "GRANT SELECT (xmin) ON users TO {}",
+            "excessive privilege: SELECT on users.xmin",
+        ),
+        (
+            "recovery",
+            "GRANT SELECT (ctid) ON password_credentials TO {}",
+            "excessive privilege: SELECT on password_credentials.ctid",
+        ),
+        (
+            "auth",
+            "GRANT REFERENCES (xmin) ON account_fences TO {}",
+            "excessive privilege: REFERENCES on account_fences.xmin",
+        ),
+        # F-R04 (R03D-R3): a definer function outside the definer schema
+        (
+            "activation",
+            "CREATE FUNCTION public.unreviewed_definer() RETURNS integer "
+            "LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog "
+            "AS 'SELECT 1'; "
+            "REVOKE ALL ON FUNCTION public.unreviewed_definer() FROM PUBLIC; "
+            "GRANT EXECUTE ON FUNCTION public.unreviewed_definer() TO {}",
+            "EXECUTE on security definer function public.unreviewed_definer",
+        ),
         # missing
         (
             "auth",

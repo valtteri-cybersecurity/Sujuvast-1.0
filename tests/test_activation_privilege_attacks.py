@@ -1437,6 +1437,8 @@ def call_step(setting, step, state, activation_factory, verifier_factory):
             runtime.session_policy,
             env.clock,
             verifier_connect=verifier_factory,
+            token_limiter=new_limiter(),
+            source=make_source(),
         )
     return account_activation.complete_activation(
         state.process_text,
@@ -1452,6 +1454,7 @@ def call_step(setting, step, state, activation_factory, verifier_factory):
         runtime.session_policy,
         clock=env.clock,
         verifier_connect=verifier_factory,
+        token_limiter=new_limiter(),
     )
 
 
@@ -1897,6 +1900,8 @@ def test_the_process_reads_with_a_verifier_connection_of_the_activation_role_are
             env.runtime.session_policy,
             env.clock,
             verifier_connect=activation_login_again,
+            token_limiter=new_limiter(),
+            source=make_source(),
         )
     assert started.value.code == UNAVAILABLE_DATABASE
 
@@ -1915,6 +1920,7 @@ def test_the_process_reads_with_a_verifier_connection_of_the_activation_role_are
             env.runtime.session_policy,
             clock=env.clock,
             verifier_connect=activation_login_again,
+            token_limiter=new_limiter(),
         )
     assert completed.value.code == UNAVAILABLE_DATABASE
     assert state_of(env) == before
@@ -3018,6 +3024,8 @@ def test_a_closed_process_is_still_refused_by_begin_and_complete(setting, event)
         env.runtime.session_policy,
         env.clock,
         verifier_connect=env.connect_verifier,
+        token_limiter=new_limiter(),
+        source=make_source(),
     )
     assert started.reason == account_activation.START_REFUSED
 
@@ -3035,6 +3043,7 @@ def test_a_closed_process_is_still_refused_by_begin_and_complete(setting, event)
         env.runtime.session_policy,
         clock=env.clock,
         verifier_connect=env.connect_verifier,
+        token_limiter=new_limiter(),
     )
     assert completed.reason == account_activation.REASON_REFUSED
     assert completed.code_set is None

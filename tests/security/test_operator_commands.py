@@ -341,6 +341,49 @@ def test_grant_records_the_reference_and_refuses_a_second_grant(env):
     ) >= 1
 
 
+def test_a_grant_writes_the_platform_guard_before_the_account_fence(env, monkeypatch):
+    # F-R04: a bootstrap counts the unrevoked permissions under the platform
+    # guard, so a grant writes the same row first. Without the common row a
+    # bootstrap and a grant could both commit (also on an optimistic
+    # database, where nothing waits).
+    insert_active_identity(env.cursor, "guarded.grantee@example.com", False)
+    order = []
+    lock_guard = operator_commands._lock_guard
+    bump_fence = operator_commands.bump_account_fence
+
+    def record_guard(cursor):
+        order.append("guard")
+        return lock_guard(cursor)
+
+    def record_fence(cursor, user_id):
+        order.append("fence")
+        return bump_fence(cursor, user_id)
+
+    monkeypatch.setattr(operator_commands, "_lock_guard", record_guard)
+    monkeypatch.setattr(operator_commands, "bump_account_fence", record_fence)
+    guard_before = env.scalar("SELECT guard_version FROM platform_guard")
+
+    granted = env.commands.grant_platform_permission(
+        REFERENCE, "guarded.grantee@example.com", "organization-provisioning"
+    )
+
+    assert (granted.code, granted.exit_code) == ("done", 0)
+    assert order == ["guard", "fence"]
+    assert env.scalar("SELECT guard_version FROM platform_guard") == guard_before + 1
+
+
+def test_a_grant_fails_closed_when_the_platform_guard_row_is_missing(env):
+    insert_active_identity(env.cursor, "unguarded.grantee@example.com", False)
+    env.cursor.execute("DELETE FROM platform_guard")
+
+    refused = env.commands.grant_platform_permission(
+        REFERENCE, "unguarded.grantee@example.com", "organization-provisioning"
+    )
+
+    assert (refused.code, refused.exit_code, refused.ids) == ("unavailable", 4, ())
+    assert env.scalar("SELECT COUNT(*) FROM platform_permissions") == 0
+
+
 def test_grant_needs_an_active_identity_that_exists(env):
     insert_pending_identity(env.cursor, "pending.person@example.com")
     deactivated = insert_active_identity(env.cursor, "gone@example.com", False)
@@ -710,12 +753,14 @@ SHORT_LOCK_TIMEOUT_MS = 300
 LOCK_NOT_AVAILABLE = "55P03"
 GUARD_COMMANDS = (
     "bootstrap-platform-user",
+    "grant-platform-permission",
     "deactivate-account",
     "revoke-invitation",
     "quarantine-lifecycle-after-restore",
     "provision-recovery-digest-key",
 )
 LEAVING_EMAIL = "bounded.leaver@example.com"
+GRANTEE_EMAIL = "bounded.grantee@example.com"
 BOOTSTRAP_EMAIL = "bounded.first@example.com"
 
 
@@ -767,6 +812,8 @@ def prepare_guard_command(env, command):
     # for revoke-invitation, otherwise None.
     if command == "deactivate-account":
         insert_active_identity(env.cursor, LEAVING_EMAIL, False)
+    if command == "grant-platform-permission":
+        insert_active_identity(env.cursor, GRANTEE_EMAIL, False)
     if command == "revoke-invitation":
         invitation_id, digest = insert_invitation(
             env.cursor, kind="bootstrap", email=BOOTSTRAP_EMAIL, operator_reference=REFERENCE
@@ -780,6 +827,10 @@ def run_guard_command(env, command, invitation_id):
         return env.commands.bootstrap_platform_user(REFERENCE, BOOTSTRAP_EMAIL)
     if command == "deactivate-account":
         return env.commands.deactivate_account(REFERENCE, LEAVING_EMAIL)
+    if command == "grant-platform-permission":
+        return env.commands.grant_platform_permission(
+            REFERENCE, GRANTEE_EMAIL, "organization-provisioning"
+        )
     if command == "revoke-invitation":
         return env.commands.revoke_invitation(REFERENCE, invitation_id)
     if command == "quarantine-lifecycle-after-restore":
@@ -826,11 +877,12 @@ def test_a_command_behind_a_held_platform_guard_is_unavailable_and_runs_later(
     assert guard_lock.sqlstates == [LOCK_NOT_AVAILABLE]
 
 
-# THE COMMANDS WITHOUT THE GUARD (SEC-V1-04D-R1B, F-04D-5)
+# THE ACCOUNT FENCE COMMANDS (SEC-V1-04D-R1B, F-04D-5)
 #
-# The grant and the revocation of a platform permission and the reactivation
-# take the account fences only. They bound their lock waits in the same way:
-# the owner holds the account fence of the target in an open transaction, as a
+# The revocation of a platform permission and the reactivation take the
+# account fences only; the grant takes the platform guard first and then the
+# account fence (F-R04). They bound their lock waits in the same way: the
+# owner holds the account fence of the target in an open transaction, as a
 # definer call left open would, and the command ends after one bounded wait.
 
 FENCE_COMMANDS = (
@@ -891,6 +943,11 @@ def test_a_command_behind_a_held_account_fence_is_unavailable_and_runs_later(
     messages = env.provider.messages
     before = database_snapshot(env.cursor)
 
+    # Only the grant takes the platform guard, once per run
+    guard_calls = 0
+    if command == "grant-platform-permission":
+        guard_calls = 1
+
     holder = hold_account_fence_row(env, connect_to_test_postgres, user_id)
     try:
         refused = run_fence_command(env, command)
@@ -898,11 +955,11 @@ def test_a_command_behind_a_held_account_fence_is_unavailable_and_runs_later(
         holder.rollback()
         holder.close()
 
-    # The fixed result without ids, after one bounded wait and no retry; the
-    # platform guard is not taken by these commands
+    # The fixed result without ids, after one bounded wait and no retry
     assert (refused.code, refused.exit_code, refused.ids) == ("unavailable", 4, ())
     assert timeouts.values == [SHORT_LOCK_TIMEOUT_MS]
-    assert guard_lock.calls == 0
+    assert guard_lock.calls == guard_calls
+    assert guard_lock.sqlstates == []
     # Nothing was written and nothing was sent
     assert changed_tables(before, database_snapshot(env.cursor)) == []
     assert env.provider.messages == messages
@@ -911,7 +968,7 @@ def test_a_command_behind_a_held_account_fence_is_unavailable_and_runs_later(
 
     assert (done.code, done.exit_code) == ("done", 0)
     assert timeouts.values == [SHORT_LOCK_TIMEOUT_MS, SHORT_LOCK_TIMEOUT_MS]
-    assert guard_lock.calls == 0
+    assert guard_lock.calls == 2 * guard_calls
 
 
 # THE AUDIT LINE

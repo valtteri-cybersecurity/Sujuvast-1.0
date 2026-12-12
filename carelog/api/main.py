@@ -8,6 +8,8 @@ from carelog.api.csrf_protection import CookieCsrfMiddleware
 from carelog.api.http_security import HttpSecurityMiddleware
 from carelog.api.routers.health import router
 from carelog.api.route_protection import require_protected_routes
+from carelog.api.security_runtime import RUNTIME_ATTRIBUTE
+from carelog.api.security_runtime import SecurityRuntime
 from carelog.api.session_transport import load_allowed_origins
 from carelog.api.v1.router import router as v1_router
 from carelog.api.errors import register_exception_handlers
@@ -18,6 +20,8 @@ from carelog.config.errors import ConfigurationError
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.config.runtime_mode import is_production_mode
 from carelog.config.startup import check_production_startup
+from carelog.security.local_runtime import build_local_runtime_parts
+from carelog.security.local_runtime import is_local_runtime_requested
 
 CORS_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 CORS_HEADERS = ["Content-Type", "X-CSRF-Token", "X-Organization-Id"]
@@ -44,12 +48,28 @@ async def lifespan(app: FastAPI):
     require_protected_routes(app)
     apply_threadpool_limit()
 
+    # Development and test only, on request: the local security runtime
+    # (carelog/security/local_runtime.py). It is never built in production
+    # or staging, and a failed check stops the start.
+    if not is_production_mode(mode):
+        install_local_runtime(app)
+
     # Only a passed production check is recorded, so a flag recorded in
     # development can never let a later production request through.
     if is_production_mode(mode):
         record_startup_check(app, True)
     yield
     record_startup_check(app, False)
+
+
+def install_local_runtime(app: FastAPI) -> None:
+    # Builds the runtime only when CARELOG_LOCAL_RUNTIME asks for it. Every
+    # capability account is checked first; any error stops the start.
+    if not is_local_runtime_requested():
+        return
+    parts = build_local_runtime_parts()
+    runtime = SecurityRuntime(allowed_origins=load_allowed_origins(), **parts)
+    setattr(app.state, RUNTIME_ATTRIBUTE, runtime)
 
 
 def read_cors_origins() -> list:
