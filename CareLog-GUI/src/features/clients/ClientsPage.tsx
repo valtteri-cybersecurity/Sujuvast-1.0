@@ -164,7 +164,9 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
         setFilter('active');
         setQuery('');
       }
-      await clientGateway.linkServices(clientId, serviceIds);
+      if (clientGateway.linkServices !== null) {
+        await clientGateway.linkServices(clientId, serviceIds);
+      }
       await refresh();
       const path = `${BASE_PATH}/${clientId}`;
       showMessage(path, savedText('Asiakas tallennettu.'));
@@ -264,6 +266,7 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
           key="new"
           client={null}
           services={data.services}
+          canLinkServices={clientGateway.linkServices !== null}
           back={back}
           isSaving={isSaving}
           saveFailed={saveFailed}
@@ -277,6 +280,7 @@ export function ClientsPage({ clientGateway, serviceGateway }: ClientsPageProps)
           key={`edit-${selected.id}`}
           client={selected}
           services={data.services}
+          canLinkServices={clientGateway.linkServices !== null}
           back={back}
           isSaving={isSaving}
           saveFailed={saveFailed}

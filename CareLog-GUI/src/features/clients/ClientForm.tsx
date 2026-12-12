@@ -22,6 +22,8 @@ interface ClientFormProps {
   /** Null for a new client. */
   client: ClientRecord | null;
   services: ServiceRecord[];
+  /** False while the data source cannot link services to a client. */
+  canLinkServices: boolean;
   back: { to: string; label: string } | null;
   isSaving: boolean;
   saveFailed: boolean;
@@ -44,7 +46,16 @@ function linkableServices(services: ServiceRecord[], linkedIds: number[]): Servi
  * Adds or edits a client. The name, the phone and the address are on the first screen; the
  * email and the linked services are in the additional options.
  */
-export function ClientForm({ client, services, back, isSaving, saveFailed, onSave, onCancel }: ClientFormProps) {
+export function ClientForm({
+  client,
+  services,
+  canLinkServices,
+  back,
+  isSaving,
+  saveFailed,
+  onSave,
+  onCancel,
+}: ClientFormProps) {
   const [draft, setDraft] = useState<ClientDraft>(() => createClientDraft(client));
   const [errors, setErrors] = useState<ClientErrors>({});
   const [isMoreOpen, setIsMoreOpen] = useState(false);
@@ -124,6 +135,16 @@ export function ClientForm({ client, services, back, isSaving, saveFailed, onSav
           );
         })}
       </div>
+    );
+  }
+
+  let serviceGroup = null;
+  if (canLinkServices) {
+    serviceGroup = (
+      <fieldset className="directory-form__group">
+        <legend className="form-field__label">Palvelut</legend>
+        {serviceChoices}
+      </fieldset>
     );
   }
 
@@ -224,10 +245,7 @@ export function ClientForm({ client, services, back, isSaving, saveFailed, onSav
               error={errors.email}
               onChange={(email) => change({ email })}
             />
-            <fieldset className="directory-form__group">
-              <legend className="form-field__label">Palvelut</legend>
-              {serviceChoices}
-            </fieldset>
+            {serviceGroup}
           </div>
         </div>
       </fieldset>
