@@ -23,11 +23,10 @@ cursor. No v024 function body or migration record is changed.
 from psycopg import sql
 
 from carelog.database import postgres_permissions as permissions
-from carelog.database.postgres_migrations import activation_verifier_contract as contract
 from carelog.database.postgres_migrations import activation_verifier_mfa_sql as mfa_sql
 from carelog.database.postgres_migrations import activation_verifier_read_sql as read_sql
 from carelog.database.postgres_migrations import activation_verifier_session_sql as session_sql
-from carelog.database.postgres_migrations.v024_activation_functions import build_create_function
+from carelog.database.postgres_migrations import v026_activation_verifier as v026
 
 VERIFIER_ROLE = "carelog_activation_verifier"
 REDEMPTION_FUNCTION = ("redeem_invitation", "bytea, text, text, bytea, integer")
@@ -129,7 +128,8 @@ def upgrade(cursor, *, activation_role, verifier_role, owner, definer_role):
         permissions.check_definer_function_access(
             cursor, verifier_role, verifier_functions, "Verifier account"
         )
-        _install_mfa_objects(cursor, schema, definer)
+        # The objects of the numbered migration v026 (F-R04), one code path.
+        v026.install_verifier_objects(cursor, definer)
 
         cursor.execute(sql.SQL("REVOKE ALL ON FUNCTION {} FROM {}").format(signature, activation))
         # F-05: the activation login loses every table privilege. The check
@@ -169,45 +169,6 @@ def upgrade(cursor, *, activation_role, verifier_role, owner, definer_role):
             owner=owner,
             definer_role=definer_role,
         )
-
-
-def _install_mfa_objects(cursor, schema, definer):
-    cursor.execute("""
-        CREATE TABLE public.activation_authenticator_bindings (
-            activation_id bigint NOT NULL REFERENCES public.account_activations(id)
-                ON DELETE CASCADE,
-            authenticator_id bigint PRIMARY KEY REFERENCES public.mfa_authenticators(id)
-                ON DELETE CASCADE
-        )
-    """)
-    cursor.execute("""
-        CREATE INDEX idx_activation_authenticator_bindings_process
-        ON public.activation_authenticator_bindings (activation_id)
-    """)
-    # The extra column privileges of the MFA functions (R03B) and of the
-    # bounded reads (R03D), from the one combined contract.
-    for source in contract.ADDITIONAL_PRIVILEGES_SOURCES:
-        for table, operations in source.items():
-            for operation, columns in operations.items():
-                identifiers = []
-                for name in columns:
-                    identifiers.append(sql.Identifier(name))
-                cursor.execute(
-                    sql.SQL("GRANT {} ({}) ON public.{} TO {}").format(
-                        sql.SQL(operation), sql.SQL(", ").join(identifiers),
-                        sql.Identifier(table), definer,
-                    )
-                )
-
-    cursor.execute(sql.SQL("GRANT CREATE ON SCHEMA {} TO {}").format(schema, definer))
-    # The MFA functions (R03B), the session-proof functions (R03C) and the
-    # bounded reads (R03D).
-    for name, parameters, argument_types, return_type, body in contract.DEFINITIONS:
-        cursor.execute(build_create_function(name, parameters, return_type, body))
-        signature = permissions.get_function_signature(name, argument_types)
-        cursor.execute(sql.SQL("REVOKE ALL ON FUNCTION {} FROM PUBLIC").format(signature))
-        cursor.execute(sql.SQL("ALTER FUNCTION {} OWNER TO {}").format(signature, definer))
-    cursor.execute(sql.SQL("REVOKE CREATE ON SCHEMA {} FROM {}").format(schema, definer))
 
 
 def _check_bindings(cursor, owner, definer_role):
