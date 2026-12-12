@@ -14,10 +14,12 @@ The database holds no profile type and no profile grant yet (the migrations
 belong to the database line), so every stored customer row is a business row.
 """
 
+from carelog.profiles.definitions import ProfileDefinition
 from carelog.profiles.errors import ProfileDeniedError
 from carelog.profiles.policies import OrganizationProfilePolicy
 from carelog.profiles.profile_types import CustomerOperation
 from carelog.profiles.profile_types import ProfileType
+from carelog.profiles.resolver import ProfileResolver
 from carelog.services.exceptions import CustomerProfileRefusedError
 from carelog.services.profile_runtime import build_profile_resolver
 
@@ -44,6 +46,35 @@ def load_organization_profile_policy(
     )
 
 
+def resolve_profile(
+    resolver: ProfileResolver,
+    organization_policy: OrganizationProfilePolicy,
+    profile_type: ProfileType,
+    organization_id: int,
+    operation: CustomerOperation,
+) -> ProfileDefinition:
+    """Return the definition of one profile for one operation, or refuse.
+
+    The one place where a refusal of the engine becomes a service error. Both
+    customer profiles go through it.
+    """
+    try:
+        if operation is CustomerOperation.CREATE:
+            return resolver.resolve_new_customer(
+                requested_profile=profile_type,
+                organization_id=organization_id,
+                organization_policy=organization_policy,
+            )
+        return resolver.resolve_profile_operation(
+            requested_profile=profile_type,
+            operation=operation,
+            organization_id=organization_id,
+            organization_policy=organization_policy,
+        )
+    except ProfileDeniedError:
+        raise CustomerProfileRefusedError(PROFILE_REFUSED_ERROR) from None
+
+
 def require_business_profile(
     organization_id: int, operation: CustomerOperation
 ) -> None:
@@ -54,22 +85,10 @@ def require_business_profile(
     the runtime mode or the profile policy of the process is missing or not
     allowed. Both refuse the operation.
     """
-    resolver = build_profile_resolver()
-    organization_policy = load_organization_profile_policy(organization_id)
-
-    try:
-        if operation is CustomerOperation.CREATE:
-            resolver.resolve_new_customer(
-                requested_profile=ProfileType.PERSON,
-                organization_id=organization_id,
-                organization_policy=organization_policy,
-            )
-        else:
-            resolver.resolve_profile_operation(
-                requested_profile=ProfileType.PERSON,
-                operation=operation,
-                organization_id=organization_id,
-                organization_policy=organization_policy,
-            )
-    except ProfileDeniedError:
-        raise CustomerProfileRefusedError(PROFILE_REFUSED_ERROR) from None
+    resolve_profile(
+        build_profile_resolver(),
+        load_organization_profile_policy(organization_id),
+        ProfileType.PERSON,
+        organization_id,
+        operation,
+    )

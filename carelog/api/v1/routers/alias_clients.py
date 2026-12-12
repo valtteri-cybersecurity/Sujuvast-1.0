@@ -8,11 +8,13 @@ from carelog.api.errors import (
     ServiceUnavailableResponse,
 )
 from carelog.api.v1.schemas.alias_clients import (
-    AliasClientCreateResponse,
     AliasClientResponse,
     AliasClientWrite,
 )
-from carelog.api.v1.schemas.clients import ClientNotFoundResponse
+from carelog.api.v1.schemas.clients import (
+    ClientCreateResponse,
+    ClientNotFoundResponse,
+)
 from carelog.services.alias_clients import (
     add_alias_client,
     archive_alias_client,
@@ -57,7 +59,7 @@ def list_alias_clients(access: OrganizationAccess = Depends(get_current_access))
 
 @router.post(
     "/alias-clients",
-    response_model=AliasClientCreateResponse,
+    response_model=ClientCreateResponse,
     status_code=status.HTTP_201_CREATED,
     responses=ERROR_RESPONSES,
 )

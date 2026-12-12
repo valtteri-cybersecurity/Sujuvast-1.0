@@ -25,6 +25,22 @@ from carelog.services.alias_clients import AliasComponents
 from carelog.services.alias_protection import ProtectedNickname
 
 
+def build_protected_nickname(**changes):
+    """A stored envelope with synthetic key data; changes replace values."""
+    values = {
+        "aad_version": 1,
+        "dek_id": b"d" * 16,
+        "provider_id": "test",
+        "kek_id": "test-key",
+        "kek_version": 1,
+        "wrapped_key": b"w" * 64,
+        "payload": b"p" * 80,
+        "lookup_tag": b"t" * 32,
+    }
+    values.update(changes)
+    return ProtectedNickname(**values)
+
+
 class FakeProtector:
     def __init__(self):
         self.keys = {}
@@ -35,28 +51,28 @@ class FakeProtector:
             keys[organization_id] = secrets.token_bytes(32)
         return keys[organization_id]
 
-    def _aad(self, organization_id, client_id):
-        text = str(organization_id) + ":" + str(client_id)
+    def _aad(self, organization_id, client_id, revision):
+        text = str(organization_id) + ":" + str(client_id) + ":" + str(revision)
         return text.encode("ascii").ljust(AAD_BYTE_LENGTH, b" ")
 
-    def protect(self, *, organization_id, client_id, nickname):
+    def protect(self, *, organization_id, client_id, revision, nickname):
         payload = encrypt_bytes(
             self._key(self.keys, organization_id),
             nickname.encode("utf-8"),
-            self._aad(organization_id, client_id),
+            self._aad(organization_id, client_id, revision),
         )
         tag = hmac.new(
             self._key(self.lookup_keys, organization_id),
             nickname.encode("utf-8"),
             hashlib.sha256,
         ).digest()
-        return ProtectedNickname(sealed_value=payload, lookup_tag=tag)
+        return build_protected_nickname(payload=payload, lookup_tag=tag)
 
-    def reveal(self, *, organization_id, client_id, protected):
+    def reveal(self, *, organization_id, client_id, revision, protected):
         plaintext = decrypt_bytes(
             self._key(self.keys, organization_id),
-            protected.sealed_value,
-            self._aad(organization_id, client_id),
+            protected.payload,
+            self._aad(organization_id, client_id, revision),
         )
         return plaintext.decode("utf-8")
 
@@ -73,15 +89,18 @@ class FakeStore:
         self.next_id = self.next_id + 1
         return self.next_id
 
-    def insert(self, cursor, *, organization_id, actor_id, client_id, protected):
+    def insert(
+        self, cursor, *, organization_id, actor_id, client_id, revision, protected
+    ):
         self.written.append(protected)
         self.rows[(organization_id, client_id)] = {
             "id": client_id,
+            "revision": revision,
             "archived_at": None,
             "protected_nickname": protected,
         }
 
-    def select(self, cursor, *, organization_id, client_id):
+    def select(self, cursor, *, organization_id, client_id, for_update=False):
         return self.rows.get((organization_id, client_id))
 
     def select_active(self, cursor, *, organization_id):
@@ -91,11 +110,14 @@ class FakeStore:
                 found.append(row)
         return found
 
-    def update(self, cursor, *, organization_id, actor_id, client_id, protected):
+    def update(
+        self, cursor, *, organization_id, actor_id, client_id, revision, protected
+    ):
         row = self.rows.get((organization_id, client_id))
         if row is None:
             return False
         self.written.append(protected)
+        row["revision"] = revision
         row["protected_nickname"] = protected
         return True
 

@@ -18,7 +18,6 @@ from dataclasses import dataclass
 
 from carelog.database.postgres_connection import get_postgres_connection
 from carelog.profiles.definitions import ProfileDefinition
-from carelog.profiles.errors import ProfileDeniedError
 from carelog.profiles.errors import ProfileFieldError
 from carelog.profiles.policies import OrganizationProfilePolicy
 from carelog.profiles.profile_types import CustomerOperation
@@ -37,12 +36,14 @@ from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import validate_access
 from carelog.services.exceptions import AdminRequiredError
 from carelog.services.exceptions import AliasStorageUnavailableError
-from carelog.services.exceptions import CustomerProfileRefusedError
 from carelog.services.exceptions import InputValidationError
-from carelog.services.profile_gate import PROFILE_REFUSED_ERROR
 from carelog.services.profile_gate import load_organization_profile_policy
+from carelog.services.profile_gate import resolve_profile
 from carelog.services.profile_runtime import build_profile_resolver
 from carelog.services.user_validation import is_admin
+
+# The revision of a new nickname. Every change adds one.
+FIRST_REVISION = 1
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -78,22 +79,13 @@ def _resolve(
     organization_id: int,
     operation: CustomerOperation,
 ) -> ProfileDefinition:
-    organization_policy = components.organization_policy(organization_id)
-    try:
-        if operation is CustomerOperation.CREATE:
-            return components.resolver.resolve_new_customer(
-                requested_profile=ProfileType.ALIAS,
-                organization_id=organization_id,
-                organization_policy=organization_policy,
-            )
-        return components.resolver.resolve_profile_operation(
-            requested_profile=ProfileType.ALIAS,
-            operation=operation,
-            organization_id=organization_id,
-            organization_policy=organization_policy,
-        )
-    except ProfileDeniedError:
-        raise CustomerProfileRefusedError(PROFILE_REFUSED_ERROR) from None
+    return resolve_profile(
+        components.resolver,
+        components.organization_policy(organization_id),
+        ProfileType.ALIAS,
+        organization_id,
+        operation,
+    )
 
 
 def _validate(
@@ -112,12 +104,14 @@ def _protect(
     components: AliasComponents,
     organization_id: int,
     client_id: int,
+    revision: int,
     nickname: str,
 ) -> ProtectedNickname:
     try:
         protected = components.protector.protect(
             organization_id=organization_id,
             client_id=client_id,
+            revision=revision,
             nickname=nickname,
         )
     except Exception:
@@ -146,6 +140,7 @@ def _to_alias_client(
         nickname = components.protector.reveal(
             organization_id=organization_id,
             client_id=row["id"],
+            revision=row["revision"],
             protected=protected,
         )
         fields = dict(row)
@@ -186,13 +181,18 @@ def add_alias_client(
 
         client_id = components.store.reserve_client_id(cursor)
         protected = _protect(
-            components, organization_id, client_id, accepted["nickname"]
+            components,
+            organization_id,
+            client_id,
+            FIRST_REVISION,
+            accepted["nickname"],
         )
         components.store.insert(
             cursor,
             organization_id=organization_id,
             actor_id=actor["id"],
             client_id=client_id,
+            revision=FIRST_REVISION,
             protected=protected,
         )
         return client_id
@@ -225,17 +225,19 @@ def get_alias_client(
             cursor, organization_id=organization_id, client_id=client_id
         )
 
-        if row is None:
-            return None
-
-        return _to_alias_client(components, definition, organization_id, row)
-
     finally:
         if cursor is not None:
             cursor.close()
 
         if connection is not None:
             connection.close()
+
+    if row is None:
+        return None
+
+    # Opened after the connection is closed, as the MFA seed is: a slow key
+    # service never holds a database connection or a transaction.
+    return _to_alias_client(components, definition, organization_id, row)
 
 
 def get_alias_clients(
@@ -258,14 +260,7 @@ def get_alias_clients(
         organization_id = actor["organization_id"]
         definition = _resolve(components, organization_id, CustomerOperation.READ)
 
-        clients = []
         rows = components.store.select_active(cursor, organization_id=organization_id)
-        for row in rows:
-            clients.append(
-                _to_alias_client(components, definition, organization_id, row)
-            )
-
-        return clients
 
     finally:
         if cursor is not None:
@@ -273,6 +268,14 @@ def get_alias_clients(
 
         if connection is not None:
             connection.close()
+
+    clients = []
+    for row in rows:
+        clients.append(
+            _to_alias_client(components, definition, organization_id, row)
+        )
+
+    return clients
 
 
 def update_alias_client(
@@ -294,8 +297,23 @@ def update_alias_client(
         organization_id = actor["organization_id"]
         definition = _resolve(components, organization_id, CustomerOperation.UPDATE)
         accepted = _validate(definition, CustomerOperation.UPDATE, fields)
+        # The row is locked, so two changes cannot take the same revision.
+        row = components.store.select(
+            cursor,
+            organization_id=organization_id,
+            client_id=client_id,
+            for_update=True,
+        )
+        if row is None:
+            return False
+
+        revision = row["revision"] + 1
         protected = _protect(
-            components, organization_id, client_id, accepted["nickname"]
+            components,
+            organization_id,
+            client_id,
+            revision,
+            accepted["nickname"],
         )
 
         return components.store.update(
@@ -303,6 +321,7 @@ def update_alias_client(
             organization_id=organization_id,
             actor_id=actor["id"],
             client_id=client_id,
+            revision=revision,
             protected=protected,
         )
 

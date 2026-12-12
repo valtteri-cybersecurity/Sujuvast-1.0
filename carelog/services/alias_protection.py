@@ -2,7 +2,12 @@
 
 The nickname (UI term Kutsumanimi) is personal data and is never stored or
 logged in clear text, and no unkeyed digest of it is stored either
-(PRIV-PROF-002 and 005). Neither the encryption nor the storage exists yet:
+(PRIV-PROF-002 and 005). A protected nickname has the columns of the existing
+encrypted envelope, the same as the MFA seed (migration v020), so the
+implementation seals with seal_field and opens with
+encrypted_envelope_from_storage and open_field, as
+carelog/security/mfa_seed_protection.py does. Neither the encryption of the
+nickname nor its storage exists yet:
 
     NicknameProtector   needs a data key and a separate lookup key for each
                         organization and an approved AAD version and field for
@@ -15,8 +20,10 @@ text, so an implementation is never given the clear nickname.
 
 Requirements of an implementation:
 
-    - the protector binds the organization and the client id into the AAD and
-      uses only values of the authorized server state
+    - the protector binds the organization (its own key scope), the client id
+      and the revision into the AAD, from authorized server state only
+    - every change of a nickname raises the revision of the row by one, and
+      the store checks it in the same transaction
     - the lookup tag is a keyed MAC (HMAC-SHA-256) with the lookup key of the
       organization. Equal nicknames are allowed (UD-08), so a tag is for
       lookup only and is never a unique identifier
@@ -39,30 +46,67 @@ LOOKUP_TAG_BYTE_LENGTH = 32
 SEALED_OVERHEAD_BYTE_LENGTH = 34
 # A shorter text could appear in random ciphertext by chance.
 SEARCHED_TEXT_BYTE_LENGTH = 8
+# The column limits of the stored envelope, as in migration v020.
+DEK_ID_BYTE_LENGTH = 16
+MAXIMUM_NAME_LENGTH = 64
+MAXIMUM_WRAPPED_KEY_BYTE_LENGTH = 4096
 
 # The messages are fixed so that no value ever appears in them.
 STORAGE_UNAVAILABLE_ERROR = "Alias storage is not available"
-SEALED_VALUE_ERROR = "sealed_value must be bytes of a sealed text"
+ENVELOPE_VALUE_ERROR = "not a stored envelope"
 LOOKUP_TAG_ERROR = "lookup_tag must be 32 bytes"
+
+
+def _check_number(value: object) -> None:
+    if type(value) is not int:
+        raise TypeError(ENVELOPE_VALUE_ERROR)
+    if value < 1:
+        raise ValueError(ENVELOPE_VALUE_ERROR)
+
+
+def _check_name(value: object) -> None:
+    if type(value) is not str:
+        raise TypeError(ENVELOPE_VALUE_ERROR)
+    if len(value) < 1 or len(value) > MAXIMUM_NAME_LENGTH:
+        raise ValueError(ENVELOPE_VALUE_ERROR)
+
+
+def _check_bytes(value: object, minimum: int, maximum: int | None) -> None:
+    if type(value) is not bytes:
+        raise TypeError(ENVELOPE_VALUE_ERROR)
+    if len(value) < minimum:
+        raise ValueError(ENVELOPE_VALUE_ERROR)
+    if maximum is not None:
+        if len(value) > maximum:
+            raise ValueError(ENVELOPE_VALUE_ERROR)
 
 
 @dataclass(frozen=True, kw_only=True)
 class ProtectedNickname:
-    """An encrypted nickname and its keyed lookup tag.
+    """The stored envelope of a nickname and its keyed lookup tag.
 
-    The sealed value is the stored form of the encrypted envelope. This layer
-    treats it as opaque: only the security package may use the primitives.
+    This layer treats the envelope as opaque: only the security package may
+    use the primitives and check that the values are authentic.
     """
 
-    # Both are kept out of logs.
-    sealed_value: bytes = field(repr=False)
+    aad_version: int
+    dek_id: bytes
+    provider_id: str
+    kek_id: str
+    kek_version: int
+    # Encrypted bytes and the tag are kept out of logs.
+    wrapped_key: bytes = field(repr=False)
+    payload: bytes = field(repr=False)
     lookup_tag: bytes = field(repr=False)
 
     def __post_init__(self) -> None:
-        if type(self.sealed_value) is not bytes:
-            raise TypeError(SEALED_VALUE_ERROR)
-        if len(self.sealed_value) <= SEALED_OVERHEAD_BYTE_LENGTH:
-            raise ValueError(SEALED_VALUE_ERROR)
+        _check_number(self.aad_version)
+        _check_bytes(self.dek_id, DEK_ID_BYTE_LENGTH, DEK_ID_BYTE_LENGTH)
+        _check_name(self.provider_id)
+        _check_name(self.kek_id)
+        _check_number(self.kek_version)
+        _check_bytes(self.wrapped_key, 1, MAXIMUM_WRAPPED_KEY_BYTE_LENGTH)
+        _check_bytes(self.payload, SEALED_OVERHEAD_BYTE_LENGTH + 1, None)
         if type(self.lookup_tag) is not bytes:
             raise TypeError(LOOKUP_TAG_ERROR)
         if len(self.lookup_tag) != LOOKUP_TAG_BYTE_LENGTH:
@@ -76,13 +120,18 @@ class NicknameProtector(Protocol):
     """
 
     def protect(
-        self, *, organization_id: int, client_id: int, nickname: str
+        self, *, organization_id: int, client_id: int, revision: int, nickname: str
     ) -> ProtectedNickname:
         """Return the protected form of an accepted nickname."""
         ...
 
     def reveal(
-        self, *, organization_id: int, client_id: int, protected: ProtectedNickname
+        self,
+        *,
+        organization_id: int,
+        client_id: int,
+        revision: int,
+        protected: ProtectedNickname,
     ) -> str:
         """Return the nickname."""
         ...
@@ -91,7 +140,7 @@ class NicknameProtector(Protocol):
 class AliasClientStore(Protocol):
     """The database operations of alias clients, in the caller's transaction.
 
-    A row is a dictionary with the keys "id", "archived_at" and
+    A row is a dictionary with the keys "id", "revision", "archived_at" and
     "protected_nickname". It may also carry the person columns of the row,
     which must all be empty.
     """
@@ -107,13 +156,20 @@ class AliasClientStore(Protocol):
         organization_id: int,
         actor_id: int,
         client_id: int,
+        revision: int,
         protected: ProtectedNickname,
     ) -> None:
         ...
 
     def select(
-        self, cursor: object, *, organization_id: int, client_id: int
+        self,
+        cursor: object,
+        *,
+        organization_id: int,
+        client_id: int,
+        for_update: bool = False,
     ) -> dict | None:
+        """Return one row, locked until the transaction ends with for_update."""
         ...
 
     def select_active(self, cursor: object, *, organization_id: int) -> list[dict]:
@@ -126,6 +182,7 @@ class AliasClientStore(Protocol):
         organization_id: int,
         actor_id: int,
         client_id: int,
+        revision: int,
         protected: ProtectedNickname,
     ) -> bool:
         ...
@@ -146,10 +203,12 @@ def is_safe_to_store(protected: object, nickname: str) -> bool:
     if type(protected) is not ProtectedNickname:
         return False
     plain = nickname.encode("utf-8")
-    if len(protected.sealed_value) < len(plain) + SEALED_OVERHEAD_BYTE_LENGTH:
+    if len(protected.payload) < len(plain) + SEALED_OVERHEAD_BYTE_LENGTH:
         return False
     if len(plain) >= SEARCHED_TEXT_BYTE_LENGTH:
-        if plain in protected.sealed_value:
+        if plain in protected.payload:
+            return False
+        if plain in protected.wrapped_key:
             return False
     if protected.lookup_tag == hashlib.sha256(plain).digest():
         return False

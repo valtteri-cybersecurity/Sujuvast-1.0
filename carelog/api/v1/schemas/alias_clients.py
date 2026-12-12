@@ -15,7 +15,3 @@ class AliasClientResponse(BaseModel):
 class AliasClientWrite(BaseModel):
     model_config = ConfigDict(extra="forbid")
     nickname: str
-
-
-class AliasClientCreateResponse(BaseModel):
-    id: int

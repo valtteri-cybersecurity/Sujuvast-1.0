@@ -26,6 +26,7 @@ from carelog.services.profile_gate import load_organization_profile_policy
 from carelog.services.profile_runtime import build_profile_resolver
 from tests.alias_support import FakeProtector
 from tests.alias_support import FakeStore
+from tests.alias_support import build_protected_nickname
 from tests.alias_support import build_test_components
 from tests.postgres_helpers import make_access
 
@@ -206,12 +207,13 @@ def test_create_gives_the_store_only_the_protected_nickname(database):
     stored = store.written[0]
     assert type(stored) is ProtectedNickname
     plain = CANARY.encode("utf-8")
-    assert plain not in stored.sealed_value
+    assert plain not in stored.payload
     assert plain not in stored.lookup_tag
     # A keyed tag, never a digest that anyone could compute.
     assert stored.lookup_tag != hashlib.sha256(plain).digest()
     assert CANARY not in repr(stored)
-    assert "sealed_value" not in repr(stored)
+    assert "payload" not in repr(stored)
+    assert "wrapped_key" not in repr(stored)
     assert "lookup_tag" not in repr(stored)
     assert database["log"] == ["commit"]
 
@@ -405,45 +407,51 @@ def test_nothing_is_logged(database, caplog):
     assert CANARY not in caplog.text
 
 
-@pytest.mark.parametrize("sealed_value", [None, CANARY, bytearray(64)])
-def test_protected_nickname_requires_bytes(sealed_value):
-    with pytest.raises(TypeError):
-        ProtectedNickname(sealed_value=sealed_value, lookup_tag=b"0" * 32)
-
-
-@pytest.mark.parametrize("sealed_value", [b"", CANARY.encode("utf-8"), b"0" * 34])
-def test_protected_nickname_refuses_a_value_without_room_for_a_seal(sealed_value):
-    with pytest.raises(ValueError):
-        ProtectedNickname(sealed_value=sealed_value, lookup_tag=b"0" * 32)
-
-
 @pytest.mark.parametrize(
-    "lookup_tag", [b"", b"0" * 31, b"0" * 33, "0" * 32, None]
+    "change",
+    [
+        {"aad_version": 0},
+        {"aad_version": True},
+        {"dek_id": b"d" * 15},
+        {"dek_id": "d" * 16},
+        {"provider_id": ""},
+        {"provider_id": "p" * 65},
+        {"kek_id": None},
+        {"kek_version": 0},
+        {"wrapped_key": b""},
+        {"wrapped_key": b"w" * 4097},
+        {"payload": CANARY},
+        {"payload": bytearray(80)},
+        {"payload": b"p" * 34},
+        {"payload": CANARY.encode("utf-8")},
+        {"lookup_tag": b""},
+        {"lookup_tag": b"0" * 33},
+        {"lookup_tag": "0" * 32},
+    ],
 )
-def test_protected_nickname_requires_a_32_byte_tag(lookup_tag):
+def test_protected_nickname_accepts_only_a_stored_envelope(change):
     with pytest.raises((TypeError, ValueError)):
-        ProtectedNickname(sealed_value=b"0" * 64, lookup_tag=lookup_tag)
+        build_protected_nickname(**change)
 
 
 @pytest.mark.parametrize(
-    ("sealed_value", "lookup_tag"),
+    "change",
     [
         # The text itself inside a long value
-        (b"header" * 10 + CANARY.encode("utf-8"), b"0" * 32),
+        {"payload": b"header" * 10 + CANARY.encode("utf-8")},
+        {"wrapped_key": b"header" + CANARY.encode("utf-8")},
         # An unkeyed digest as the lookup tag
-        (b"0" * 80, hashlib.sha256(CANARY.encode("utf-8")).digest()),
+        {"lookup_tag": hashlib.sha256(CANARY.encode("utf-8")).digest()},
         # Too short to hold the text and a seal
-        (b"0" * 40, b"0" * 32),
+        {"payload": b"0" * 40},
     ],
-    ids=["clear-text", "unkeyed-digest", "too-short"],
+    ids=["clear-text-payload", "clear-text-key", "unkeyed-digest", "too-short"],
 )
-def test_a_visibly_unprotected_result_never_reaches_the_store(
-    database, sealed_value, lookup_tag
-):
+def test_a_visibly_unprotected_result_never_reaches_the_store(database, change):
     store = FakeStore()
-    result = ProtectedNickname(sealed_value=sealed_value, lookup_tag=lookup_tag)
     components = build_test_components(
-        protector=ReturningProtector(result), store=store
+        protector=ReturningProtector(build_protected_nickname(**change)),
+        store=store,
     )
 
     with pytest.raises(AliasStorageUnavailableError):
@@ -451,6 +459,59 @@ def test_a_visibly_unprotected_result_never_reaches_the_store(
 
     assert store.written == []
     assert "commit" not in database["log"]
+
+
+def test_every_change_takes_a_new_revision_and_old_ciphertext_is_refused(database):
+    store = FakeStore()
+    components = build_test_components(store=store)
+    client_id = alias_clients.add_alias_client(
+        access(), {"nickname": "Eka"}, components
+    )
+    row = store.rows[(ORGANIZATION_ID, client_id)]
+    first = row["protected_nickname"]
+
+    alias_clients.update_alias_client(
+        access(), client_id, {"nickname": "Toka"}, components
+    )
+    assert row["revision"] == 2
+
+    # An older value written back does not open under the current revision.
+    row["protected_nickname"] = first
+    with pytest.raises(AliasStorageUnavailableError):
+        alias_clients.get_alias_client(access(), client_id, components)
+
+
+class ClosingLog(FakeProtector):
+    """Records what the connection had done when a value was opened."""
+
+    def __init__(self, log):
+        super().__init__()
+        self.log = log
+        self.seen = []
+
+    def reveal(self, **values):
+        self.seen.append(list(self.log))
+        return super().reveal(**values)
+
+
+def test_nicknames_are_opened_after_the_connection_is_closed(monkeypatch, database):
+    log = database["log"]
+
+    def close(connection):
+        log.append("close")
+
+    monkeypatch.setattr(FakeConnection, "close", close)
+    protector = ClosingLog(log)
+    components = build_test_components(protector=protector)
+    client_id = alias_clients.add_alias_client(
+        access(), {"nickname": CANARY}, components
+    )
+    log.clear()
+
+    alias_clients.get_alias_client(access(), client_id, components)
+    alias_clients.get_alias_clients(access(), components)
+
+    assert protector.seen == [["close"], ["close", "close"]]
 
 
 def test_the_alias_service_uses_no_person_repository():
