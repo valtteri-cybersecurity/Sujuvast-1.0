@@ -200,4 +200,3 @@ class ProvisioningGate:
         return consume_step_up(
             cursor, digest, STEP_UP_PURPOSE_ORGANIZATION_PROVISION, context
         )
-
