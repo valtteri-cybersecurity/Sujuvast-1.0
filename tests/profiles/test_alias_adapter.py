@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from carelog.profiles.alias.adapter import DISPLAY_NAME_ERROR
-from carelog.profiles.alias.adapter import PERSON_COLUMNS_REFUSED
-from carelog.profiles.alias.adapter import AliasProfileAdapter
+from carelog.profiles.alias.alias_adapter import DISPLAY_NAME_ERROR
+from carelog.profiles.alias.alias_adapter import PERSON_COLUMNS_REFUSED
+from carelog.profiles.alias.alias_adapter import AliasAdapter
 from carelog.profiles.alias.alias_rules import NICKNAME_LENGTH_ERROR
 from carelog.profiles.alias.alias_rules import NICKNAME_MAX_INPUT_LENGTH
 from carelog.profiles.alias.alias_rules import validate_nickname
-from carelog.profiles.business.person_profile import PERSON_FIELDS
+from carelog.profiles.business.business_adapter import PERSON_FIELDS
 from carelog.profiles.errors import ProfileFieldError
 from carelog.profiles.profile_types import ProfileType
 
@@ -21,12 +21,12 @@ CANARY = "adaptercanary-7f"
 
 
 def test_adapter_serves_the_alias_profile() -> None:
-    assert AliasProfileAdapter().profile_type is ProfileType.ALIAS
+    assert AliasAdapter().profile_type is ProfileType.ALIAS
 
 
 def test_adapter_returns_the_opened_nickname() -> None:
     row = {"id": 1, "nickname": CANARY, "first_name": None, "city": None}
-    assert AliasProfileAdapter().resolve_display_name(row) == CANARY
+    assert AliasAdapter().resolve_display_name(row) == CANARY
 
 
 def test_adapter_refuses_exactly_the_person_fields() -> None:
@@ -37,7 +37,7 @@ def test_adapter_refuses_exactly_the_person_fields() -> None:
 def test_adapter_refuses_a_row_with_a_person_field(column: str) -> None:
     row = {"nickname": CANARY, column: "value"}
     with pytest.raises(ValueError) as caught:
-        AliasProfileAdapter().resolve_display_name(row)
+        AliasAdapter().resolve_display_name(row)
     assert str(caught.value) == DISPLAY_NAME_ERROR
 
 
@@ -56,14 +56,14 @@ def test_adapter_refuses_a_row_with_a_person_field(column: str) -> None:
 )
 def test_adapter_refuses_an_unusable_row(row: object) -> None:
     with pytest.raises(ValueError) as caught:
-        AliasProfileAdapter().resolve_display_name(row)
+        AliasAdapter().resolve_display_name(row)
     assert str(caught.value) == DISPLAY_NAME_ERROR
     assert caught.value.__cause__ is None
 
 
 def test_adapter_cannot_be_changed() -> None:
     with pytest.raises(AttributeError):
-        AliasProfileAdapter().profile_type = ProfileType.PERSON
+        AliasAdapter().profile_type = ProfileType.PERSON
 
 
 def test_raw_input_over_the_bound_is_refused_before_it_is_read() -> None:

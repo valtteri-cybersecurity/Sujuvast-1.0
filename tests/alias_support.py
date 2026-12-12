@@ -8,7 +8,7 @@ import hashlib
 import hmac
 import secrets
 
-from carelog.profiles.alias.adapter import AliasProfileAdapter
+from carelog.profiles.alias.alias_adapter import AliasAdapter
 from carelog.profiles.alias.alias_rules import AliasValidationRules
 from carelog.profiles.definitions import ALIAS_OPERATIONS
 from carelog.profiles.definitions import ProfileDefinition
@@ -135,7 +135,7 @@ def available_alias_resolver():
         profile_type=ProfileType.ALIAS,
         availability=ProfileAvailability.AVAILABLE,
         supported_operations=ALIAS_OPERATIONS,
-        adapter=AliasProfileAdapter(),
+        adapter=AliasAdapter(),
         validation_rules=AliasValidationRules(),
     )
     return ProfileResolver(

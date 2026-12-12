@@ -31,8 +31,8 @@ from carelog.profiles.errors import PROFILE_DENIED_ERROR
 from carelog.profiles.errors import ProfileDenialReason
 from carelog.profiles.errors import ProfileDeniedError
 from carelog.profiles.models import CustomerProfileRecord
-from carelog.profiles.business.person_profile import PersonProfileAdapter
-from carelog.profiles.business.person_profile import PersonValidationRules
+from carelog.profiles.business.business_adapter import BusinessAdapter
+from carelog.profiles.business.business_adapter import BusinessValidationRules
 from carelog.profiles.policies import DEVELOPMENT_DEPLOYMENT_POLICY
 from carelog.profiles.policies import PRODUCTION_V1_DEPLOYMENT_POLICY
 from carelog.profiles.policies import OrganizationProfilePolicy
@@ -51,13 +51,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 NEW_SOURCE_FILES = (
     PROJECT_ROOT / "carelog" / "config" / "profile_policy.py",
-    PROJECT_ROOT / "carelog" / "profiles" / "business" / "person_profile.py",
+    PROJECT_ROOT / "carelog" / "profiles" / "business" / "business_adapter.py",
     PROJECT_ROOT / "carelog" / "profiles" / "alias" / "alias_rules.py",
     PROJECT_ROOT / "carelog" / "services" / "profile_runtime.py",
 )
 NEW_TEST_FILES = (
     PROJECT_ROOT / "tests" / "test_profile_policy_config.py",
-    PROJECT_ROOT / "tests" / "profiles" / "test_person_profile.py",
+    PROJECT_ROOT / "tests" / "profiles" / "test_business_adapter.py",
     PROJECT_ROOT / "tests" / "profiles" / "test_alias_rules.py",
     PROJECT_ROOT / "tests" / "profiles" / "test_profile_runtime.py",
 )
@@ -147,8 +147,8 @@ def test_registry_has_available_person_and_unimplemented_alias() -> None:
     person = registry.get_definition(PERSON)
     assert person.availability is ProfileAvailability.AVAILABLE
     assert person.supported_operations == PERSON_OPERATIONS
-    assert type(person.adapter) is PersonProfileAdapter
-    assert type(person.validation_rules) is PersonValidationRules
+    assert type(person.adapter) is BusinessAdapter
+    assert type(person.validation_rules) is BusinessValidationRules
 
     alias = registry.get_definition(ALIAS)
     assert alias.availability is ProfileAvailability.NOT_IMPLEMENTED
@@ -606,7 +606,7 @@ print(json.dumps(loaded))
 PROFILE_PROBE = (
     """
 import carelog.profiles.alias.alias_rules
-import carelog.profiles.business.person_profile
+import carelog.profiles.business.business_adapter
 
 allowed_names = ["carelog", "carelog.profiles"]
 allowed_prefixes = ["carelog.profiles"]
@@ -668,7 +668,7 @@ def imported_modules(tree: ast.AST) -> list:
 
 
 PROFILE_SOURCE_FILES = (
-    PROJECT_ROOT / "carelog" / "profiles" / "business" / "person_profile.py",
+    PROJECT_ROOT / "carelog" / "profiles" / "business" / "business_adapter.py",
     PROJECT_ROOT / "carelog" / "profiles" / "alias" / "alias_rules.py",
 )
 RUNTIME_SOURCE_FILES = (

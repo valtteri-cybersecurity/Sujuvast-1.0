@@ -34,7 +34,7 @@ DISPLAY_NAME_ERROR = "invalid stored alias"
 CHANGE_ERROR = "alias profile objects cannot be changed"
 
 
-class AliasProfileAdapter:
+class AliasAdapter:
     """Resolves the display name of an alias customer. Stateless."""
 
     __slots__ = ()

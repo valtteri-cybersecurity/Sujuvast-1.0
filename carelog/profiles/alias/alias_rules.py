@@ -93,6 +93,12 @@ from carelog.profiles.profile_types import CustomerOperation
 # The API and storage field name of the nickname (PROFILE-03C decision,
 # 10.12.2026). UI term: Kutsumanimi.
 NICKNAME_FIELD = "nickname"
+
+# The version of the uniqueness rule below. It is part of the input of the
+# lookup digest, so a later rule can never produce a digest that collides
+# with one of this rule. Changing the rule needs a reindex of every alias
+# client (a migration), never an edit of this version.
+NICKNAME_UNIQUENESS_VERSION = "alias-unique-v1"
 NICKNAME_NORMALIZATION_FORM = "NFC"
 ALIAS_FIELDS = (NICKNAME_FIELD,)
 
@@ -231,6 +237,28 @@ def validate_nickname(value: object) -> str:
         _refuse(NICKNAME_RESERVED_ERROR)
 
     return nickname
+
+
+def uniqueness_key(nickname: object) -> str:
+    """Return the value that decides whether two nicknames are the same.
+
+    Rule alias-unique-v1, the only one (the backend is authoritative; no other
+    layer computes it). The input must be an accepted nickname, the output of
+    validate_nickname: NFKC, then Unicode case folding, then NFKC again
+    (folding can leave a sequence that is not normalized), then surrounding
+    whitespace stripped and every inner run of whitespace made one space.
+
+    Marks are kept, so the Finnish letters stay letters of their own:
+    "Hilma", "hilma", " HILMA " and the fullwidth "Ｈｉｌｍａ" are the same,
+    "Sää" and "Saa" are not. "Hilma" and "Hilma 2" are different.
+
+    The key is personal data. It is only the input of the keyed lookup digest
+    and is never stored, logged or returned.
+    """
+    accepted = validate_nickname(nickname)
+    folded = unicodedata.normalize("NFKC", accepted).casefold()
+    folded = unicodedata.normalize("NFKC", folded)
+    return " ".join(folded.split())
 
 
 def _copy_alias_fields(fields: object) -> dict:

@@ -41,8 +41,8 @@ from carelog.config.profile_policy import get_profile_policy_name
 from carelog.profiles.definitions import ALIAS_OPERATIONS
 from carelog.profiles.definitions import PERSON_OPERATIONS
 from carelog.profiles.definitions import ProfileDefinition
-from carelog.profiles.business.person_profile import PersonProfileAdapter
-from carelog.profiles.business.person_profile import PersonValidationRules
+from carelog.profiles.business.business_adapter import BusinessAdapter
+from carelog.profiles.business.business_adapter import BusinessValidationRules
 from carelog.profiles.policies import DEVELOPMENT_DEPLOYMENT_POLICY
 from carelog.profiles.policies import PRODUCTION_V1_DEPLOYMENT_POLICY
 from carelog.profiles.policies import DeploymentProfilePolicy
@@ -69,8 +69,8 @@ def build_profile_registry() -> ProfileRegistry:
         profile_type=ProfileType.PERSON,
         availability=ProfileAvailability.AVAILABLE,
         supported_operations=PERSON_OPERATIONS,
-        adapter=PersonProfileAdapter(),
-        validation_rules=PersonValidationRules(),
+        adapter=BusinessAdapter(),
+        validation_rules=BusinessValidationRules(),
     )
     alias_definition = ProfileDefinition(
         profile_type=ProfileType.ALIAS,

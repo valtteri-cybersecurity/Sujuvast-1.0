@@ -10,6 +10,8 @@ import unicodedata
 import pytest
 
 from carelog.profiles.alias.alias_rules import ALIAS_FIELDS
+from carelog.profiles.alias.alias_rules import NICKNAME_UNIQUENESS_VERSION
+from carelog.profiles.alias.alias_rules import uniqueness_key
 from carelog.profiles.alias.alias_rules import BLANK_CHARACTERS
 from carelog.profiles.alias.alias_rules import CHANGE_ERROR
 from carelog.profiles.alias.alias_rules import FIELDS_TYPE_ERROR
@@ -33,7 +35,7 @@ from carelog.profiles.alias.alias_rules import validate_nickname
 from carelog.profiles.definitions import ALIAS_OPERATIONS
 from carelog.profiles.definitions import NOT_IMPLEMENTED_ERROR
 from carelog.profiles.definitions import ProfileDefinition
-from carelog.profiles.business.person_profile import PERSON_FIELDS
+from carelog.profiles.business.business_adapter import PERSON_FIELDS
 from carelog.profiles.profile_types import CustomerOperation
 from carelog.profiles.profile_types import ProfileAvailability
 from carelog.profiles.profile_types import ProfileType
@@ -565,3 +567,63 @@ def test_the_rules_cannot_be_attached_to_an_unimplemented_alias() -> None:
             validation_rules=RULES,
         )
     assert str(caught.value) == NOT_IMPLEMENTED_ERROR
+
+
+# The uniqueness rule alias-unique-v1
+
+
+def test_uniqueness_rule_has_a_version() -> None:
+    assert NICKNAME_UNIQUENESS_VERSION == "alias-unique-v1"
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "Hilma",
+        "hilma",
+        "HILMA",
+        "  Hilma  ",
+        "\u00a0Hilma\u00a0",
+        "Ｈｉｌｍａ",
+    ],
+)
+def test_case_width_and_surrounding_space_give_the_same_key(variant: str) -> None:
+    assert uniqueness_key(variant) == uniqueness_key("Hilma")
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Hilma Esimerkki", "hilma   esimerkki"),
+        ("Sää", "sää"),
+        ("Äiti", "äiti"),
+        ("Straße", "STRASSE"),
+    ],
+)
+def test_equivalent_spellings_give_the_same_key(first: str, second: str) -> None:
+    assert uniqueness_key(first) == uniqueness_key(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Hilma", "Hilma 2"),
+        ("Sää", "Saa"),
+        ("Mäki", "Maki"),
+        ("Öljy", "Oljy"),
+        ("Åsa", "Asa"),
+    ],
+)
+def test_different_nicknames_give_different_keys(first: str, second: str) -> None:
+    assert uniqueness_key(first) != uniqueness_key(second)
+
+
+@pytest.mark.parametrize("value", ["", "   ", "a@b", "Koti", "x" * 61, None, b"Hilma"])
+def test_only_an_accepted_nickname_has_a_key(value: object) -> None:
+    with pytest.raises(ProfileFieldError):
+        uniqueness_key(value)
+
+
+def test_the_key_is_not_the_display_form() -> None:
+    assert uniqueness_key("  Hilma ") == "hilma"
+    assert validate_nickname("  Hilma ") == "Hilma"

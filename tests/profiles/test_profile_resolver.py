@@ -762,7 +762,7 @@ import carelog.profiles.definitions
 import carelog.profiles.errors
 import carelog.profiles.immutability
 import carelog.profiles.models
-import carelog.profiles.business.person_profile
+import carelog.profiles.business.business_adapter
 import carelog.profiles.policies
 import carelog.profiles.profile_types
 import carelog.profiles.registry
