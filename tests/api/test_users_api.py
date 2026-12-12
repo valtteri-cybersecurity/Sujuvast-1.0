@@ -1364,6 +1364,7 @@ RECORD_SERVICE_MODULES = (
     "carelog.services.visit_trips",
     "carelog.services.visits",
     "carelog.services.reports",
+    "carelog.services.reporting_source",
 )
 
 
@@ -1877,7 +1878,34 @@ def build_route_samples(ids):
         ("get", "/api/v1/reports/revenue"): ({}, year_month, None),
         ("get", "/api/v1/reports/clients"): ({}, year_month, None),
         ("get", "/api/v1/reports/monthly-summary"): ({}, {"year": 2026, "month": 11}, None),
+        ("get", "/api/v1/reports/summary"): ({}, {"period": "month", "anchor": "2026-11-15"}, None),
+        ("get", "/api/v1/reports/comparison"): ({}, {"period": "month", "anchor": "2026-11-15", "metric": "planned_visit_count", "comparison": "previous"}, None),
+        ("get", "/api/v1/reports/export"): ({}, {"period": "month", "anchor": "2026-11-15"}, None),
     }
+
+
+# The report engine routes of the sweep
+REPORT_ENGINE_PATHS = (
+    "/api/v1/reports/summary",
+    "/api/v1/reports/comparison",
+    "/api/v1/reports/export",
+)
+
+
+def test_report_engine_samples_are_valid_for_an_active_admin(
+    api_client, as_user, all_services_database, user_ids, migrated_cursor
+):
+    # Control of the sweep below: the same requests succeed for an active
+    # member, so a 403 there is the refusal of the deactivated user.
+    ids = create_route_fixtures(user_ids, migrated_cursor)
+    samples = build_route_samples(ids)
+
+    with as_user(user_ids["admin"]):
+        for path in REPORT_ENGINE_PATHS:
+            path_values, query, body = samples[("get", path)]
+            response = api_client.get(path, params=query)
+
+            assert response.status_code == status.HTTP_200_OK, path
 
 
 def fill_path(template, path_values):

@@ -210,8 +210,9 @@ def test_upgrade_from_older_schema_built_step_by_step(postgres_cursor):
 
 
 def test_migration_is_not_registered():
-    # Temporary guard: v025 waits for v023 and v024 of SEC-V1-04. Remove
-    # or rewrite this test when v025 is registered in postgres_migrate.py.
+    # Temporary guard: v023 and v024 of SEC-V1-04 are registered, v025 is
+    # not. Remove or rewrite this test when v025 is registered in
+    # postgres_migrate.py.
     versions = []
     upgrades = []
     for version, table, upgrade in postgres_migrate.MIGRATIONS:
@@ -219,10 +220,10 @@ def test_migration_is_not_registered():
         upgrades.append(upgrade)
 
     assert 25 not in versions
-    assert 23 not in versions
-    assert 24 not in versions
+    assert 23 in versions
+    assert 24 in versions
     assert v025_customer_profile_type.upgrade not in upgrades
-    assert max(versions) == 22
+    assert max(versions) == 24
 
 
 def test_registered_schema_has_no_profile_type(migrated_cursor):
