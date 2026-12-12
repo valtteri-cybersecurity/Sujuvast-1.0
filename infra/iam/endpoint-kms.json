@@ -1,0 +1,34 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ApplicationKeyUseOnly",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": [
+        "${BusinessKeyArn}",
+        "${SeedKeyArn}"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:PrincipalAccount": "${AccountId}"
+        },
+        "ArnEquals": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-business",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-api-identity",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-maintenance",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-envelope-verifier-business-field",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-envelope-verifier-authenticator-seed"
+          ]
+        }
+      }
+    }
+  ]
+}

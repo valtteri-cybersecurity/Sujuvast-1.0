@@ -4,8 +4,16 @@ A browser sends cookies by itself, so an unsafe request (not GET, HEAD or
 OPTIONS) that rides on a cookie needs the Origin check and the CSRF token. This
 plain ASGI middleware enforces both for every such request, in one place:
 
-- the request carries the session cookie or the MFA cookie, or
+- the request carries the session cookie, the MFA cookie or one of the three
+  process cookies of the account lifecycle (activation, recovery, step-up), or
 - the request targets an authentication path (/api/v1/auth/), login included.
+
+Every pre-authentication endpoint of the account lifecycle (the password reset
+request included, which has no cookie at all) is under /api/v1/auth/, so it is
+covered by the path rule. The endpoints outside that prefix (the invitations of
+an organization and the organization provisioning) need the session cookie,
+and the provisioning also carries the step-up cookie, so the cookie rule covers
+them.
 
 A request without these cookies that is not an authentication request is not
 cookie-authenticated: it has no way to authenticate, so the service answers it
@@ -26,8 +34,11 @@ from carelog.api.errors import service_unavailable_response
 from carelog.api.http_security import routed_path
 from carelog.api.security_runtime import resolve_allowed_origins
 from carelog.api.session_transport import SAFE_METHODS
+from carelog.api.session_transport import read_activation_token
 from carelog.api.session_transport import read_mfa_token
+from carelog.api.session_transport import read_recovery_token
 from carelog.api.session_transport import read_session_token
+from carelog.api.session_transport import read_step_up_token
 from carelog.api.session_transport import verify_csrf
 from carelog.api.session_transport import verify_origin
 
@@ -54,6 +65,12 @@ def needs_cross_site_check(scope) -> bool:
     if read_session_token(request) is not None:
         return True
     if read_mfa_token(request) is not None:
+        return True
+    if read_activation_token(request) is not None:
+        return True
+    if read_recovery_token(request) is not None:
+        return True
+    if read_step_up_token(request) is not None:
         return True
     return False
 

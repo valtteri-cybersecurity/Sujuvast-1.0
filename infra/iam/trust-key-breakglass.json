@@ -1,0 +1,24 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SealedManagementUserWithHardwareMfa",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${ManagementAccountId}:root"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "ArnEquals": {
+          "aws:PrincipalArn": "arn:aws:iam::${ManagementAccountId}:user/sujuvast-breakglass"
+        },
+        "Bool": {
+          "aws:MultiFactorAuthPresent": "true"
+        },
+        "NumericLessThan": {
+          "aws:MultiFactorAuthAge": "900"
+        }
+      }
+    }
+  ]
+}

@@ -129,6 +129,8 @@ PRODUCTION_ALLOWED_NAMES = (
     # HTTP settings (SEC-V1-03). They hold no secret.
     "CARELOG_ALLOWED_HOSTS",
     "CARELOG_ALLOWED_ORIGINS",
+    # The base URL of the links in emails (SEC-V1-04). It holds no secret.
+    "CARELOG_PUBLIC_BASE_URL",
     "CARELOG_TRUSTED_PROXY_CIDRS",
     "CARELOG_MAX_BODY_BYTES",
     "CARELOG_REQUEST_TIMEOUT_SECONDS",

@@ -5,35 +5,6 @@
   min-width: 0;
 }
 
-.visit-heading {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  color: var(--color-text-primary);
-}
-
-.visit-heading > svg {
-  width: 2.25rem;
-  height: 2.25rem;
-  flex: none;
-}
-
-.visit-heading h1 {
-  margin: 0;
-  font-family: var(--font-heading);
-  font-style: italic;
-  font-size: var(--font-size-3xl);
-  line-height: 1.1;
-}
-
-.visit-heading__swoop {
-  display: block;
-  width: 100%;
-  max-width: 17rem;
-  height: 1rem;
-  object-fit: contain;
-}
-
 .visit-modes {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -85,47 +56,12 @@
   color: var(--color-text-on-dark);
 }
 
-.visit-card {
-  padding: var(--space-6);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-xl);
-  background: var(--color-cream-100);
-  box-shadow: var(--shadow-card);
-}
-
-.visit-form,
-.visit-section {
+/* The card around the form is the shared padded card (Card); the sections are FormSection. */
+.visit-form {
   display: grid;
   align-content: start;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.visit-form {
   gap: var(--space-5);
-}
-
-.visit-section__title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin: 0;
-  color: var(--color-text-primary);
-  font-family: var(--font-body);
-  font-size: var(--font-size-xl);
-}
-
-.visit-section__title svg {
-  width: 1.5rem;
-  height: 1.5rem;
-  flex: none;
-}
-
-.visit-form__selection {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: var(--space-6);
+  min-width: 0;
 }
 
 .visit-control {
@@ -206,7 +142,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0 var(--space-2);
   width: 100%;
-  min-height: 52px;
+  min-height: max(52px, var(--control-min-height));
   padding: 4px var(--space-3);
   border-radius: var(--radius-md);
   background: var(--color-pink-100);
@@ -313,19 +249,6 @@
   resize: vertical;
 }
 
-.visit-form__actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--space-3);
-}
-
-.visit-form__save {
-  min-width: min(100%, 28rem);
-  min-height: 3.75rem;
-  font-size: var(--font-size-lg);
-}
-
 .visit-confirmation,
 .visit-load-error {
   display: grid;
@@ -345,9 +268,21 @@
   display: none;
 }
 
-@media (max-width: 1199px) {
-  .visit-form__selection {
-    grid-template-columns: minmax(0, 1fr);
+/* A wide screen: the shared tab height and the label size of the form fields. */
+@media (min-width: 1024px) {
+  .visit-modes__button {
+    min-height: var(--tab-height);
+  }
+
+  .visit-time__label {
+    font-size: var(--font-size-label);
+  }
+}
+
+/* A narrow desktop keeps each tab name on one line. */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .visit-modes__button {
+    font-size: var(--font-size-base);
   }
 }
 
@@ -360,7 +295,7 @@
 
 /* A tablet keeps the larger space it has between the times and the note of quick entry (24px). */
 @media (min-width: 768px) and (max-width: 1023px) {
-  .visit-when + .visit-section--note {
+  .visit-when + .form-section--note {
     margin-top: calc(var(--space-6) - var(--space-5));
   }
 }
@@ -372,10 +307,6 @@
     right: 4.5rem;
     width: 7rem;
     pointer-events: none;
-  }
-
-  .visit-heading h1 {
-    font-size: var(--font-size-2xl);
   }
 
   .visit-page__decorations {
@@ -405,7 +336,7 @@
     overflow-wrap: anywhere;
   }
 
-  .visit-section__title {
+  .form-section__title {
     font-size: var(--font-size-lg);
   }
 
@@ -422,9 +353,5 @@
     min-width: 0;
     padding: var(--space-2) var(--space-1);
     font-size: var(--font-size-sm);
-  }
-
-  .visit-form__actions > .button {
-    width: 100%;
   }
 }

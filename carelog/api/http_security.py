@@ -13,7 +13,11 @@ For every HTTP request, in this order:
    inside CARELOG_TRUSTED_PROXY_CIDRS.
 3. In production and staging /docs, /redoc and /openapi.json do not exist.
 4. The body is limited by the Content-Length header and again while it is
-   streamed, and the whole request has a time budget.
+   streamed, and the whole request has a time budget. The time budget of the
+   database work (carelog.config.operation_budget) ends HTTP_RESPONSE_MARGIN_SECONDS
+   before it and is ended at once when the request times out. A timed out
+   unsafe request (not GET, HEAD or OPTIONS) is answered "Outcome unknown":
+   its work may have been committed.
 5. Every response carries the security headers, and every response under /api/
    is marked no-store.
 
@@ -47,6 +51,10 @@ from carelog.config.errors import ConfigurationError
 from carelog.config.http_settings import load_http_limits
 from carelog.config.http_settings import normalize_request_host
 from carelog.config.http_settings import resolve_allowed_hosts
+from carelog.config.operation_budget import OperationBudget
+from carelog.config.operation_budget import get_request_budget_seconds
+from carelog.config.operation_budget import install_budget
+from carelog.config.operation_budget import remove_budget
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.config.runtime_mode import is_production_mode
 
@@ -54,6 +62,10 @@ BAD_REQUEST_DETAIL = "Bad request"
 NOT_FOUND_DETAIL = "Not Found"
 TOO_LARGE_DETAIL = "Request too large"
 UNAVAILABLE_DETAIL = "Service unavailable"
+OUTCOME_UNKNOWN_DETAIL = "Outcome unknown"
+
+# The methods whose timed out request changed nothing by contract.
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 DOCUMENTATION_PATHS = (
     "/docs",
@@ -324,25 +336,42 @@ class HttpSecurityMiddleware:
                 add_security_headers(message, path, production)
             await send(message)
 
+        # The time budget of the database work of this request
+        # (SEC-V1-04D-R4B). anyio copies the context into the worker threads
+        # of the synchronous dependencies and endpoints, so they see the same
+        # budget object.
+        budget = OperationBudget(get_request_budget_seconds(timeout_seconds))
+        budget_token = install_budget(budget)
+
         timed_out = False
         try:
-            await asyncio.wait_for(
-                self.app(scope, limited_receive, guarded_send),
-                timeout_seconds,
-            )
-        except TimeoutError:
-            timed_out = True
-        except Exception:
-            # The application turns the broken body read into its own error.
-            # That answer is dropped, so a body that is too large is always
-            # a 413. Every other error goes on.
-            if not state.too_large:
-                raise
+            try:
+                await asyncio.wait_for(
+                    self.app(scope, limited_receive, guarded_send),
+                    timeout_seconds,
+                )
+            except TimeoutError:
+                timed_out = True
+                # A worker thread that still runs sends no new statement and
+                # no commit.
+                budget.expire()
+            except Exception:
+                # The application turns the broken body read into its own error.
+                # That answer is dropped, so a body that is too large is always
+                # a 413. Every other error goes on.
+                if not state.too_large:
+                    raise
+        finally:
+            remove_budget(budget_token)
 
         if timed_out:
             # Nothing can be added to an answer that has started.
             if not state.response_started:
-                await send_refusal(scope, receive, send, 503, UNAVAILABLE_DETAIL)
+                detail = UNAVAILABLE_DETAIL
+                if scope.get("method") not in SAFE_METHODS:
+                    # The work may have been committed before the deadline.
+                    detail = OUTCOME_UNKNOWN_DETAIL
+                await send_refusal(scope, receive, send, 503, detail)
             return
 
         if state.too_large:

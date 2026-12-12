@@ -234,7 +234,7 @@ def advance_generation(cursor, user_id):
 
 
 def deactivate(cursor, user_id):
-    cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (user_id,))
+    cursor.execute("UPDATE users SET is_active = false, lifecycle_state = 'deactivated' WHERE id = %s", (user_id,))
 
 
 def apply_change(cursor, user_id, change, other_hash):
@@ -254,7 +254,7 @@ def apply_change(cursor, user_id, change, other_hash):
         insert_password_credential(cursor, user_id, other_hash, "argon2id")
     elif change == "deactivated_role_generation":
         cursor.execute(
-            "UPDATE users SET is_active = false, role = 'admin' WHERE id = %s",
+            "UPDATE users SET is_active = false, lifecycle_state = 'deactivated', role = 'admin' WHERE id = %s",
             (user_id,),
         )
         advance_generation(cursor, user_id)

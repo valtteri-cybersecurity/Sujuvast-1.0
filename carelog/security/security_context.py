@@ -20,7 +20,15 @@ What a context is NOT:
   transaction (contract for SEC-18 in session_service).
 
 It holds no password, token, MFA secret, email, name or other personal data,
-and its repr shows nothing. It cannot be changed, copied or pickled, and its
+and its repr shows nothing. It keeps one secret-derived value: the
+purpose-bound digest of the validated session token. That digest is only a
+binding value: the invitation acceptance compares it with the digest of the
+raw session token of the same request, so the raw token is tied to exactly
+the validated session. It is NOT a proof for the database any more
+(SEC-V1-04F-R03C, F-03): the database verifies the raw token itself. It has
+no property; only get_acceptance_session_digest returns it, and only the
+invitation acceptance calls that function. It is never logged or returned.
+It cannot be changed, copied or pickled, and its
 constructor needs a key that is private to this module, so it cannot be made
 from request data. Like the key of MfaEvidence, that key only separates data
 from trusted code inside one process: code that runs in the process can import
@@ -41,6 +49,7 @@ from carelog.security.session_policy import system_clock
 from carelog.security.session_service import REASON_VALID
 from carelog.security.session_service import VALIDATION_REASONS
 from carelog.security.session_service import validate_session
+from carelog.security.tokens import hash_token
 
 # The key that only this module has (see the module text).
 _CONTEXT_KEY = object()
@@ -51,6 +60,9 @@ EXTERNAL_NOT_AUTHENTICATED = "unauthenticated"
 CONTEXT_ERROR = "invalid security context"
 CONTEXT_CHANGE_ERROR = "a security context cannot be changed or copied"
 RESULT_ERROR = "invalid security context result"
+
+# The length of a session token digest (SHA-256).
+SESSION_DIGEST_LENGTH = 32
 
 
 class SecurityContext:
@@ -63,6 +75,7 @@ class SecurityContext:
         "_assurance_level",
         "_authenticated_at",
         "_expires_at",
+        "_session_digest",
     )
 
     def __init__(
@@ -74,6 +87,7 @@ class SecurityContext:
         assurance_level: str,
         authenticated_at: datetime,
         expires_at: datetime,
+        session_digest: bytes,
     ) -> None:
         valid = True
         if key is not _CONTEXT_KEY:
@@ -92,6 +106,10 @@ class SecurityContext:
             valid = False
         elif expires_at <= authenticated_at:
             valid = False
+        elif type(session_digest) is not bytes:
+            valid = False
+        elif len(session_digest) != SESSION_DIGEST_LENGTH:
+            valid = False
 
         # Raise here, outside of any except block.
         if not valid:
@@ -103,6 +121,7 @@ class SecurityContext:
         object.__setattr__(self, "_assurance_level", assurance_level)
         object.__setattr__(self, "_authenticated_at", authenticated_at)
         object.__setattr__(self, "_expires_at", expires_at)
+        object.__setattr__(self, "_session_digest", session_digest)
 
     def __setattr__(self, name: str, value: object) -> NoReturn:
         raise AttributeError(CONTEXT_CHANGE_ERROR)
@@ -194,6 +213,9 @@ def establish_security_context(
         return SecurityContextOutcome(outcome.reason, None)
 
     descriptor = outcome.descriptor
+    # The digest of the same token that validate_session found the session
+    # row by (WHERE token_digest = digest): the binding value of this session.
+    session_digest = hash_token(token, purpose="session")
     context = SecurityContext(
         _CONTEXT_KEY,
         descriptor.user_id,
@@ -202,8 +224,23 @@ def establish_security_context(
         descriptor.assurance_level,
         descriptor.issued_at,
         descriptor.expires_at,
+        session_digest,
     )
     return SecurityContextOutcome(REASON_VALID, context)
+
+
+def get_acceptance_session_digest(context: object) -> bytes:
+    """Return the session binding value of a context for accept_invitation only.
+
+    The digest ties the raw session token of the request to the validated
+    session: the acceptance compares it with the digest of that raw token
+    before any database work. It is NOT a proof for the database any more
+    (SEC-V1-04F-R03C); the database verifies the raw token itself. It is still
+    sensitive: never logged, stored, sent, returned or put in an error.
+    """
+    if type(context) is not SecurityContext:
+        raise TypeError(CONTEXT_ERROR)
+    return context._session_digest
 
 
 def _is_positive_int(value: object) -> bool:

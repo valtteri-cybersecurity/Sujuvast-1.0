@@ -1,11 +1,14 @@
+import hashlib
 from datetime import datetime
+from secrets import token_hex
 from unittest.mock import Mock
 
 import pytest
-from psycopg import errors, pq
+from psycopg import errors, pq, sql
 
 from carelog.database import postgres_migrate
 from carelog.database.repositories.select_visit_note_history import select_visit_note_history
+from carelog.security import tokens
 from carelog.database.postgres_migrations import (
     v001_users,
     v002_clients,
@@ -23,6 +26,7 @@ from carelog.database.postgres_migrations import (
     v017_authentication,
     v018_auth_integrity,
     v022_organizations,
+    v024_activation_functions,
 )
 from carelog.database.postgres_migrations.v022_organizations import (
     LegacyOrganizationBinding,
@@ -39,7 +43,7 @@ from tests.postgres_helpers import (
 )
 
 
-EXPECTED_VERSIONS = set(range(1, 23))
+EXPECTED_VERSIONS = set(range(1, 25))
 
 # The operator's approval that binds existing business data to one
 # organization (v022). The upgrade tests with business rows need it.
@@ -241,7 +245,9 @@ def test_run_migrations_creates_correct_columns(postgres_cursor, migration_datab
     expenses = get_columns(postgres_cursor, "expenses")
 
     assert ("role", "character varying", "NO", "'worker'::character varying") in users
-    assert ("is_active", "boolean", "NO", "true") in users
+    # v023: a new account is inactive and pending until it is activated
+    assert ("is_active", "boolean", "NO", "false") in users
+    assert ("lifecycle_state", "character varying", "NO", "'pending'::character varying") in users
 
     assert ("street_address", "character varying", "YES", None) in clients
     assert ("archived_at", "timestamp without time zone", "YES", None) in clients
@@ -373,6 +379,36 @@ def test_run_migrations_creates_business_constraints(postgres_cursor, migration_
         ("mfa_totp_steps", "chk_mfa_totp_steps_time_step"),
     }
 
+    # v023: the account lifecycle (SEC-V1-04)
+    expected |= {
+        ("users", "chk_users_lifecycle_state"),
+        ("users", "chk_users_lifecycle_active"),
+        ("mfa_recovery_sets", "chk_mfa_recovery_sets_material_version"),
+        ("account_fences", "chk_account_fences_version"),
+        ("platform_guard", "chk_platform_guard_single_row"),
+        ("platform_guard", "chk_platform_guard_version"),
+        ("platform_permissions", "chk_platform_permissions_permission"),
+        ("platform_permissions", "chk_platform_permissions_sequence"),
+        ("invitations", "chk_invitations_kind"),
+        ("invitations", "chk_invitations_kind_fields"),
+        ("invitations", "chk_invitations_role"),
+        ("invitations", "chk_invitations_token_digest"),
+        ("invitations", "chk_invitations_email_key"),
+        ("invitations", "chk_invitations_expiry"),
+        ("invitation_consumptions", "chk_invitation_consumptions_mode"),
+        ("invitation_revocations", "chk_invitation_revocations_reason"),
+        ("account_activations", "chk_account_activations_process_digest"),
+        ("account_activations", "chk_account_activations_expiry"),
+        ("password_resets", "chk_password_resets_request_digest"),
+        ("password_resets", "chk_password_resets_expiry"),
+        ("step_up_proofs", "chk_step_up_proofs_purpose"),
+        ("step_up_proofs", "chk_step_up_proofs_proof_digest"),
+        ("step_up_proofs", "chk_step_up_proofs_expiry"),
+        ("organization_provisioning_requests", "chk_organization_provisioning_requests_digest"),
+        ("recovery_digest_keys", "chk_recovery_digest_keys_material_version"),
+        ("recovery_digest_keys", "chk_recovery_digest_keys_dek_id"),
+    }
+
     assert constraints == expected
 
 
@@ -431,19 +467,28 @@ def test_run_migrations_creates_foreign_key_indexes(postgres_cursor, migration_d
 
     # ORDER BY both columns keeps the order of a table's indexes stable
     assert postgres_cursor.fetchall() == [
+        ("account_activations", "idx_account_activations_user_id"),
         ("expenses", "idx_expenses_organization_visit"),
         ("expenses", "idx_expenses_user_id"),
         ("expenses", "idx_expenses_visit_id"),
         ("external_identities", "idx_external_identities_user_id"),
+        ("invitations", "idx_invitations_expires_at"),
+        ("invitations", "idx_invitations_organization_email_key"),
         ("mfa_authenticators", "idx_mfa_authenticators_user_id"),
         ("mfa_challenges", "idx_mfa_challenges_expires_at"),
         ("mfa_recovery_codes", "idx_mfa_recovery_codes_set_id"),
         ("one_time_tokens", "idx_one_time_tokens_expires_at"),
         ("one_time_tokens", "idx_one_time_tokens_user_id"),
         ("organization_memberships", "idx_organization_memberships_user_id"),
+        (
+            "organization_provisioning_requests",
+            "idx_organization_provisioning_requests_user_created",
+        ),
+        ("password_resets", "idx_password_resets_user_id"),
         ("rate_limit_counters", "idx_rate_limit_counters_expires_at"),
         ("sessions", "idx_sessions_expires_at"),
         ("sessions", "idx_sessions_user_id"),
+        ("step_up_proofs", "idx_step_up_proofs_session_id"),
         ("trips", "idx_trips_client_id"),
         ("trips", "idx_trips_organization_client"),
         ("visit_note_history", "idx_visit_note_history_note_id"),
@@ -1996,3 +2041,190 @@ def test_validate_schema_detects_a_missing_organization_column_default_change(
 
     with pytest.raises(RuntimeError):
         postgres_migrate.validate_schema(migrated_cursor, EXPECTED_VERSIONS)
+
+
+# v024: THE DEFINER FUNCTIONS OF THE ACTIVATION BOUNDARY (SEC-V1-04 section 20)
+
+DEFINER_SIGNATURES = {
+    "redeem_invitation": "carelog_definer.redeem_invitation(bytea, text, text, bytea, integer)",
+    "complete_account_activation": (
+        "carelog_definer.complete_account_activation(bytea, bigint, bigint, integer, bytea[])"
+    ),
+    "accept_invitation": "carelog_definer.accept_invitation(bytea, integer, bytea)",
+}
+
+
+def definer_body(name):
+    for function in v024_activation_functions.DEFINER_FUNCTIONS:
+        if function[0] == name:
+            return function[4]
+    raise AssertionError("unknown definer function")
+
+
+def digest_prefix(purpose):
+    # "carelog-token-v1" 0x00 <purpose> 0x00, as carelog/security/tokens.py
+    # puts it before the raw token
+    return (
+        tokens.HASH_LABEL + tokens.HASH_SEPARATOR + purpose.encode("ascii") + tokens.HASH_SEPARATOR
+    ).hex()
+
+
+def test_v024_leaves_the_definer_functions_inert(migrated_cursor):
+    # After the migration the functions belong to the migration account (the
+    # table owner) and nobody else can execute them or use their schema.
+    migrated_cursor.execute(
+        "SELECT pg_get_userbyid(relowner) FROM pg_class "
+        "WHERE oid = 'public.users'::regclass"
+    )
+    owner = migrated_cursor.fetchone()[0]
+
+    for name in DEFINER_SIGNATURES:
+        migrated_cursor.execute(
+            "SELECT pg_get_userbyid(proowner), proacl FROM pg_proc WHERE oid = %s::regprocedure",
+            (DEFINER_SIGNATURES[name],),
+        )
+        function_owner, acl = migrated_cursor.fetchone()
+        assert function_owner == owner
+        assert len(acl) == 1
+        assert acl[0].startswith(owner + "="), acl
+
+    migrated_cursor.execute(
+        "SELECT pg_get_userbyid(nspowner), nspacl FROM pg_namespace "
+        "WHERE nspname = 'carelog_definer'"
+    )
+    schema_owner, schema_acl = migrated_cursor.fetchone()
+    assert schema_owner == owner
+    for entry in schema_acl:
+        assert not entry.startswith("="), entry
+
+    postgres_migrate.validate_definer_functions(migrated_cursor)
+
+
+def test_the_pinned_hashes_are_the_hashes_of_the_v024_bodies():
+    expected = postgres_migrate.EXPECTED_DEFINER_FUNCTIONS[24]
+    names = []
+
+    for name, parameters, argument_types, return_type, body in (
+        v024_activation_functions.DEFINER_FUNCTIONS
+    ):
+        names.append(name)
+        assert expected[name][0] == argument_types
+        assert expected[name][1] == return_type
+        assert expected[name][2] == hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    assert sorted(names) == sorted(expected)
+
+
+def test_the_functions_compute_the_digest_of_tokens_py(migrated_cursor):
+    # Binding condition 5: the digest that a function computes in the
+    # database from the raw token is the digest that carelog.security.tokens
+    # stores, for every purpose a function uses, and never the digest of
+    # another purpose.
+    uses = {
+        "invitation": ("redeem_invitation", "accept_invitation"),
+        "activation": ("complete_account_activation",),
+    }
+
+    for purpose in uses:
+        prefix = digest_prefix(purpose)
+
+        for name in DEFINER_SIGNATURES:
+            if name in uses[purpose]:
+                assert prefix in definer_body(name), (purpose, name)
+            else:
+                assert prefix not in definer_body(name), (purpose, name)
+
+        for attempt in range(3):
+            token = tokens.generate_token()
+            migrated_cursor.execute(
+                "SELECT pg_catalog.sha256(pg_catalog.decode(%s, 'hex') || %s::bytea)",
+                (prefix, tokens.decode_token(token)),
+            )
+            database_digest = bytes(migrated_cursor.fetchone()[0])
+
+            assert database_digest == tokens.hash_token(token, purpose=purpose)
+            for other in tokens.ALLOWED_PURPOSES:
+                if other != purpose:
+                    assert database_digest != tokens.hash_token(token, purpose=other)
+
+
+def test_no_function_body_contains_a_dollar_quote_or_an_unqualified_table():
+    for name in DEFINER_SIGNATURES:
+        body = definer_body(name)
+        assert "$carelog$" not in body
+        for table in (" users ", " invitations ", " account_activations "):
+            assert "FROM" + table not in body, (name, table)
+            assert "JOIN" + table not in body, (name, table)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "ALTER FUNCTION {redeem_invitation} SECURITY INVOKER",
+        "ALTER FUNCTION {redeem_invitation} RESET search_path",
+        "ALTER FUNCTION {redeem_invitation} SET search_path = public, pg_temp",
+        "ALTER FUNCTION {complete_account_activation} STABLE",
+        "ALTER FUNCTION {complete_account_activation} CALLED ON NULL INPUT",
+        "ALTER FUNCTION {accept_invitation} PARALLEL SAFE",
+        "GRANT EXECUTE ON FUNCTION {accept_invitation} TO PUBLIC",
+        "CREATE FUNCTION carelog_definer.accept_invitation(bytea) RETURNS integer "
+        "LANGUAGE sql AS 'SELECT 1'",
+        # SEC-V1-04F (F-03): a leftover overload of the old shape (the
+        # numeric session id) is an extra function and is refused
+        "CREATE FUNCTION carelog_definer.accept_invitation(bytea, integer, bigint) "
+        "RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+        "CREATE FUNCTION carelog_definer.extra_function() RETURNS integer "
+        "LANGUAGE sql AS 'SELECT 1'",
+        "CREATE TABLE carelog_definer.shadow (id integer)",
+        "GRANT USAGE ON SCHEMA carelog_definer TO PUBLIC",
+        "DROP FUNCTION {accept_invitation}",
+    ],
+)
+def test_validate_schema_detects_a_changed_definer_function(migrated_cursor, statement):
+    migrated_cursor.execute(statement.format(**DEFINER_SIGNATURES))
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_definer_functions(migrated_cursor)
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_schema(migrated_cursor, EXPECTED_VERSIONS)
+
+
+def test_validate_schema_detects_a_changed_definer_body(migrated_cursor):
+    # Same name, signature and attributes, another body: only the pinned hash
+    # finds it
+    for name, parameters, argument_types, return_type, body in (
+        v024_activation_functions.DEFINER_FUNCTIONS
+    ):
+        if name == "accept_invitation":
+            statement = v024_activation_functions.build_create_function(
+                name, parameters, return_type, "\n    SELECT NULL::integer;\n"
+            )
+            migrated_cursor.execute(
+                statement.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+            )
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_definer_functions(migrated_cursor)
+
+
+def test_v024_refuses_a_definer_schema_of_another_owner(migrated_cursor):
+    # The owner of a schema can replace the objects in it. Roles belong to
+    # the whole test server, so the name is random.
+    other = sql.Identifier(f"carelog_test_schema_owner_{token_hex(6)}")
+    migrated_cursor.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(other))
+
+    try:
+        migrated_cursor.execute(
+            sql.SQL("ALTER SCHEMA carelog_definer OWNER TO {}").format(other)
+        )
+
+        with pytest.raises(RuntimeError):
+            v024_activation_functions.upgrade(migrated_cursor)
+
+        with pytest.raises(RuntimeError):
+            postgres_migrate.validate_definer_functions(migrated_cursor)
+
+    finally:
+        migrated_cursor.execute(sql.SQL("REASSIGN OWNED BY {} TO CURRENT_USER").format(other))
+        migrated_cursor.execute(sql.SQL("DROP ROLE {}").format(other))

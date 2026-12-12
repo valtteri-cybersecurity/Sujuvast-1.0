@@ -16,6 +16,10 @@ interface AddPlacePanelProps {
   area: string;
   onAdd: (found: ErrandPlace | null, name: string) => Promise<void>;
   onCancel: () => void;
+  /** A mark on every result, for example Esimerkkihakutulos. None by default. */
+  resultTag?: string;
+  /** The text of the button that takes the named place. */
+  addLabel?: string;
 }
 
 /**
@@ -23,7 +27,15 @@ interface AddPlacePanelProps {
  * user's own, for example Hilman lähikauppa for S-market. The search receives only the
  * search text and the client's area. Without a search the place is only named.
  */
-export function AddPlacePanel({ idPrefix, search, area, onAdd, onCancel }: AddPlacePanelProps) {
+export function AddPlacePanel({
+  idPrefix,
+  search,
+  area,
+  onAdd,
+  onCancel,
+  resultTag = '',
+  addLabel = 'Lisää kohde',
+}: AddPlacePanelProps) {
   const [text, setText] = useState('');
   const [results, setResults] = useState<ErrandPlace[] | null>(null);
   const [isSearching, setIsSearching] = useState(false);
@@ -139,6 +151,10 @@ export function AddPlacePanel({ idPrefix, search, area, onAdd, onCancel }: AddPl
     } else if (results !== null && results.length === 0) {
       resultList = <p className="visit-mode-note">Kohteita ei löytynyt. Kokeile toista hakusanaa.</p>;
     } else if (results !== null) {
+      let tag = null;
+      if (resultTag) {
+        tag = <span className="visit-pick__tag">{resultTag}</span>;
+      }
       resultList = (
         <div className="visit-picks" role="group" aria-labelledby={resultsId}>
           <p className="form-field__label visit-errand__results" id={resultsId}>
@@ -151,6 +167,7 @@ export function AddPlacePanel({ idPrefix, search, area, onAdd, onCancel }: AddPl
                 <span className="visit-pick__title">{place.name}</span>
                 <span className="visit-pick__meta">
                   <span>{place.address}</span>
+                  {tag}
                 </span>
               </span>
             </button>
@@ -249,7 +266,7 @@ export function AddPlacePanel({ idPrefix, search, area, onAdd, onCancel }: AddPl
     addButton = (
       <button type="button" className="visit-legs__add" onClick={add}>
         <Plus aria-hidden="true" />
-        Lisää kohde
+        {addLabel}
       </button>
     );
   }

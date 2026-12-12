@@ -12,14 +12,14 @@ from carelog.database import postgres_permissions
 from carelog.services.clients import add_client
 from carelog.services.exceptions import (
     AdminRequiredError,
-    DuplicateEmailError,
-    InactiveUserError,
     LastActiveAdminError,
+    OrganizationAccessDeniedError,
 )
 from carelog.services.expenses import add_expense
 from carelog.services.services import add_service
 from carelog.services.trips import add_trip
-from carelog.services.users import add_user, deactivate_user, update_user
+from carelog.services import users as users_service
+from carelog.services.users import deactivate_user, update_user
 from carelog.services.visit_notes import add_visit_note, update_visit_note
 from carelog.services.visit_trips import save_visit_trip
 from carelog.services.visits import add_planned_visit, complete_visit
@@ -412,6 +412,10 @@ def test_list_users_openapi_contract(api_client):
 
 
 # CREATE USER TESTS
+#
+# SEC-V1-04: an admin cannot create an account any more. An account is
+# created by an invitation and its activation. The route, its schemas and the
+# service function are removed.
 
 COUNT_USERS_SQL = "SELECT COUNT(*) FROM users"
 
@@ -426,26 +430,8 @@ STORED_USER_SQL = """
 """
 
 
-def make_user_body(**fields):
-    body = {"email": "new.user.test@example.com", "display_name": "New User"}
-
-    for key in fields:
-        body[key] = fields[key]
-
-    return body
-
-
-def post_user(api_client, body):
-    return api_client.post(USERS_URL, json=body)
-
-
 def count_users(cursor):
     cursor.execute(COUNT_USERS_SQL)
-    return cursor.fetchone()[0]
-
-
-def count_password_credentials(cursor, user_id):
-    cursor.execute("SELECT COUNT(*) FROM password_credentials WHERE user_id = %s", (user_id,))
     return cursor.fetchone()[0]
 
 
@@ -454,396 +440,30 @@ def read_stored_user(cursor, user_id):
     return cursor.fetchone()
 
 
-@pytest.mark.parametrize("role", ["worker", "admin"])
-def test_create_user_success(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, role
-):
-    with as_user(user_ids["admin"]):
-        response = post_user(api_client, make_user_body(role=role))
-
-    assert response.status_code == status.HTTP_201_CREATED
-    assert set(response.json()) == {"id"}
-
-    # A new account is active and has no password credential (v017)
-    assert read_stored_user(migrated_cursor, response.json()["id"]) == (
-        "new.user.test@example.com",
-        "New User",
-        role,
-        True,
-    )
-    assert count_password_credentials(migrated_cursor, response.json()["id"]) == 0
-
-    # The account is a member of the organization of the admin, and of no other
-    migrated_cursor.execute(
-        "SELECT organization_id, role, is_active FROM organization_memberships "
-        "WHERE user_id = %s",
-        (response.json()["id"],),
-    )
-    assert migrated_cursor.fetchall() == [(user_ids.organization_id, role, True)]
-
-
-def test_create_user_default_role_is_worker(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor
-):
-    with as_user(user_ids["admin"]):
-        response = post_user(api_client, make_user_body())
-
-    assert response.status_code == status.HTTP_201_CREATED
-    assert read_stored_user(migrated_cursor, response.json()["id"])[2] == "worker"
-
-
-def test_create_user_stores_trimmed_values(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor
-):
-    with as_user(user_ids["admin"]):
-        response = post_user(
-            api_client,
-            make_user_body(email="  Anna.Test@Example.com  ", display_name="  Anna Testi  "),
-        )
-
-    assert response.status_code == status.HTTP_201_CREATED
-
-    # The letter case of the address is kept, the spaces at the ends are not
-    assert read_stored_user(migrated_cursor, response.json()["id"]) == (
-        "Anna.Test@Example.com",
-        "Anna Testi",
-        "worker",
-        True,
-    )
-
-
-@pytest.mark.parametrize("user_name", ["worker", "inactive"])
-def test_create_user_forbidden_for_non_admin(
+@pytest.mark.parametrize("user_name", ["admin", "worker", "inactive"])
+def test_create_user_route_does_not_exist(
     api_client, as_user, users_api_database, user_ids, migrated_cursor, user_name
 ):
     before = count_users(migrated_cursor)
+    body = {"email": "new.user.test@example.com", "display_name": "New User", "role": "worker"}
 
     with as_user(user_ids[user_name]):
-        response = post_user(api_client, make_user_body())
+        response = api_client.post(USERS_URL, json=body)
 
-    assert response.status_code == status.HTTP_403_FORBIDDEN
-    assert response.json() == {"detail": "Forbidden"}
+    assert response.status_code == status.HTTP_405_METHOD_NOT_ALLOWED
     assert count_users(migrated_cursor) == before
 
 
-def test_create_user_unknown_user(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor
-):
-    before = count_users(migrated_cursor)
-    unknown_user_id = max(user_ids.values()) + 1
-
-    with as_user(unknown_user_id):
-        response = post_user(api_client, make_user_body())
-
-    assert response.status_code == status.HTTP_401_UNAUTHORIZED
-    assert response.json() == {"detail": "Authentication required"}
-    assert count_users(migrated_cursor) == before
+def test_users_service_has_no_create_function():
+    assert not hasattr(users_service, "add_user")
 
 
-def test_create_user_unauthenticated(api_client, users_api_database, monkeypatch):
-    def unexpected_service_call(*args, **kwargs):
-        pytest.fail("Service must not be called")
-
-    monkeypatch.setattr("carelog.api.v1.routers.users.add_user", unexpected_service_call)
-
-    response = post_user(api_client, make_user_body())
-
-    assert response.status_code == status.HTTP_401_UNAUTHORIZED
-    assert response.json() == {"detail": "Authentication required"}
-
-
-@pytest.mark.parametrize("field", ["email", "display_name"])
-def test_create_user_rejects_missing_field(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, field
-):
-    body = make_user_body()
-    del body[field]
-    before = count_users(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        response = post_user(api_client, body)
-
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "Invalid input"}
-    assert count_users(migrated_cursor) == before
-
-
-@pytest.mark.parametrize(
-    "field, value",
-    [
-        ("email", ""),
-        ("email", "   "),
-        ("email", None),
-        ("email", 123),
-        ("email", ["new.user.test@example.com"]),
-        ("email", "no-at-sign.example.com"),
-        ("email", "a@b@example.com"),
-        ("email", "@example.com"),
-        ("email", "user@"),
-        ("email", "user name@example.com"),
-        ("email", "user\tname@example.com"),
-        ("email", "Par\x00ker@example.com"),
-        ("display_name", ""),
-        ("display_name", "   "),
-        ("display_name", None),
-        ("display_name", 42),
-        ("display_name", "a" * 151),
-        ("display_name", "Par\x00ker"),
-        ("role", "Admin"),
-        ("role", "ADMIN"),
-        ("role", "owner"),
-        ("role", ""),
-        ("role", None),
-        ("role", 1),
-    ],
-)
-def test_create_user_rejects_invalid_values(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, field, value
-):
-    before = count_users(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        response = post_user(api_client, make_user_body(**{field: value}))
-
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "Invalid input"}
-    assert count_users(migrated_cursor) == before
-
-
-def test_create_user_rejects_lone_surrogate_in_name(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor
-):
-    before = count_users(migrated_cursor)
-    raw_body = (
-        '{"email": "new.user.test@example.com", "display_name": "Par\\ud800ker"}'
-    )
-
-    with as_user(user_ids["admin"]):
-        response = api_client.post(
-            USERS_URL,
-            content=raw_body,
-            headers={"Content-Type": "application/json"},
-        )
-
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "Invalid input"}
-    assert count_users(migrated_cursor) == before
-
-
-def test_create_user_length_limits(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor
-):
-    # 254 characters for the email and 150 for the name are the largest values
-    email_at_limit = "a" * 242 + "@example.com"
-    name_at_limit = "b" * 150
-    before = count_users(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        accepted_response = post_user(
-            api_client,
-            make_user_body(email=email_at_limit, display_name=name_at_limit),
-        )
-        too_long_email = post_user(
-            api_client,
-            make_user_body(email="a" * 243 + "@example.com", display_name="Long Email"),
-        )
-        too_long_name = post_user(
-            api_client,
-            make_user_body(email="long.name.test@example.com", display_name="b" * 151),
-        )
-
-    assert accepted_response.status_code == status.HTTP_201_CREATED
-    assert read_stored_user(migrated_cursor, accepted_response.json()["id"]) == (
-        email_at_limit,
-        name_at_limit,
-        "worker",
-        True,
-    )
-
-    assert too_long_email.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert too_long_email.json() == {"detail": "Invalid input"}
-    assert too_long_name.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert too_long_name.json() == {"detail": "Invalid input"}
-    assert count_users(migrated_cursor) == before + 1
-
-
-@pytest.mark.parametrize(
-    "email",
-    ["admin.test@example.com", "ADMIN.TEST@example.com", "  Worker.Test@Example.com "],
-)
-def test_create_user_rejects_duplicate_email(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, email
-):
-    before = count_users(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        response = post_user(api_client, make_user_body(email=email))
-
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "Invalid input"}
-    assert email.strip() not in response.text
-    assert count_users(migrated_cursor) == before
-
-
-@pytest.mark.parametrize(
-    "field, value",
-    [
-        ("id", 999),
-        ("password", "Secret-test-1"),
-        ("password_hash", "test-only-hash"),
-        ("is_active", False),
-        ("created_at", "2026-01-01T00:00:00Z"),
-        ("updated_at", "2026-01-01T00:00:00Z"),
-        ("actor_user_id", 1),
-    ],
-)
-def test_create_user_rejects_protected_fields(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, field, value
-):
-    before = count_users(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        response = post_user(api_client, make_user_body(**{field: value}))
-
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "Invalid input"}
-    assert count_users(migrated_cursor) == before
-
-
-def test_create_user_errors_never_echo_personal_data(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, caplog
-):
-    secret_email = "secret.person.test@example.com"
-    secret_name = "Secret Person Test"
-
-    with as_user(user_ids["admin"]):
-        invalid_response = post_user(
-            api_client,
-            make_user_body(email=secret_email, display_name=secret_name, role="owner"),
-        )
-        duplicate_response = post_user(
-            api_client,
-            make_user_body(email="ADMIN.TEST@example.com", display_name=secret_name),
-        )
-
-    assert invalid_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert duplicate_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert secret_email not in invalid_response.text
-    assert secret_name not in invalid_response.text
-    assert secret_name not in duplicate_response.text
-    assert "ADMIN.TEST" not in duplicate_response.text
-    assert secret_email not in caplog.text
-    assert secret_name not in caplog.text
-
-
-def test_create_user_other_database_error_is_not_reported_as_duplicate(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, monkeypatch
-):
-    # A unique violation of another constraint is not an email conflict
-    def unrelated_unique_violation(cursor, email, display_name, role):
-        raise psycopg.errors.UniqueViolation("Simulated unrelated unique violation")
-
-    monkeypatch.setattr("carelog.services.users.insert_user", unrelated_unique_violation)
-    before = count_users(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        with pytest.raises(psycopg.errors.UniqueViolation):
-            post_user(api_client, make_user_body())
-
-    assert count_users(migrated_cursor) == before
-
-
-def test_create_user_with_application_account(
-    api_client, as_user, app_database, app_users, monkeypatch
-):
-    # The service runs with the restricted application database role
-    cursor, app_user, connect_as_app = app_database
-    postgres_permissions.grant_app_permissions(cursor, app_user, get_table_owner(cursor))
-    monkeypatch.setattr("carelog.services.users.get_postgres_connection", connect_as_app)
-
-    with as_user(app_users["admin"]):
-        response = post_user(
-            api_client,
-            make_user_body(email="app.created.test@example.com", display_name="App Created"),
-        )
-
-    with as_user(app_users["worker"]):
-        worker_response = post_user(api_client, make_user_body(email="denied.test@example.com"))
-
-    assert response.status_code == status.HTTP_201_CREATED
-    assert read_stored_user(cursor, response.json()["id"]) == (
-        "app.created.test@example.com",
-        "App Created",
-        "worker",
-        True,
-    )
-
-    assert worker_response.status_code == status.HTTP_403_FORBIDDEN
-    assert worker_response.json() == {"detail": "Forbidden"}
-
-
-def test_concurrent_duplicate_creation_stores_one_account(
-    migrated_cursor, users_api_database, user_ids
-):
-    # Two requests for the same address at the same time. The unique index
-    # lets exactly one of them create the account.
-    admin_id = user_ids["admin"]
-    first_thread, _, first_outcome = start_in_thread(
-        add_user, user_ids.access("admin"), "race.test@example.com", "Race One"
-    )
-    second_thread, _, second_outcome = start_in_thread(
-        add_user, user_ids.access("admin"), "RACE.TEST@example.com", "Race Two"
-    )
-    first_thread.join()
-    second_thread.join()
-
-    created = 0
-    duplicates = 0
-
-    for outcome in [first_outcome, second_outcome]:
-        if "result" in outcome:
-            created += 1
-
-        if isinstance(outcome.get("error"), DuplicateEmailError):
-            duplicates += 1
-
-    assert created == 1
-    assert duplicates == 1
-
-    migrated_cursor.execute(
-        "SELECT COUNT(*) FROM users WHERE lower(email) = 'race.test@example.com'"
-    )
-    assert migrated_cursor.fetchone()[0] == 1
-
-
-def test_create_user_openapi_contract(api_client):
+def test_users_openapi_has_no_create_operation(api_client):
     document = api_client.get("/openapi.json").json()
-    operation = document["paths"][USERS_URL]["post"]
 
-    body_schema = operation["requestBody"]["content"]["application/json"]["schema"]
-    assert body_schema["$ref"].endswith("/UserCreate")
-
-    responses = operation["responses"]
-
-    created_schema = responses["201"]["content"]["application/json"]["schema"]
-    assert created_schema["$ref"].endswith("/UserCreateResponse")
-
-    schema_401 = responses["401"]["content"]["application/json"]["schema"]
-    assert schema_401["$ref"].endswith("/AuthenticationRequiredResponse")
-
-    schema_403 = responses["403"]["content"]["application/json"]["schema"]
-    assert schema_403["$ref"].endswith("/ForbiddenResponse")
-
-    schema_422 = responses["422"]["content"]["application/json"]["schema"]
-    assert schema_422["$ref"].endswith("/InvalidInputResponse")
-
-    create_model = document["components"]["schemas"]["UserCreate"]
-    assert set(create_model["properties"]) == {"email", "display_name", "role"}
-    assert set(create_model["required"]) == {"email", "display_name"}
-    assert create_model["additionalProperties"] is False
-
-    response_model = document["components"]["schemas"]["UserCreateResponse"]
-    assert set(response_model["properties"]) == {"id"}
+    assert set(document["paths"][USERS_URL]) == {"get"}
+    assert "UserCreate" not in document["components"]["schemas"]
+    assert "UserCreateResponse" not in document["components"]["schemas"]
 
 
 # READ USER TESTS
@@ -1124,10 +744,6 @@ ACTIVE_ADMIN_COUNT_SQL = """
       AND u.is_active
 """
 
-UPDATED_AT_BEFORE_USER_SQL = "UPDATE users SET updated_at = %s::timestamptz WHERE id = %s"
-
-UPDATED_AFTER_USER_SQL = "SELECT updated_at > %s::timestamptz FROM users WHERE id = %s"
-
 IDENTITY_SQL = "SELECT id, created_at FROM users WHERE id = %s"
 
 
@@ -1183,66 +799,44 @@ def wait_until_lock_waiters(cursor, expected_count, timeout_seconds=10):
     pytest.fail("The service calls did not wait for the organization lock")
 
 
-@pytest.mark.parametrize(
-    "body, expected",
-    [
-        ({"display_name": "Worker Renamed"}, ("worker.test@example.com", "Worker Renamed", "worker")),
-        ({"email": "worker.new@example.com"}, ("worker.new@example.com", "Test User", "worker")),
-        ({"role": "admin"}, ("worker.test@example.com", "Test User", "admin")),
-        (
-            {"email": "  Worker.Renamed@Example.com ", "display_name": "  Worker Renamed  ", "role": "admin"},
-            ("Worker.Renamed@Example.com", "Worker Renamed", "admin"),
-        ),
-    ],
-)
-def test_update_user_changes_only_sent_fields(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, body, expected
+def test_update_user_changes_the_role_only(
+    api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     worker_id = user_ids["worker"]
 
     with as_user(user_ids["admin"]):
-        response = patch_user(api_client, worker_id, body)
+        response = patch_user(api_client, worker_id, {"role": "admin"})
 
     assert response.status_code == status.HTTP_204_NO_CONTENT
     assert response.content == b""
 
-    # The values of the request are saved. The user row has no password
-    # column since v017, the credential table is not touched by this API.
+    # The role of the membership is saved. The identity fields are the same.
     assert read_stored_user(migrated_cursor, worker_id) == (
-        expected[0],
-        expected[1],
-        expected[2],
+        "worker.test@example.com",
+        "Test User",
+        "admin",
         True,
     )
 
 
-def test_update_user_admin_changes_own_email_letter_case(
+def test_update_user_does_not_write_the_account_row(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
-    admin_id = user_ids["admin"]
-
-    with as_user(admin_id):
-        response = patch_user(api_client, admin_id, {"email": "ADMIN.TEST@example.com"})
-
-    assert response.status_code == status.HTTP_204_NO_CONTENT
-    assert read_stored_user(migrated_cursor, admin_id)[0] == "ADMIN.TEST@example.com"
-
-
-def test_update_user_keeps_identity_and_advances_updated_at(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor
-):
+    # A role change belongs to the membership: the account row is not written,
+    # so its update trigger does not run
     worker_id = user_ids["worker"]
-    migrated_cursor.execute(UPDATED_AT_BEFORE_USER_SQL, ("2026-01-01 00:00:00+00", worker_id))
+    migrated_cursor.execute("SELECT updated_at FROM users WHERE id = %s", (worker_id,))
+    updated_before = migrated_cursor.fetchone()
     migrated_cursor.execute(IDENTITY_SQL, (worker_id,))
     identity_before = migrated_cursor.fetchone()
 
     with as_user(user_ids["admin"]):
-        response = patch_user(api_client, worker_id, {"display_name": "Worker Renamed"})
+        response = patch_user(api_client, worker_id, {"role": "admin"})
 
     assert response.status_code == status.HTTP_204_NO_CONTENT
 
-    migrated_cursor.execute(UPDATED_AFTER_USER_SQL, ("2026-01-01 00:00:00+00", worker_id))
-    assert migrated_cursor.fetchone()[0] is True
+    migrated_cursor.execute("SELECT updated_at FROM users WHERE id = %s", (worker_id,))
+    assert migrated_cursor.fetchone() == updated_before
 
     migrated_cursor.execute(IDENTITY_SQL, (worker_id,))
     assert migrated_cursor.fetchone() == identity_before
@@ -1253,13 +847,15 @@ def test_update_user_forbidden_for_worker(
     api_client, as_user, users_api_database, user_ids, migrated_cursor, target
 ):
     before = read_user_rows(migrated_cursor)
+    memberships_before = read_memberships(migrated_cursor)
 
     with as_user(user_ids["worker"]):
-        response = patch_user(api_client, user_ids[target], {"display_name": "Changed"})
+        response = patch_user(api_client, user_ids[target], {"role": "admin"})
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert response.json() == {"detail": "Forbidden"}
     assert read_user_rows(migrated_cursor) == before
+    assert read_memberships(migrated_cursor) == memberships_before
 
 
 @pytest.mark.parametrize("target", ["worker", "inactive"])
@@ -1269,7 +865,7 @@ def test_update_user_forbidden_for_inactive_actor(
     before = read_user_rows(migrated_cursor)
 
     with as_user(user_ids["inactive"]):
-        response = patch_user(api_client, user_ids[target], {"display_name": "Changed"})
+        response = patch_user(api_client, user_ids[target], {"role": "admin"})
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert response.json() == {"detail": "Forbidden"}
@@ -1283,7 +879,7 @@ def test_update_user_unknown_actor(
     unknown_user_id = max(user_ids.values()) + 1
 
     with as_user(unknown_user_id):
-        response = patch_user(api_client, user_ids["worker"], {"display_name": "Changed"})
+        response = patch_user(api_client, user_ids["worker"], {"role": "admin"})
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
     assert response.json() == {"detail": "Authentication required"}
@@ -1296,7 +892,7 @@ def test_update_user_unauthenticated(api_client, users_api_database, user_ids, m
 
     monkeypatch.setattr("carelog.api.v1.routers.users.update_user", unexpected_service_call)
 
-    response = patch_user(api_client, user_ids["worker"], {"display_name": "Changed"})
+    response = patch_user(api_client, user_ids["worker"], {"role": "admin"})
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
     assert response.json() == {"detail": "Authentication required"}
@@ -1309,7 +905,7 @@ def test_update_user_outside_development_environment(api_client, user_ids, monke
     monkeypatch.setenv("CARELOG_DEV_USER_ID", str(user_ids["admin"]))
     monkeypatch.setattr("carelog.api.v1.routers.users.update_user", unexpected_service_call)
 
-    response = patch_user(api_client, user_ids["worker"], {"display_name": "Changed"})
+    response = patch_user(api_client, user_ids["worker"], {"role": "admin"})
 
     assert response.status_code == status.HTTP_401_UNAUTHORIZED
     assert response.json() == {"detail": "Authentication required"}
@@ -1321,7 +917,7 @@ def test_update_user_missing_account_is_not_found_for_admin(
     before = read_user_rows(migrated_cursor)
 
     with as_user(user_ids["admin"]):
-        response = patch_user(api_client, 999999, {"display_name": "Ghost"})
+        response = patch_user(api_client, 999999, {"role": "admin"})
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
     assert response.json() == NOT_FOUND_BODY
@@ -1332,7 +928,7 @@ def test_update_user_missing_account_is_forbidden_for_worker(
     api_client, as_user, users_api_database, user_ids
 ):
     with as_user(user_ids["worker"]):
-        response = patch_user(api_client, 999999, {"display_name": "Ghost"})
+        response = patch_user(api_client, 999999, {"role": "admin"})
 
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert response.json() == {"detail": "Forbidden"}
@@ -1345,38 +941,20 @@ def test_update_user_rejects_invalid_id(
     before = read_user_rows(migrated_cursor)
 
     with as_user(user_ids["admin"]):
-        response = patch_user(api_client, raw_id, {"display_name": "Changed"})
+        response = patch_user(api_client, raw_id, {"role": "admin"})
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert response.json() == {"detail": "Invalid input"}
     assert read_user_rows(migrated_cursor) == before
 
 
-@pytest.mark.parametrize("field", ["email", "display_name", "role"])
 def test_update_user_rejects_explicit_null(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, field
-):
-    before = read_user_rows(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        response = patch_user(api_client, user_ids["worker"], {field: None})
-
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "Invalid input"}
-    assert read_user_rows(migrated_cursor) == before
-
-
-def test_update_user_rejects_null_mixed_with_valid_field(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     before = read_user_rows(migrated_cursor)
 
     with as_user(user_ids["admin"]):
-        response = patch_user(
-            api_client,
-            user_ids["worker"],
-            {"display_name": "Changed", "role": None},
-        )
+        response = patch_user(api_client, user_ids["worker"], {"role": None})
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert response.json() == {"detail": "Invalid input"}
@@ -1399,6 +977,12 @@ def test_update_user_rejects_empty_body(
 @pytest.mark.parametrize(
     "field, value",
     [
+        # SEC-V1-04: the email and the name belong to the identity
+        ("email", "changed.test@example.com"),
+        ("display_name", "Changed Name"),
+        ("email", None),
+        ("display_name", None),
+        ("lifecycle_state", "deactivated"),
         ("id", 999),
         ("is_active", False),
         ("password", "Secret-test-1"),
@@ -1412,37 +996,28 @@ def test_update_user_rejects_protected_fields(
     api_client, as_user, users_api_database, user_ids, migrated_cursor, field, value
 ):
     before = read_user_rows(migrated_cursor)
+    memberships_before = read_memberships(migrated_cursor)
 
     with as_user(user_ids["admin"]):
         response = patch_user(
             api_client,
             user_ids["worker"],
-            {"display_name": "Changed", field: value},
+            {"role": "admin", field: value},
         )
+        identity_only = patch_user(api_client, user_ids["worker"], {field: value})
 
+    # The valid role of the same request is not saved either
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert response.json() == {"detail": "Invalid input"}
+    assert identity_only.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert identity_only.json() == {"detail": "Invalid input"}
     assert read_user_rows(migrated_cursor) == before
+    assert read_memberships(migrated_cursor) == memberships_before
 
 
 @pytest.mark.parametrize(
     "field, value",
     [
-        ("email", ""),
-        ("email", "   "),
-        ("email", 123),
-        ("email", "no-at-sign.example.com"),
-        ("email", "a@b@example.com"),
-        ("email", "@example.com"),
-        ("email", "user@"),
-        ("email", "user name@example.com"),
-        ("email", "Par\x00ker@example.com"),
-        ("email", "a" * 243 + "@example.com"),
-        ("display_name", ""),
-        ("display_name", "   "),
-        ("display_name", 42),
-        ("display_name", "a" * 151),
-        ("display_name", "Par\x00ker"),
         ("role", "Admin"),
         ("role", "owner"),
         ("role", ""),
@@ -1463,11 +1038,11 @@ def test_update_user_rejects_invalid_values(
     assert read_user_rows(migrated_cursor) == before
 
 
-def test_update_user_rejects_lone_surrogate_in_name(
+def test_update_user_rejects_lone_surrogate_in_role(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     before = read_user_rows(migrated_cursor)
-    raw_body = '{"display_name": "Par\\ud800ker"}'
+    raw_body = '{"role": "adm\\ud800in"}'
 
     with as_user(user_ids["admin"]):
         response = api_client.patch(
@@ -1481,69 +1056,6 @@ def test_update_user_rejects_lone_surrogate_in_name(
     assert read_user_rows(migrated_cursor) == before
 
 
-def test_update_user_length_limits(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor
-):
-    worker_id = user_ids["worker"]
-    email_at_limit = "a" * 242 + "@example.com"
-    name_at_limit = "b" * 150
-
-    with as_user(user_ids["admin"]):
-        accepted = patch_user(
-            api_client,
-            worker_id,
-            {"email": email_at_limit, "display_name": name_at_limit},
-        )
-        too_long_email = patch_user(api_client, worker_id, {"email": "a" * 243 + "@example.com"})
-        too_long_name = patch_user(api_client, worker_id, {"display_name": "b" * 151})
-
-    assert accepted.status_code == status.HTTP_204_NO_CONTENT
-    assert read_stored_user(migrated_cursor, worker_id)[:2] == (email_at_limit, name_at_limit)
-
-    assert too_long_email.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert too_long_name.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-
-
-@pytest.mark.parametrize(
-    "email",
-    ["admin.test@example.com", "ADMIN.TEST@example.com", "  Admin.Test@Example.com  "],
-)
-def test_update_user_rejects_duplicate_email_and_changes_nothing(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, email
-):
-    worker_id = user_ids["worker"]
-    before = read_user_rows(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        response = patch_user(
-            api_client,
-            worker_id,
-            {"email": email, "display_name": "Changed Name"},
-        )
-
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert response.json() == {"detail": "Invalid input"}
-    assert email.strip() not in response.text
-    assert read_user_rows(migrated_cursor) == before
-
-
-def test_update_user_other_database_error_is_not_reported_as_duplicate(
-    api_client, as_user, users_api_database, user_ids, migrated_cursor, monkeypatch
-):
-    # A unique violation of another constraint is not an email conflict
-    def unrelated_unique_violation(cursor, user_id, changes):
-        raise psycopg.errors.UniqueViolation("Simulated unrelated unique violation")
-
-    monkeypatch.setattr("carelog.services.users.update_user_record", unrelated_unique_violation)
-    before = read_user_rows(migrated_cursor)
-
-    with as_user(user_ids["admin"]):
-        with pytest.raises(psycopg.errors.UniqueViolation):
-            patch_user(api_client, user_ids["worker"], {"display_name": "Changed"})
-
-    assert read_user_rows(migrated_cursor) == before
-
-
 def test_last_active_admin_cannot_be_demoted(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
@@ -1551,18 +1063,9 @@ def test_last_active_admin_cannot_be_demoted(
     before = read_user_rows(migrated_cursor)
 
     with as_user(admin_id):
-        response = patch_user(
-            api_client,
-            admin_id,
-            {
-                "role": "worker",
-                "display_name": "Changed Admin",
-                "email": "changed.admin@example.com",
-            },
-        )
+        response = patch_user(api_client, admin_id, {"role": "worker"})
         still_allowed = api_client.get(USERS_URL)
 
-    # The other fields of the same request are not saved either
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert response.json() == {"detail": "Invalid input"}
     assert read_user_rows(migrated_cursor) == before
@@ -1591,14 +1094,10 @@ def test_last_active_admin_can_keep_admin_role(
     admin_id = user_ids["admin"]
 
     with as_user(admin_id):
-        response = patch_user(
-            api_client,
-            admin_id,
-            {"role": "admin", "display_name": "Admin Renamed"},
-        )
+        response = patch_user(api_client, admin_id, {"role": "admin"})
 
     assert response.status_code == status.HTTP_204_NO_CONTENT
-    assert read_stored_user(migrated_cursor, admin_id)[1:3] == ("Admin Renamed", "admin")
+    assert read_stored_user(migrated_cursor, admin_id)[2] == "admin"
 
 
 def test_admin_can_demote_self_when_another_active_admin_exists(
@@ -1682,18 +1181,18 @@ def test_errors_never_echo_personal_data(
             worker_id,
             {"email": secret_email, "display_name": secret_name, "role": "owner"},
         )
-        duplicate_response = patch_user(
+        identity_response = patch_user(
             api_client,
             worker_id,
             {"email": "ADMIN.TEST@example.com", "display_name": secret_name},
         )
 
     assert invalid_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert duplicate_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert identity_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert secret_email not in invalid_response.text
     assert secret_name not in invalid_response.text
-    assert secret_name not in duplicate_response.text
-    assert "ADMIN.TEST" not in duplicate_response.text
+    assert secret_name not in identity_response.text
+    assert "ADMIN.TEST" not in identity_response.text
     assert secret_email not in caplog.text
     assert secret_name not in caplog.text
 
@@ -1707,11 +1206,12 @@ def test_update_user_with_application_account(
     monkeypatch.setattr("carelog.services.users.get_postgres_connection", connect_as_app)
 
     with as_user(app_users["admin"]):
-        response = patch_user(api_client, app_users["worker"], {"display_name": "App Renamed"})
+        # The only admin cannot demote themselves
         last_admin_response = patch_user(api_client, app_users["admin"], {"role": "worker"})
+        response = patch_user(api_client, app_users["worker"], {"role": "admin"})
 
     assert response.status_code == status.HTTP_204_NO_CONTENT
-    assert read_stored_user(cursor, app_users["worker"])[1] == "App Renamed"
+    assert read_stored_user(cursor, app_users["worker"])[2] == "admin"
 
     assert last_admin_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert read_stored_user(cursor, app_users["admin"])[2] == "admin"
@@ -1775,9 +1275,8 @@ def test_concurrent_demotions_leave_one_active_admin(
     assert count_active_admins(migrated_cursor) == 1
 
 
-@pytest.mark.parametrize("operation", ["update", "create"])
 def test_admin_demoted_while_waiting_for_lock_is_rejected(
-    migrated_cursor, connect_to_test_postgres, users_api_database, user_ids, operation
+    migrated_cursor, connect_to_test_postgres, users_api_database, user_ids
 ):
     admin_id = user_ids["admin"]
     worker_id = user_ids["worker"]
@@ -1785,19 +1284,13 @@ def test_admin_demoted_while_waiting_for_lock_is_rejected(
         migrated_cursor, user_ids.organization_id, "second.admin.test@example.com", "admin"
     )
     database = migrated_cursor.connection.info.dbname
-    users_before = count_users(migrated_cursor)
     holder = hold_user_administration_lock(
         connect_to_test_postgres, database, user_ids.organization_id
     )
 
-    if operation == "update":
-        waiting_thread, _, outcome = start_in_thread(
-            update_user, user_ids.access("admin"), worker_id, {"display_name": "Waiting Change"}
-        )
-    else:
-        waiting_thread, _, outcome = start_in_thread(
-            add_user, user_ids.access("admin"), "waiting.new.test@example.com", "Waiting New"
-        )
+    waiting_thread, _, outcome = start_in_thread(
+        update_user, user_ids.access("admin"), worker_id, {"role": "admin"}
+    )
 
     try:
         wait_until_lock_waiters(migrated_cursor, 1)
@@ -1816,11 +1309,7 @@ def test_admin_demoted_while_waiting_for_lock_is_rejected(
     assert "error" in outcome
     assert isinstance(outcome["error"], AdminRequiredError)
     assert read_stored_user(migrated_cursor, admin_id)[2] == "worker"
-
-    if operation == "update":
-        assert read_stored_user(migrated_cursor, worker_id)[1] == "Test User"
-    else:
-        assert count_users(migrated_cursor) == users_before
+    assert read_stored_user(migrated_cursor, worker_id)[2] == "worker"
 
 
 def test_update_user_openapi_contract(api_client):
@@ -1857,7 +1346,7 @@ def test_update_user_openapi_contract(api_client):
     assert schema_422["$ref"].endswith("/InvalidInputResponse")
 
     update_model = document["components"]["schemas"]["UserUpdate"]
-    assert set(update_model["properties"]) == {"email", "display_name", "role"}
+    assert set(update_model["properties"]) == {"role"}
     assert update_model["additionalProperties"] is False
 
 
@@ -1867,6 +1356,7 @@ def test_update_user_openapi_contract(api_client):
 RECORD_SERVICE_MODULES = (
     "carelog.services.clients",
     "carelog.services.expenses",
+    "carelog.services.invitations",
     "carelog.services.organizations",
     "carelog.services.services",
     "carelog.services.trips",
@@ -1874,6 +1364,7 @@ RECORD_SERVICE_MODULES = (
     "carelog.services.visit_trips",
     "carelog.services.visits",
     "carelog.services.reports",
+    "carelog.services.reporting_source",
 )
 
 
@@ -1912,11 +1403,45 @@ HTTP_METHODS = ("get", "post", "patch", "put", "delete")
 # Authentication routes that need a session but no organization: they use
 # get_security_context and not get_current_access, so the as_user override
 # does not reach them. They are outside the organization route inventory.
-# Together with PUBLIC_ROUTES this is the only exemption: a new route that is
-# in neither list must be added to build_route_samples.
+# Together with PUBLIC_ROUTES, the token routes and the runtime routes below
+# this is the only exemption: a new route that is in none of the lists must be
+# added to build_route_samples.
 SESSION_ONLY_ROUTES = (
     ("get", "/api/v1/auth/session"),
     ("post", "/api/v1/auth/logout-all"),
+    # SEC-V1-04: the account lifecycle of a signed-in person
+    ("get", "/api/v1/auth/organizations"),
+    ("get", "/api/v1/auth/mfa/status"),
+    ("post", "/api/v1/auth/step-up"),
+    ("post", "/api/v1/auth/password"),
+    ("post", "/api/v1/auth/mfa/authenticator"),
+    ("post", "/api/v1/auth/mfa/authenticator/confirm"),
+    ("post", "/api/v1/auth/mfa/recovery-codes"),
+    ("post", "/api/v1/auth/invitations/accept"),
+    ("post", "/api/v1/platform/organizations"),
+)
+
+# SEC-V1-04: the token routes. They have no session and no organization.
+TOKEN_ONLY_ROUTES = (
+    ("post", "/api/v1/auth/invitations/inspect"),
+    ("post", "/api/v1/auth/invitations/redeem"),
+    ("post", "/api/v1/auth/password-reset/complete"),
+    ("post", "/api/v1/auth/activation/authenticator"),
+    ("post", "/api/v1/auth/activation/complete"),
+    ("post", "/api/v1/auth/mfa/recovery"),
+    ("post", "/api/v1/auth/recovery/authenticator"),
+    ("post", "/api/v1/auth/recovery/complete"),
+)
+
+# SEC-V1-04: organization routes that need the security runtime before the
+# service can run: the invitation issuer and the notifier, or the allowed
+# origins of the require_csrf dependency (DELETE). This test has no runtime,
+# so they would answer 503. The same denial of a deactivated account is shown
+# for them with a real runtime in test_api_protection_http.
+RUNTIME_ORGANIZATION_ROUTES = (
+    ("post", "/api/v1/organization/invitations"),
+    ("post", "/api/v1/organization/invitations/{invitation_id}/resend"),
+    ("delete", "/api/v1/organization/invitations/{invitation_id}"),
 )
 
 
@@ -1944,8 +1469,20 @@ def read_user_keep_columns(cursor):
 
 
 def read_is_active(cursor, user_id):
+    # The flag of the identity. An organization admin never changes it
+    # (SEC-V1-04).
     cursor.execute("SELECT is_active FROM users WHERE id = %s", (user_id,))
     return cursor.fetchone()[0]
+
+
+def read_membership_state(cursor, organization_id, user_id):
+    # (is_active, security_version) of the membership
+    cursor.execute(
+        "SELECT is_active, security_version FROM organization_memberships "
+        "WHERE organization_id = %s AND user_id = %s",
+        (organization_id, user_id),
+    )
+    return cursor.fetchone()
 
 
 @pytest.mark.parametrize("target", ["worker", "other_worker"])
@@ -1954,7 +1491,11 @@ def test_deactivate_user_success(
 ):
     user_id = user_ids[target]
     stored_before = read_stored_user(migrated_cursor, user_id)
-    migrated_cursor.execute(UPDATED_AT_BEFORE_USER_SQL, ("2026-01-01 00:00:00+00", user_id))
+    migrated_cursor.execute(USER_UPDATED_AT_SQL, (user_id,))
+    updated_before = migrated_cursor.fetchone()
+    organization_id = user_ids.organization_id
+
+    assert read_membership_state(migrated_cursor, organization_id, user_id)[0] is True
 
     with as_user(user_ids["admin"]):
         response = deactivate_request(api_client, user_id)
@@ -1962,36 +1503,36 @@ def test_deactivate_user_success(
     assert response.status_code == status.HTTP_204_NO_CONTENT
     assert response.content == b""
 
-    # Only the active flag and the update time change
-    stored_after = read_stored_user(migrated_cursor, user_id)
-    assert stored_after[:3] == stored_before[:3]
-    assert stored_before[3] is True
-    assert stored_after[3] is False
-
-    migrated_cursor.execute(UPDATED_AFTER_USER_SQL, ("2026-01-01 00:00:00+00", user_id))
-    assert migrated_cursor.fetchone()[0] is True
+    # Only the membership ends (SEC-V1-04): the identity row, its active flag
+    # and its update time are the same
+    assert read_stored_user(migrated_cursor, user_id) == stored_before
+    assert read_is_active(migrated_cursor, user_id) is True
+    migrated_cursor.execute(USER_UPDATED_AT_SQL, (user_id,))
+    assert migrated_cursor.fetchone() == updated_before
+    assert read_membership_state(migrated_cursor, organization_id, user_id)[0] is False
 
 
 def test_deactivate_user_repeated_changes_nothing(
     api_client, as_user, users_api_database, user_ids, migrated_cursor
 ):
     worker_id = user_ids["worker"]
+    organization_id = user_ids.organization_id
 
     with as_user(user_ids["admin"]):
         first = deactivate_request(api_client, worker_id)
 
-    migrated_cursor.execute(USER_UPDATED_AT_SQL, (worker_id,))
-    updated_at_after_first = migrated_cursor.fetchone()[0]
+    state_after_first = read_membership_state(migrated_cursor, organization_id, worker_id)
 
     with as_user(user_ids["admin"]):
         second = deactivate_request(api_client, worker_id)
 
-    migrated_cursor.execute(USER_UPDATED_AT_SQL, (worker_id,))
-
     assert first.status_code == status.HTTP_204_NO_CONTENT
     assert second.status_code == status.HTTP_204_NO_CONTENT
-    assert migrated_cursor.fetchone()[0] == updated_at_after_first
-    assert read_is_active(migrated_cursor, worker_id) is False
+
+    # The repeat changes nothing: the security version is not bumped again
+    assert read_membership_state(migrated_cursor, organization_id, worker_id) == state_after_first
+    assert state_after_first[0] is False
+    assert read_is_active(migrated_cursor, worker_id) is True
 
 
 def test_deactivate_other_admin_is_allowed(
@@ -2006,7 +1547,10 @@ def test_deactivate_other_admin_is_allowed(
         response = deactivate_request(api_client, second_admin_id)
 
     assert response.status_code == status.HTTP_204_NO_CONTENT
-    assert read_stored_user(migrated_cursor, second_admin_id)[2:4] == ("admin", False)
+    assert read_stored_user(migrated_cursor, second_admin_id)[2:4] == ("admin", True)
+    assert read_membership_state(
+        migrated_cursor, user_ids.organization_id, second_admin_id
+    )[0] is False
 
     # The remaining admin is the last active admin and cannot deactivate self
     with as_user(admin_id):
@@ -2315,10 +1859,10 @@ def build_route_samples(ids):
         ("patch", "/api/v1/notes/{note_id}"): ({"note_id": note_id}, {}, {"content": "Muutettu"}),
         ("get", "/api/v1/clients/{client_id}/notes"): ({"client_id": client_id}, {}, None),
         ("get", "/api/v1/users"): ({}, {}, None),
-        ("post", "/api/v1/users"): ({}, {}, {"email": "sweep.user.test@example.com", "display_name": "Sweep User"}),
         ("get", "/api/v1/users/{user_id}"): ({"user_id": admin_id}, {}, None),
-        ("patch", "/api/v1/users/{user_id}"): ({"user_id": admin_id}, {}, {"display_name": "Changed"}),
+        ("patch", "/api/v1/users/{user_id}"): ({"user_id": admin_id}, {}, {"role": "admin"}),
         ("post", "/api/v1/users/{user_id}/deactivate"): ({"user_id": admin_id}, {}, None),
+        ("get", "/api/v1/organization/invitations"): ({}, {}, None),
         ("get", "/api/v1/clients"): ({}, {}, None),
         ("post", "/api/v1/clients"): ({}, {}, {"first_name": "Sweep", "last_name": "Client"}),
         ("get", "/api/v1/clients/{client_id}"): ({"client_id": client_id}, {}, None),
@@ -2334,7 +1878,34 @@ def build_route_samples(ids):
         ("get", "/api/v1/reports/revenue"): ({}, year_month, None),
         ("get", "/api/v1/reports/clients"): ({}, year_month, None),
         ("get", "/api/v1/reports/monthly-summary"): ({}, {"year": 2026, "month": 11}, None),
+        ("get", "/api/v1/reports/summary"): ({}, {"period": "month", "anchor": "2026-11-15"}, None),
+        ("get", "/api/v1/reports/comparison"): ({}, {"period": "month", "anchor": "2026-11-15", "metric": "planned_visit_count", "comparison": "previous"}, None),
+        ("get", "/api/v1/reports/export"): ({}, {"period": "month", "anchor": "2026-11-15"}, None),
     }
+
+
+# The report engine routes of the sweep
+REPORT_ENGINE_PATHS = (
+    "/api/v1/reports/summary",
+    "/api/v1/reports/comparison",
+    "/api/v1/reports/export",
+)
+
+
+def test_report_engine_samples_are_valid_for_an_active_admin(
+    api_client, as_user, all_services_database, user_ids, migrated_cursor
+):
+    # Control of the sweep below: the same requests succeed for an active
+    # member, so a 403 there is the refusal of the deactivated user.
+    ids = create_route_fixtures(user_ids, migrated_cursor)
+    samples = build_route_samples(ids)
+
+    with as_user(user_ids["admin"]):
+        for path in REPORT_ENGINE_PATHS:
+            path_values, query, body = samples[("get", path)]
+            response = api_client.get(path, params=query)
+
+            assert response.status_code == status.HTTP_200_OK, path
 
 
 def fill_path(template, path_values):
@@ -2396,9 +1967,12 @@ def test_deactivated_user_gets_forbidden_on_every_api_route(
     samples = build_route_samples(ids)
 
     # The reviewed exemptions: the public routes of PUBLIC_ROUTES under
-    # /api/v1 and the session-only routes. Method names are lower case here,
-    # as in the OpenAPI document.
+    # /api/v1, the session-only routes, the token routes and the organization
+    # routes that need the runtime. Method names are lower case here, as in the
+    # OpenAPI document.
     exempt_operations = list(SESSION_ONLY_ROUTES)
+    exempt_operations.extend(TOKEN_ONLY_ROUTES)
+    exempt_operations.extend(RUNTIME_ORGANIZATION_ROUTES)
     for public_method, public_path in PUBLIC_ROUTES:
         if public_path.startswith("/api/v1/"):
             exempt_operations.append((public_method.lower(), public_path))
@@ -2485,7 +2059,7 @@ def test_deactivate_user_concurrent_admins_deactivating_each_other(
 
     assert succeeded == 1
     assert len(losers) == 1
-    assert isinstance(losers[0], InactiveUserError)
+    assert isinstance(losers[0], OrganizationAccessDeniedError)
     assert count_active_admins(migrated_cursor) == 1
 
 
@@ -2529,7 +2103,7 @@ def test_deactivate_user_races_with_role_demotion_of_other_admin(
     # Whichever call runs first, the other one sees its change and fails
     assert succeeded == 1
     assert len(losers) == 1
-    assert isinstance(losers[0], (InactiveUserError, AdminRequiredError))
+    assert isinstance(losers[0], (OrganizationAccessDeniedError, AdminRequiredError))
     assert count_active_admins(migrated_cursor) >= 1
 
 
@@ -2558,10 +2132,11 @@ def test_concurrent_repeated_deactivation_succeeds_for_both_calls(
         first_thread.join()
         second_thread.join()
 
-    # The second call finds the account already inactive and still succeeds
+    # The second call finds the membership already inactive and still succeeds
     assert first_outcome["result"] is True
     assert second_outcome["result"] is True
-    assert read_is_active(migrated_cursor, worker_id) is False
+    assert read_membership_state(migrated_cursor, user_ids.organization_id, worker_id)[0] is False
+    assert read_is_active(migrated_cursor, worker_id) is True
 
 
 def test_deactivate_user_with_application_account(
@@ -2577,9 +2152,11 @@ def test_deactivate_user_with_application_account(
         self_response = deactivate_request(api_client, app_users["admin"])
 
     assert response.status_code == status.HTTP_204_NO_CONTENT
-    assert read_is_active(cursor, app_users["worker"]) is False
+    assert read_membership_state(cursor, app_users.organization_id, app_users["worker"])[0] is False
+    assert read_is_active(cursor, app_users["worker"]) is True
 
     assert self_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert read_membership_state(cursor, app_users.organization_id, app_users["admin"])[0] is True
     assert read_is_active(cursor, app_users["admin"]) is True
 
     with as_user(app_users["worker"]):
@@ -2649,7 +2226,7 @@ def test_users_of_another_organization_are_not_found_and_not_changed(
 
     with as_user(user_ids["admin"]):
         read_response = api_client.get(user_url(foreign_id))
-        update_response = patch_user(api_client, foreign_id, {"display_name": "Taken Over"})
+        update_response = patch_user(api_client, foreign_id, {"role": "admin"})
         role_response = patch_user(api_client, foreign_admin_id, {"role": "worker"})
         deactivate_response = deactivate_request(api_client, foreign_id)
         missing_response = api_client.get(user_url(999999))
@@ -2678,16 +2255,14 @@ def test_admin_cannot_use_the_users_api_of_an_organization_without_membership(
     with as_user(user_ids["admin"], other_organization["id"]):
         list_response = api_client.get(USERS_URL)
         read_response = api_client.get(user_url(other_organization["worker"]))
-        create_response = post_user(api_client, make_user_body())
         update_response = patch_user(
-            api_client, other_organization["worker"], {"display_name": "Taken Over"}
+            api_client, other_organization["worker"], {"role": "admin"}
         )
         deactivate_response = deactivate_request(api_client, other_organization["worker"])
 
     for response in (
         list_response,
         read_response,
-        create_response,
         update_response,
         deactivate_response,
     ):
@@ -2754,7 +2329,8 @@ def test_shared_account_data_cannot_be_changed_by_one_organization(
     api_client, as_user, users_api_database, user_ids, migrated_cursor, other_organization
 ):
     # The email and the name of an account are shared by all of its
-    # organizations, so an admin of one of them cannot rewrite them.
+    # organizations, so no admin can rewrite them (SEC-V1-04): the request is
+    # refused as invalid input, also when the account has a second membership.
     worker_id = user_ids["worker"]
     insert_membership(migrated_cursor, other_organization["id"], worker_id, "worker")
     before = read_user_rows(migrated_cursor)
@@ -2762,8 +2338,13 @@ def test_shared_account_data_cannot_be_changed_by_one_organization(
     with as_user(user_ids["admin"]):
         response = patch_user(api_client, worker_id, {"display_name": "Rewritten"})
 
-    assert response.status_code == status.HTTP_403_FORBIDDEN
-    assert response.json() == {"detail": "Forbidden"}
+    with as_user(other_organization["admin"], other_organization["id"]):
+        other_response = patch_user(api_client, worker_id, {"email": "rewritten@example.com"})
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json() == {"detail": "Invalid input"}
+    assert other_response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert other_response.json() == {"detail": "Invalid input"}
     assert read_user_rows(migrated_cursor) == before
 
 

@@ -1,0 +1,88 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateTaggedApplicationKeys",
+      "Effect": "Allow",
+      "Action": [
+        "kms:CreateKey"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${Region}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "sujuvast:stage",
+            "sujuvast:purpose"
+          ]
+        },
+        "StringLike": {
+          "aws:RequestTag/sujuvast:purpose": [
+            "business-field",
+            "authenticator-seed"
+          ]
+        },
+        "Null": {
+          "aws:RequestTag/sujuvast:stage": "false",
+          "aws:RequestTag/sujuvast:purpose": "false"
+        }
+      }
+    },
+    {
+      "Sid": "TagNewApplicationKeys",
+      "Effect": "Allow",
+      "Action": [
+        "kms:TagResource"
+      ],
+      "Resource": "arn:aws:kms:${Region}:${AccountId}:key/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${Region}"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "sujuvast:stage",
+            "sujuvast:purpose"
+          ]
+        },
+        "StringLike": {
+          "aws:RequestTag/sujuvast:purpose": [
+            "business-field",
+            "authenticator-seed"
+          ]
+        },
+        "Null": {
+          "aws:RequestTag/sujuvast:stage": "false",
+          "aws:RequestTag/sujuvast:purpose": "false"
+        }
+      }
+    },
+    {
+      "Sid": "ListKeys",
+      "Effect": "Allow",
+      "Action": [
+        "kms:ListKeys",
+        "kms:ListAliases"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NeverUseKeys",
+      "Effect": "Deny",
+      "Action": [
+        "kms:Decrypt",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "kms:CreateGrant"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

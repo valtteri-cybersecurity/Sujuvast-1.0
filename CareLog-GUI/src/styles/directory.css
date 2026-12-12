@@ -1,0 +1,794 @@
+/*
+ * Registers: the client and service views (GUI-05/06). The list beside the open record on a
+ * wide screen, one of them at a time on a compact screen. Tokens come from tokens.css; the
+ * page frame comes from the shared layout.
+ */
+.directory {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--card-gap);
+}
+
+@media (min-width: 1024px) {
+  .directory {
+    grid-template-columns: minmax(17rem, 22rem) minmax(0, 1fr);
+  }
+}
+
+/* Search */
+.search-field {
+  position: relative;
+  min-width: 0;
+}
+
+.search-field__icon {
+  position: absolute;
+  top: 50%;
+  left: var(--space-3);
+  width: var(--icon-size);
+  height: var(--icon-size);
+  color: var(--color-text-secondary);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.visit-control.search-field__input {
+  padding-left: calc(var(--space-3) + var(--icon-size) + var(--space-2));
+}
+
+.search-field__input::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+
+/* The list */
+.directory-list {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--space-4);
+  padding: var(--space-5);
+}
+
+.directory-list__tools {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+}
+
+.directory-list__new {
+  width: 100%;
+  font-size: var(--font-size-md);
+}
+
+.directory-list__summary {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.visit-control.directory-list__filter {
+  width: auto;
+  min-width: 10.5rem;
+  font-weight: var(--font-weight-bold);
+}
+
+.directory-list__rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.directory-list__rows > li + li {
+  border-top: var(--border-width) solid rgb(148 91 80 / 16%);
+}
+
+.directory-list__row {
+  display: flex;
+  min-width: 0;
+  min-height: var(--control-min-height);
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
+  text-decoration: none;
+}
+
+.directory-list__row:hover {
+  background: var(--color-pink-100);
+}
+
+.directory-list__row--selected,
+.directory-list__row--selected:hover {
+  background: var(--gradient-pink);
+}
+
+.directory-list__icon {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  flex: none;
+}
+
+.directory-list__title {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.directory-list__detail {
+  flex: none;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.directory-list__empty {
+  margin: 0;
+  padding: var(--space-3);
+  color: var(--color-text-secondary);
+}
+
+/* The open record or form */
+.directory__detail {
+  min-width: 0;
+  padding: var(--card-padding);
+}
+
+.directory-detail,
+.directory-form {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: var(--space-5);
+}
+
+.directory-detail__header {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+}
+
+.directory-back {
+  display: inline-flex;
+  min-height: var(--control-min-height);
+  align-items: center;
+  justify-self: start;
+  gap: var(--space-1);
+  padding: 0 var(--space-2) 0 0;
+  color: var(--color-burgundy-800);
+  font-weight: var(--font-weight-bold);
+  text-decoration: none;
+}
+
+.directory-back svg {
+  width: var(--icon-size);
+  height: var(--icon-size);
+}
+
+.directory-detail__heading {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+}
+
+.directory-detail__avatar {
+  display: grid;
+  width: 3.5rem;
+  height: 3.5rem;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--color-pink-200);
+  color: var(--color-burgundy-800);
+}
+
+.directory-detail__avatar svg {
+  width: 2rem;
+  height: 2rem;
+}
+
+.directory-detail__title {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: clamp(1.5rem, 1.1rem + 0.8vw, 2rem);
+  font-weight: var(--font-weight-extrabold);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.directory-detail__state {
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-cream-200);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
+}
+
+.directory-detail__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-left: auto;
+}
+
+.directory-detail__actions > .button {
+  min-height: var(--control-min-height);
+  padding: var(--space-2) var(--space-5);
+}
+
+.directory-detail__panel {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+
+.directory-detail__panel > .button {
+  min-height: var(--control-min-height);
+}
+
+.directory-detail__grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-5);
+}
+
+@media (min-width: 1200px) {
+  .directory-detail__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.directory-detail__empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-4);
+  margin: 0;
+  padding: var(--space-6);
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.directory-load-error {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+}
+
+/* The cards of read-only details */
+.directory-section {
+  min-width: 0;
+  overflow: hidden;
+  border: var(--border-width) solid rgb(148 91 80 / 18%);
+  border-radius: var(--radius-lg);
+  background: var(--color-cream-50);
+}
+
+.directory-section--wide {
+  grid-column: 1 / -1;
+}
+
+.directory-section__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3) var(--space-5);
+  border-bottom: var(--border-width) solid rgb(148 91 80 / 14%);
+  background: var(--color-pink-100);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-section-title);
+  line-height: 1.25;
+}
+
+.directory-section__title svg {
+  width: var(--icon-size-lg);
+  height: var(--icon-size-lg);
+  flex: none;
+}
+
+.directory-section__body {
+  padding: var(--space-1) var(--space-5) var(--space-3);
+}
+
+.directory-section__empty {
+  margin: 0;
+  padding: var(--space-3) 0;
+  color: var(--color-text-secondary);
+}
+
+.info-list {
+  display: grid;
+  margin: 0;
+}
+
+.info-list__row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(6.5rem, 34%) minmax(0, 1fr);
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+}
+
+.info-list__row + .info-list__row {
+  border-top: var(--border-width) solid rgb(148 91 80 / 14%);
+}
+
+.info-list dt {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-bold);
+}
+
+.info-list dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.info-list a,
+.directory-items a {
+  color: var(--color-burgundy-800);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* The phone link gets a full touch target; the negative margin keeps the row as high as the others. */
+.info-list__phone {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  margin-block: calc((1lh - 44px) / 2);
+}
+
+.directory-items {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.directory-items__row {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+}
+
+.directory-items__row + .directory-items__row {
+  border-top: var(--border-width) solid rgb(148 91 80 / 14%);
+}
+
+.directory-items__row--stacked {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.directory-items__title {
+  min-width: 0;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.directory-items__note {
+  margin-left: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.directory-items__value {
+  flex: none;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.directory-items__detail {
+  min-width: 0;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Tabs of the client details */
+.directory-tabs {
+  display: flex;
+  min-width: 0;
+  gap: var(--space-2);
+  overflow-x: auto;
+  box-shadow: inset 0 calc(var(--border-width) * -1) 0 var(--color-border);
+}
+
+.directory-tabs__tab {
+  display: inline-flex;
+  min-height: var(--tab-height);
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+}
+
+.directory-tabs__tab svg {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  flex: none;
+}
+
+.directory-tabs__tab:hover {
+  background: var(--color-pink-100);
+}
+
+.directory-tabs__tab[aria-selected='true'] {
+  border-bottom-color: var(--color-burgundy-800);
+  color: var(--color-burgundy-800);
+  font-weight: var(--font-weight-extrabold);
+}
+
+.directory-tabs__panel {
+  min-width: 0;
+}
+
+.directory-tabs__panel[hidden] {
+  display: none;
+}
+
+.directory-tabs__panel:focus-visible,
+.directory-tabs__tab:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: calc(var(--focus-offset) * -1);
+}
+
+/* The services table of a wide screen */
+.directory-list--table {
+  gap: var(--space-4);
+  padding: var(--card-padding);
+}
+
+.directory-list--table .directory-list__tools {
+  grid-template-columns: minmax(12rem, 16rem) minmax(14rem, 1fr) auto;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.directory-list--table .directory-list__summary {
+  justify-content: flex-end;
+  gap: var(--space-4);
+}
+
+.directory-table__scroll {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.directory-table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--color-text-primary);
+}
+
+.directory-table th,
+.directory-table td {
+  padding: var(--space-3);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.directory-table thead th {
+  border-bottom: var(--border-width-strong) solid var(--color-border);
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-bold);
+  white-space: nowrap;
+}
+
+.directory-table tbody tr + tr > * {
+  border-top: var(--border-width) solid rgb(148 91 80 / 16%);
+}
+
+.directory-table__row {
+  cursor: pointer;
+}
+
+.directory-table__row:hover > * {
+  background: var(--color-pink-100);
+}
+
+.directory-table__name {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
+  text-decoration: none;
+}
+
+.directory-table__name svg {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  flex: none;
+}
+
+.directory-table__description {
+  display: -webkit-box;
+  max-width: 28rem;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--color-text-secondary);
+}
+
+.directory-table__price {
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.directory-table__actions {
+  display: flex;
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+
+.directory-table__actions > .button {
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4);
+  white-space: nowrap;
+}
+
+.directory-table__panel-row > td {
+  padding-top: 0;
+}
+
+.directory-table__empty {
+  color: var(--color-text-secondary);
+}
+
+/* The add and edit forms */
+.directory-form__fields {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-5);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.directory-form__pair {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-3);
+}
+
+.directory-form__pair--postal {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+
+.directory-field .form-field__label {
+  font-size: var(--font-size-label);
+}
+
+.directory-field textarea.visit-control {
+  resize: vertical;
+}
+
+.directory-field--price {
+  max-width: 16rem;
+}
+
+.directory-form__more-panel {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-3);
+}
+
+.directory-form__more-panel[hidden] {
+  display: none;
+}
+
+/* Both actions fit side by side in the detail area. */
+.directory-form :where(.action-bar) > .button {
+  min-width: min(100%, 13rem);
+}
+
+.directory-form__group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.directory-form__checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: 0 var(--space-4);
+}
+
+.directory a:focus-visible,
+.directory button:focus-visible,
+.directory .visit-control:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+
+/* Compact screens: one column, smaller titles, both form actions on one row. */
+@media (max-width: 1023px) {
+  .app-shell--compact .app-page:has(.directory) {
+    padding: 10px 10px 16px;
+  }
+
+  .directory-list,
+  .directory__detail {
+    padding: var(--space-3);
+    border-radius: var(--radius-lg);
+  }
+
+  .directory-list {
+    gap: var(--space-3);
+  }
+
+  .directory-detail,
+  .directory-form {
+    gap: var(--space-3);
+  }
+
+  .directory-detail__header {
+    gap: var(--space-1);
+  }
+
+  .directory-back {
+    min-height: 44px;
+  }
+
+  .directory-detail__heading {
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .directory-detail__avatar {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .directory-detail__avatar svg {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+
+  .directory-detail__title {
+    font-size: var(--font-size-xl);
+  }
+
+  .directory-detail__actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-left: 0;
+  }
+
+  .directory-detail__actions > .button,
+  .directory-detail__panel > .button {
+    width: 100%;
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .directory-detail__grid {
+    gap: var(--space-3);
+  }
+
+  .directory-section__title {
+    padding: var(--space-2) var(--space-4);
+    font-size: var(--font-size-lg);
+  }
+
+  .directory-section__body {
+    padding: 0 var(--space-4) var(--space-2);
+  }
+
+  .directory-form__fields {
+    gap: var(--space-3);
+  }
+
+  .directory-form .form-grid {
+    gap: var(--space-3);
+  }
+
+  .directory-form .form-section {
+    gap: var(--space-3);
+  }
+
+  /* Each field names itself; the section headings remain for screen readers. */
+  .directory-form .form-section__title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .directory-field .form-field__label {
+    margin-bottom: 2px;
+  }
+
+  .directory-field--price {
+    max-width: none;
+  }
+
+  .directory-tabs {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: 0;
+  }
+
+  .directory-tabs__tab {
+    justify-content: center;
+    min-height: 48px;
+    padding: var(--space-2);
+    font-size: var(--font-size-base);
+    text-align: center;
+  }
+
+  .directory-tabs__tab svg {
+    display: none;
+  }
+
+  /* The labels stay on one line: a save label too long to share the row takes a row of its own. */
+  .directory-form .action-bar {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .directory-form .action-bar > .button {
+    width: auto;
+    min-width: 0;
+    flex: 1 1 auto;
+    white-space: nowrap;
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--font-size-md);
+  }
+}
+
+/* A narrow phone gives the names a row each, so that long names stay readable. */
+@media (max-width: 420px) {
+  .directory-form__pair:not(.directory-form__pair--postal) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .directory-form .form-grid,
+  .directory-form .form-section,
+  .directory-form__fields,
+  .directory-form__pair {
+    gap: var(--space-2);
+  }
+}

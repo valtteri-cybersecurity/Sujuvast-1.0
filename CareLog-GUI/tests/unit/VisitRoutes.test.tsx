@@ -747,7 +747,7 @@ describe('fixed completion defects', () => {
 
       expect(screen.getByRole('status')).toHaveTextContent('Laajanäkymän tiedot');
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
-      expect(scrollIntoView.mock.contexts[0]).toHaveClass('visit-form__actions');
+      expect(scrollIntoView.mock.contexts[0]).toHaveClass('action-bar');
     } finally {
       delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
     }
@@ -1137,16 +1137,20 @@ describe('travel of the detailed view', () => {
     await user.click(within(endPanel).getByRole('button', { name: '10:00' }));
     expect(screen.getByRole('group', { name: 'Päättymisaika: valitse minuutit' })).toBeInTheDocument();
 
+    // Kesto and Tulos stay in the time section on both layouts: the same element, never remounted.
+    const summary = screen.getByText('Kesto').closest('.visit-summary');
+    expect(summary?.closest('.form-section--time')).not.toBeNull();
+
     turnScreen(true);
     expect(screen.getByRole('group', { name: 'Lisää uusi kohde' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Päättymisaika: valitse minuutit' })).toBeInTheDocument();
-    expect(screen.getByText('Kesto').parentElement?.closest('.visit-section--time')).not.toBeNull();
+    expect(screen.getByText('Kesto').closest('.visit-summary')).toBe(summary);
 
     turnScreen(false);
     expect(screen.getByRole('group', { name: 'Lisää uusi kohde' })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: 'Päättymisaika: valitse minuutit' })).toBeInTheDocument();
-    expect(screen.getByText('Kesto').parentElement?.closest('.visit-plan__summary')).not.toBeNull();
-    expect(screen.getByText('Kesto').parentElement?.closest('.visit-section--time')).toBeNull();
+    expect(screen.getByText('Kesto').closest('.visit-summary')).toBe(summary);
+    expect(summary?.closest('.visit-plan__summary')).toBeNull();
   });
 
   it('remembers a manual route with places of the user own names for the completion', async () => {

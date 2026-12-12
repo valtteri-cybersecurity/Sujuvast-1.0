@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from carelog.services.users import (
-    add_user,
     deactivate_user,
     get_user,
     get_users,
@@ -15,8 +14,6 @@ from carelog.api.errors import (
 from carelog.api.dependencies import get_current_access
 from carelog.services.authorization import OrganizationAccess
 from carelog.api.v1.schemas.users import (
-    UserCreate,
-    UserCreateResponse,
     UserNotFoundResponse,
     UserResponse,
     UserUpdate,
@@ -56,41 +53,6 @@ def list_users(
         role=role,
         is_active=is_active,
     )
-
-
-@router.post(
-    "/users",
-    response_model=UserCreateResponse,
-    status_code=status.HTTP_201_CREATED,
-    responses={
-        401: {
-            "model": AuthenticationRequiredResponse,
-            "description": "Authentication required",
-        },
-        403: {
-            "model": ForbiddenResponse,
-            "description": "Forbidden",
-        },
-        422: {
-            "model": InvalidInputResponse,
-            "description": "Invalid input, or the email is already in use",
-        },
-    },
-)
-def create_user(
-    user: UserCreate,
-    access: OrganizationAccess = Depends(get_current_access),
-):
-    # Admin only. The new account cannot sign in: it has no password or
-    # other credentials.
-    user_data = user.model_dump()
-
-    user_id = add_user(
-        access=access,
-        **user_data,
-    )
-
-    return {"id": user_id}
 
 
 @router.get(
@@ -155,8 +117,7 @@ def get_user_by_id(
         422: {
             "model": InvalidInputResponse,
             "description": (
-                "Invalid input, the email is already in use, or the last "
-                "active admin would lose the role"
+                "Invalid input, or the last active admin would lose the role"
             ),
         },
     },
@@ -166,8 +127,9 @@ def update_user_by_id(
     user_id: int = Path(gt=0, le=2147483647),
     access: OrganizationAccess = Depends(get_current_access),
 ):
-    # Admin of the organization only. A role change takes effect at once and
-    # signs the account out of its sessions (a new generation).
+    # Admin of the organization only. Only the role can be changed: the email
+    # and the name belong to the identity. A role change takes effect at once
+    # and signs the account out of its sessions (a new generation).
     update_data = changes.model_dump(exclude_unset=True)
 
     updated = update_user(
@@ -211,9 +173,9 @@ def deactivate_user_by_id(
     user_id: int = Path(gt=0, le=2147483647),
     access: OrganizationAccess = Depends(get_current_access),
 ):
-    # Admin of the organization only. The user is not deleted: the
-    # membership ends, and the account too when it has no other active
-    # membership. Repeating the request also gives 204.
+    # Admin of the organization only. The user is not deleted: only the
+    # membership ends. The identity, its other memberships and its sessions
+    # are not changed. Repeating the request also gives 204.
     deactivated = deactivate_user(
         access=access,
         user_id=user_id,

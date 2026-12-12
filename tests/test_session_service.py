@@ -62,9 +62,11 @@ from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
 from carelog.security.totp import get_time_step
 from carelog.services.authorization import authorize_read
+from carelog.services.exceptions import OrganizationAccessDeniedError
 from carelog.services.users import deactivate_user
 from carelog.services.users import update_user
 from tests.postgres_helpers import assert_postgres_error
+from tests.postgres_helpers import deactivate_user_row
 from tests.postgres_helpers import insert_membership
 from tests.postgres_helpers import insert_organization
 from tests.postgres_helpers import insert_user
@@ -441,7 +443,7 @@ def apply_change(env, user_id, change):
         current = ledger_max(cursor, user_id)
         assert advance_auth_generation(cursor, user_id, current) == current + 1
     elif change == "deactivated":
-        cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (user_id,))
+        cursor.execute("UPDATE users SET is_active = false, lifecycle_state = 'deactivated' WHERE id = %s", (user_id,))
     elif change == "password_changed":
         assert update_password_credential(cursor, user_id, 1, OTHER_VERIFIER, "argon2id") is True
     elif change == "credential_deleted":
@@ -582,7 +584,7 @@ def test_issue_returns_descriptor_with_policy_lifetime(env, clock):
 def test_refused_issue_writes_no_session_row(env, clock):
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     result = result_for(env.cursor, user_id)
-    env.cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (user_id,))
+    env.cursor.execute("UPDATE users SET is_active = false, lifecycle_state = 'deactivated' WHERE id = %s", (user_id,))
 
     outcome = issue(env, result, clock)
 
@@ -1008,7 +1010,7 @@ def test_valid_session_is_described_without_token_or_digest(env, clock):
     assert token not in repr(outcome)
 
 
-def test_validation_uses_exactly_one_statement_against_postgres(env, clock):
+def test_validation_uses_one_select_after_the_arming_against_postgres(env, clock):
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     token = issue_token(env, result_for(env.cursor, user_id), clock)
     statements = []
@@ -1019,7 +1021,13 @@ def test_validation_uses_exactly_one_statement_against_postgres(env, clock):
     outcome = service.validate_session(token, connect_counting, POLICY, clock)
 
     assert outcome.valid is True
-    assert len(statements) == 1
+    # SEC-V1-04D-R4B (H2): the runner arms the transaction-local statement
+    # timeout first, then the validation reads once. The count was 1 before
+    # the time budget.
+    assert len(statements) == 2
+    assert "statement_timeout" in statements[0]
+    assert "set_config" in statements[0]
+    assert "statement_timeout" not in statements[1]
 
 
 def test_unknown_token_is_not_found_with_one_connection(env, clock):
@@ -1081,7 +1089,28 @@ def test_revoked_session_is_refused(env, clock):
     assert outcome.reason == service.REASON_REVOKED
 
 
-def test_deactivated_user_makes_old_sessions_invalid(env, clock, app_users, monkeypatch):
+def test_deactivated_identity_makes_old_sessions_invalid(env, clock, app_users):
+    # SEC-V1-04: only an operator deactivates an identity (here the owner of
+    # the test database does it). An organization admin cannot.
+    for user_id in app_users.values():
+        insert_account_auth_state(env.cursor, user_id)
+    worker = app_users["worker"]
+    insert_password_credential(env.cursor, worker, VERIFIER, "argon2id")
+    token = issue_token(env, result_for(env.cursor, worker), clock)
+
+    deactivate_user_row(env.cursor, worker)
+
+    outcome = validate(env, token, clock)
+    assert outcome.reason == service.REASON_INACTIVE_ACCOUNT
+    assert outcome.external_code == service.EXTERNAL_INVALID
+
+
+def test_membership_deactivation_keeps_the_session_valid_but_denies_the_organization(
+    env, clock, app_users, monkeypatch
+):
+    # The membership ends in one organization. The identity and its sessions
+    # are not changed, so the session stays valid, and the organization check
+    # of every protected request refuses the member.
     for user_id in app_users.values():
         insert_account_auth_state(env.cursor, user_id)
     worker = app_users["worker"]
@@ -1092,8 +1121,10 @@ def test_deactivated_user_makes_old_sessions_invalid(env, clock, app_users, monk
     assert deactivate_user(app_users.access("admin"), worker) is True
 
     outcome = validate(env, token, clock)
-    assert outcome.reason == service.REASON_INACTIVE_ACCOUNT
-    assert outcome.external_code == service.EXTERNAL_INVALID
+    assert outcome.reason == service.REASON_VALID
+
+    with pytest.raises(OrganizationAccessDeniedError):
+        authorize_read(env.cursor, app_users.access("worker"))
 
 
 def test_role_change_through_user_service_stops_old_sessions(
@@ -1165,6 +1196,90 @@ def test_revoking_all_sessions_moves_the_fences_of_the_memberships(env, clock):
 
     assert get_fence_version(env.cursor, user_id) > fence_before
     assert get_fence_version(env.cursor, other_id) == other_fence_before
+
+
+def get_account_fence(cursor, user_id):
+    cursor.execute("SELECT fence_version FROM account_fences WHERE user_id = %s", (user_id,))
+    return cursor.fetchone()[0]
+
+
+def test_revoking_a_session_counts_the_account_fence_up(env, clock):
+    # SEC-V1-04: the account fence is the first write of every change of the
+    # security state of an identity, also for an account without any
+    # membership. Only the fence of this account moves.
+    user_id = seed_user_with_credential(env.cursor, EMAIL)
+    other_id = seed_user_with_credential(env.cursor, "fence.other.test@example.com")
+    token = issue_token(env, result_for(env.cursor, user_id), clock)
+    fence_before = get_account_fence(env.cursor, user_id)
+    other_fence_before = get_account_fence(env.cursor, other_id)
+
+    assert service.revoke_session(token, env.connect_as_auth, POLICY) is True
+
+    assert get_account_fence(env.cursor, user_id) == fence_before + 1
+    assert get_account_fence(env.cursor, other_id) == other_fence_before
+
+    # A repeated revocation is idempotent but still a change of the state
+    # that protected writes must see
+    assert service.revoke_session(token, env.connect_as_auth, POLICY) is False
+    assert get_account_fence(env.cursor, user_id) == fence_before + 2
+
+    # An unknown token moves no fence
+    assert service.revoke_session(generate_token(), env.connect_as_auth, POLICY) is False
+    assert get_account_fence(env.cursor, user_id) == fence_before + 2
+    assert get_account_fence(env.cursor, other_id) == other_fence_before
+
+
+def test_revoking_a_session_of_an_account_without_a_fence_row_fails_closed(env, clock):
+    # A missing fence row is never repaired by a revocation: no fence is
+    # written and the call is never a success. SEC-V1-04D-R4B (H1): the
+    # decision (phase 1) needs no fence, so the marker is committed before
+    # the drain (phase 2) finds the fence row missing. Before R4B the whole
+    # revocation was rolled back (0 markers). The session is now dead (the
+    # stricter outcome), and the answer is still the failure.
+    user_id = seed_user_with_credential(env.cursor, EMAIL)
+    token = issue_token(env, result_for(env.cursor, user_id), clock)
+    env.cursor.execute("DELETE FROM account_fences WHERE user_id = %s", (user_id,))
+
+    with pytest.raises(service.SessionUnavailableError) as error:
+        service.revoke_session(token, env.connect_as_auth, POLICY)
+
+    assert error.value.code == service.UNAVAILABLE_CONFLICT
+    env.cursor.execute("SELECT COUNT(*) FROM session_revocations")
+    assert env.cursor.fetchone()[0] == 1
+    # No fence row was created
+    env.cursor.execute("SELECT COUNT(*) FROM account_fences WHERE user_id = %s", (user_id,))
+    assert env.cursor.fetchone()[0] == 0
+    assert validate(env, token, clock).reason == service.REASON_REVOKED
+
+
+def test_revoking_all_sessions_counts_the_account_fence_up(env, clock):
+    user_id = seed_user_with_credential(env.cursor, EMAIL)
+    issue_token(env, result_for(env.cursor, user_id), clock)
+    fence_before = get_account_fence(env.cursor, user_id)
+
+    assert service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY) == 1
+
+    assert get_account_fence(env.cursor, user_id) == fence_before + 1
+
+
+def test_revoking_all_sessions_of_an_account_without_a_fence_row_fails_closed(env, clock):
+    # The existing identity stays unavailable. Only an unknown user gives 0.
+    # SEC-V1-04D-R4B (H1): the decision (phase 1) committed the markers
+    # before the drain failed: the session is dead (stricter than before,
+    # when 0 markers stayed), no generation was appended, and the call is
+    # still a failure.
+    user_id = seed_user_with_credential(env.cursor, EMAIL)
+    token = issue_token(env, result_for(env.cursor, user_id), clock)
+    env.cursor.execute("DELETE FROM account_fences WHERE user_id = %s", (user_id,))
+
+    with pytest.raises(service.SessionUnavailableError) as error:
+        service.revoke_all_sessions(user_id, env.connect_as_state, WIDE_POLICY)
+
+    assert error.value.code == service.UNAVAILABLE_CONFLICT
+    assert ledger_max(env.cursor, user_id) == 1
+    env.cursor.execute("SELECT COUNT(*) FROM session_revocations")
+    assert env.cursor.fetchone()[0] == 1
+    assert validate(env, token, clock).reason == service.REASON_REVOKED
 
 
 def test_password_change_with_generation_bump_stops_old_sessions(env, clock):
@@ -1773,7 +1888,7 @@ def test_aal1_session_needs_an_explicit_aal1_requirement(env, clock):
     assert validate(env, token, clock, required=ASSURANCE_AAL1).valid is True
 
 
-# L5. ONLY UNEXPIRED SESSIONS ARE REVOKED
+# L5. EXPIRED SESSIONS: ONE SESSION IS MARKED, REVOKE ALL MARKS ONLY UNEXPIRED ONES
 
 
 def insert_expired_session(env, user_id, token, clock):
@@ -1796,13 +1911,19 @@ def marker_count(cursor, user_id):
     return cursor.fetchone()[0]
 
 
-def test_revoke_session_ignores_an_expired_session_and_writes_no_marker(env, clock):
+def test_revoke_session_marks_an_expired_session_once(env, clock):
+    # SEC-V1-04D-R2C: the marker of one session reads no clock, so an expired
+    # session that the cleanup has not removed is marked too. Only the first
+    # call writes the marker; the repeat writes nothing and gives False.
     user_id = seed_user_with_credential(env.cursor, EMAIL)
     token = generate_token()
     insert_expired_session(env, user_id, token, clock)
 
+    assert service.revoke_session(token, env.connect_as_auth, POLICY) is True
+    assert marker_count(env.cursor, user_id) == 1
     assert service.revoke_session(token, env.connect_as_auth, POLICY) is False
-    assert marker_count(env.cursor, user_id) == 0
+    assert marker_count(env.cursor, user_id) == 1
+    assert validate(env, token, clock).reason == service.REASON_REVOKED
 
 
 def test_revoke_all_counts_only_unexpired_sessions(env, clock):

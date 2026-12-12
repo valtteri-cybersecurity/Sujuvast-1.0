@@ -77,3 +77,64 @@ class SelfDeactivationError(InputValidationError):
 # was, so it does not reveal whether an organization exists.
 class OrganizationAccessDeniedError(PermissionError):
     pass
+
+
+# SEC-V1-04. The exceptions below are raised by the invitation and the
+# organization provisioning services. Each message is fixed and never holds an
+# address, a name, a token or an identifier of another organization.
+
+
+# Raised when an invitation does not exist in the selected organization. An
+# invitation of another organization is not found either.
+class InvitationNotFoundError(ValueError):
+    pass
+
+
+# Raised when the organization has reached the cap of open invitations. The
+# cap is a fact of the caller's own organization, so it leaks nothing.
+class InvitationLimitError(InputValidationError):
+    pass
+
+
+# Raised when the caller has no unrevoked platform permission for the
+# operation, or the session or the account is not current in the
+# transaction. It is a OrganizationAccessDeniedError, so it is answered like
+# every other refusal of access (403), and it never tells which check failed.
+class PlatformAccessDeniedError(OrganizationAccessDeniedError):
+    pass
+
+
+# Raised when a protected write needs a step-up proof that is missing, spent,
+# expired or bound to another session, purpose, generation or credential. The
+# API answers it with 403 and the detail "Step-up required".
+class StepUpRequiredError(PermissionError):
+    pass
+
+
+# Raised when a provisioning request key was used before with another name or
+# industry (another request digest).
+class ProvisioningConflictError(InputValidationError):
+    pass
+
+
+# Raised when the founder has used the provisioning quota of the current
+# window.
+class ProvisioningQuotaError(InputValidationError):
+    pass
+
+
+# Raised when the organization was provisioned and committed, but its key
+# scope could not be prepared afterwards (the key hook of SEC-V1-05 failed).
+# The organization exists. The client repeats the request with the same
+# request key: the replay returns the stored organization and calls the hook
+# again. The API answers 503. The message never holds the cause.
+class OrganizationKeyPreparationError(RuntimeError):
+    pass
+
+
+# Raised when a protected transaction failed with a database error and was
+# certainly rolled back: nothing of it was saved (SEC-V1-04D-R4B, H3). The
+# client may repeat the request. The API answers 503 "Service unavailable".
+# The message is fixed and never holds the driver error.
+class TransactionRolledBackError(RuntimeError):
+    pass

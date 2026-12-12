@@ -33,10 +33,19 @@ from dataclasses import dataclass
 PURPOSE_PASSWORD_LOGIN = "password_login"
 PURPOSE_MFA_VERIFY = "mfa_verify"
 PURPOSE_ACCOUNT_RECOVERY = "account_recovery"
+# The account lifecycle (SEC-V1-04). The policies are in lifecycle_policy.py.
+PURPOSE_PASSWORD_RESET_REQUEST = "password_reset_request"
+PURPOSE_LIFECYCLE_TOKEN = "lifecycle_token"
+PURPOSE_REAUTHENTICATION = "reauthentication"
+PURPOSE_INVITATION_ISSUE = "invitation_issue"
 PURPOSES = (
     PURPOSE_PASSWORD_LOGIN,
     PURPOSE_MFA_VERIFY,
     PURPOSE_ACCOUNT_RECOVERY,
+    PURPOSE_PASSWORD_RESET_REQUEST,
+    PURPOSE_LIFECYCLE_TOKEN,
+    PURPOSE_REAUTHENTICATION,
+    PURPOSE_INVITATION_ISSUE,
 )
 
 DIMENSION_ACCOUNT = "account"

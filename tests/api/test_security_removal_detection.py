@@ -27,6 +27,7 @@ import carelog.api.main as main_module
 from carelog.api.dependencies import get_current_access
 from carelog.api.dependencies import get_security_context
 from carelog.api.dependencies import require_csrf
+from carelog.api.auth_errors import AuthenticationFailedError
 from carelog.api.auth_errors import AuthenticationRequiredError
 from carelog.api.auth_errors import CrossSiteRequestError
 from carelog.api.auth_errors import SecurityRuntimeUnavailableError
@@ -35,11 +36,16 @@ from carelog.api.route_protection import PUBLIC_ROUTES
 from carelog.api.route_protection import UnprotectedRoutesError
 from carelog.api.route_protection import find_unprotected_routes
 from carelog.api.route_protection import require_protected_routes
+from carelog.api.session_transport import ACTIVATION_COOKIE_NAME
 from carelog.api.session_transport import CSRF_COOKIE_NAME
 from carelog.api.session_transport import MFA_COOKIE_NAME
+from carelog.api.session_transport import RECOVERY_COOKIE_NAME
 from carelog.api.session_transport import SESSION_COOKIE_NAME
+from carelog.api.session_transport import STEP_UP_COOKIE_NAME
+from carelog.config.errors import ConfigurationError
 from carelog.config.errors import CredentialError
 from carelog.config.errors import DatabaseConnectionError
+from carelog.notifications.provider import NotificationUnavailableError
 from carelog.security.authentication_gate import AuthenticationRateLimitedError
 from carelog.security.password_authentication import AuthenticationUnavailableError
 from carelog.security.rate_limiter import StoreCommitUnknownError
@@ -47,6 +53,13 @@ from carelog.security.rate_limiter import StoreConflictError
 from carelog.security.rate_limiter import StoreUnavailableError
 from carelog.security.session_service import SessionUnavailableError
 from carelog.services.authorization import CommitUnknownError
+from carelog.services.exceptions import InvitationLimitError
+from carelog.services.exceptions import InvitationNotFoundError
+from carelog.services.exceptions import OrganizationKeyPreparationError
+from carelog.services.exceptions import PlatformAccessDeniedError
+from carelog.services.exceptions import ProvisioningConflictError
+from carelog.services.exceptions import ProvisioningQuotaError
+from carelog.services.exceptions import StepUpRequiredError
 from tests.api.auth_http_support import FOREIGN_ORIGIN
 from tests.api.auth_http_support import Browser
 from tests.api.auth_http_support import build_route_cases
@@ -59,6 +72,12 @@ FIXTURES = (offline_runtime,)
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 API_DIRECTORY = REPOSITORY_ROOT / "carelog" / "api"
 AUTH_ROUTER = API_DIRECTORY / "v1" / "routers" / "auth.py"
+# SEC-V1-04: the routers of the account lifecycle
+LIFECYCLE_ROUTERS = (
+    API_DIRECTORY / "v1" / "routers" / "lifecycle.py",
+    API_DIRECTORY / "v1" / "routers" / "invitations.py",
+    API_DIRECTORY / "v1" / "routers" / "platform.py",
+)
 TRANSPORT_MODULE = API_DIRECTORY / "session_transport.py"
 
 # Names that the HTTP layer must never use: they would let an endpoint check a
@@ -181,7 +200,7 @@ def schema_references(node):
 
 def dummy_ids():
     ids = {}
-    for kind in ("client", "service", "trip", "visit", "note", "expense", "user"):
+    for kind in ("client", "service", "trip", "visit", "note", "expense", "user", "invitation"):
         ids[kind] = 1
     return ids
 
@@ -408,8 +427,83 @@ def test_the_api_layer_reads_no_identity_header_and_no_development_identity():
 
 def test_cookie_names_keep_the_host_prefix():
     # Detects: a cookie that lost the __Host- prefix (Secure, Path=/, no Domain)
-    for name in (SESSION_COOKIE_NAME, MFA_COOKIE_NAME, CSRF_COOKIE_NAME):
+    names = (
+        SESSION_COOKIE_NAME,
+        MFA_COOKIE_NAME,
+        CSRF_COOKIE_NAME,
+        ACTIVATION_COOKIE_NAME,
+        RECOVERY_COOKIE_NAME,
+        STEP_UP_COOKIE_NAME,
+    )
+    for name in names:
         assert name.startswith("__Host-")
+    # Every cookie has a name of its own: none can stand in for another one
+    assert len(set(names)) == len(names)
+
+
+def decorated_routes(tree):
+    # (function, HTTP method name, keywords) of every router decorator
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            if not isinstance(decorator, ast.Call):
+                continue
+            if not isinstance(decorator.func, ast.Attribute):
+                continue
+            if decorator.func.attr not in ("get", "post", "put", "patch", "delete"):
+                continue
+            found.append((node, decorator.func.attr, decorator.keywords))
+    return found
+
+
+def test_the_lifecycle_routers_are_synchronous():
+    # Detects: an "async def" endpoint, which would run its database work and
+    # its Argon2id hashing on the event loop
+    for path in LIFECYCLE_ROUTERS:
+        for node in ast.walk(parse_file(path)):
+            assert not isinstance(node, ast.AsyncFunctionDef), str(path)
+
+
+def test_every_unsafe_lifecycle_endpoint_requires_csrf():
+    # Detects: a removed require_csrf dependency of an unsafe lifecycle route
+    unsafe = 0
+    failures = []
+    protected_routes = []
+    for path in LIFECYCLE_ROUTERS:
+        for node, method, keywords in decorated_routes(parse_file(path)):
+            if method == "get":
+                continue
+            unsafe += 1
+            protected = False
+            for keyword in keywords:
+                if keyword.arg != "dependencies":
+                    continue
+                if "require_csrf" in referenced_names(keyword.value):
+                    protected = True
+            if protected:
+                protected_routes.append(path.name + ": " + node.name)
+            else:
+                failures.append(path.name + ": " + node.name)
+
+    # 15 in lifecycle.py (with POST /invitations/inspect of design 12.1), 3 in
+    # invitations.py and 1 in platform.py
+    assert unsafe == 19
+    assert failures == []
+    # The inspection of an invitation token is a POST, so the token stays out
+    # of URLs and logs, and it is protected like every other unsafe route
+    assert "lifecycle.py: inspect_invitation" in protected_routes
+
+
+def test_the_lifecycle_routers_issue_no_session_and_use_no_authentication_internals():
+    # Detects: a session that is issued by a lifecycle step, or a direct use of
+    # the password check
+    for path in LIFECYCLE_ROUTERS:
+        names = referenced_names(parse_file(path))
+        assert "set_session_cookie" not in names, str(path)
+        for name in FORBIDDEN_API_NAMES:
+            assert name not in names, str(path)
 
 
 # C. THE APPLICATION WIRING
@@ -458,6 +552,17 @@ def test_failures_have_a_handler_that_answers_generically():
         DatabaseConnectionError,
         CredentialError,
         Exception,
+        # SEC-V1-04
+        AuthenticationFailedError,
+        StepUpRequiredError,
+        InvitationNotFoundError,
+        InvitationLimitError,
+        ProvisioningConflictError,
+        ProvisioningQuotaError,
+        PlatformAccessDeniedError,
+        OrganizationKeyPreparationError,
+        ConfigurationError,
+        NotificationUnavailableError,
     ):
         assert error_type in handlers, error_type.__name__
 
@@ -516,6 +621,36 @@ AUTH_ROUTES = (
     ("/api/v1/auth/mfa", {"code": "123456"}, 401),
     ("/api/v1/auth/logout", None, 204),
     ("/api/v1/auth/logout-all", None, 401),
+    # SEC-V1-04: the offline runtime has no lifecycle facade, so a request that
+    # passes the token check meets the missing wiring (503); a request without
+    # its cookie or its session is refused before that (401)
+    ("/api/v1/auth/password-reset/request", {"email": "nobody.sec23@example.com"}, 503),
+    (
+        "/api/v1/auth/password-reset/complete",
+        {"reset_token": FAKE_TOKEN, "new_password": PASSWORD, "code": "123456"},
+        503,
+    ),
+    ("/api/v1/auth/invitations/inspect", {"invitation_token": FAKE_TOKEN}, 503),
+    (
+        "/api/v1/auth/invitations/redeem",
+        {"invitation_token": FAKE_TOKEN, "display_name": "Synthetic", "new_password": PASSWORD},
+        503,
+    ),
+    ("/api/v1/auth/activation/authenticator", None, 401),
+    ("/api/v1/auth/activation/complete", {"authenticator_id": 1, "code": "123456"}, 401),
+    ("/api/v1/auth/mfa/recovery", {"recovery_code": "A" * 22}, 401),
+    ("/api/v1/auth/recovery/authenticator", None, 401),
+    ("/api/v1/auth/recovery/complete", {"authenticator_id": 1, "code": "123456"}, 401),
+    (
+        "/api/v1/auth/step-up",
+        {"purpose": "password-change", "password": PASSWORD, "code": "123456"},
+        401,
+    ),
+    ("/api/v1/auth/password", {"new_password": PASSWORD}, 401),
+    ("/api/v1/auth/mfa/authenticator", None, 401),
+    ("/api/v1/auth/mfa/authenticator/confirm", {"authenticator_id": 1, "code": "123456"}, 401),
+    ("/api/v1/auth/mfa/recovery-codes", None, 401),
+    ("/api/v1/auth/invitations/accept", {"invitation_token": FAKE_TOKEN}, 401),
 )
 
 

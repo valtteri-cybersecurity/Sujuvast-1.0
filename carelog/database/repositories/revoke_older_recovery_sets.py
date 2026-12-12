@@ -9,7 +9,8 @@ def revoke_older_recovery_sets(
     keep_set_id: int
 ) -> int:
 
-    # Used by the "mfa" database capability.
+    # Used by the "auth_state" database capability (the recovery sets moved
+    # from the "mfa" capability in SEC-V1-04).
     # Adds a revocation marker for every recovery set of the user except the
     # new one, so a new set always revokes the earlier sets, and with them
     # all their codes. A marker can never be removed, and a set that is

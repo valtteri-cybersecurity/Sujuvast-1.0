@@ -60,6 +60,10 @@ from carelog.database.repositories.insert_mfa_challenge import insert_mfa_challe
 from carelog.database.repositories.select_active_mfa_authenticator_secret import (
     select_active_mfa_authenticator_secret,
 )
+from carelog.database.repositories.set_local_lock_timeout import (
+    set_local_lock_timeout,
+)
+from carelog.security.account_fences import FENCE_LOCK_TIMEOUT_MS
 from carelog.security.authentication_gate import AuthenticationRateLimitedError
 from carelog.security.authentication_gate import AuthenticationRefusedError
 from carelog.security.authentication_gate import UNAVAILABLE_CAPACITY
@@ -75,6 +79,7 @@ from carelog.security.mfa_policy import MFA_RETENTION_GRACE
 from carelog.security.mfa_policy import VERIFIED_EVIDENCE_LIFETIME
 from carelog.security.mfa_seed_protection import open_totp_seed
 from carelog.security.password_authentication import PasswordAuthenticationResult
+from carelog.security.rate_limit_policy import CAPACITY_POOLS
 from carelog.security.rate_limit_policy import POOL_ARGON2ID_STANDARD
 from carelog.security.rate_limit_policy import PURPOSE_MFA_VERIFY
 from carelog.security.rate_limit_source import TrustedSourceContext
@@ -116,6 +121,11 @@ ARGUMENT_ERROR = "invalid MFA service argument"
 RESULT_ERROR = "invalid MFA result"
 CHALLENGE_PURPOSE_TOKEN = "mfa-challenge"
 ACCOUNT_KEY_PREFIX = "mfa-user-"
+
+# The longest wait of an MFA purge for one lock (SEC-V1-04D-R4B), in
+# milliseconds. A longer wait ends the purge with SQLSTATE 55P03: it is rolled
+# back and never retried, and the next purge continues.
+MFA_PURGE_LOCK_TIMEOUT_MS = 5000
 
 
 class MfaUnavailableError(SessionUnavailableError):
@@ -192,6 +202,10 @@ def start_mfa_challenge(
     context = {"token": None}
 
     def work(cursor: object) -> tuple:
+        # Bounded wait (SEC-V1-04D-R4B): 55P03 -> rollback -> generic 503,
+        # never retried.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+
         # A new token for every attempt. Only the digest goes to the database.
         token = generate_token()
         digest = hash_token(token, purpose=CHALLENGE_PURPOSE_TOKEN)
@@ -290,6 +304,44 @@ def run_rate_limited(
     given back after a result and after an error. If the lease ended while the
     operation ran, the result is not used (fail closed). The same errors as the
     password gate are raised, so the API layer handles them alike.
+
+    The account key is the one of an authenticated user (mfa-user-<id>) and the
+    capacity pool is the standard one. run_rate_limited_with_key takes any key
+    and pool.
+    """
+    valid = True
+    if type(user_id) is not int:
+        valid = False
+    elif user_id < 1:
+        valid = False
+    if not valid:
+        raise TypeError(ARGUMENT_ERROR)
+
+    return run_rate_limited_with_key(
+        limiter,
+        purpose,
+        get_mfa_account_key(user_id),
+        source,
+        POOL_ARGON2ID_STANDARD,
+        operation,
+    )
+
+
+def run_rate_limited_with_key(
+    limiter: object,
+    purpose: str,
+    account_key: object,
+    source: object,
+    pool: object,
+    operation: Callable,
+) -> object:
+    """Run operation only for an attempt that the rate limiter allows.
+
+    The same as run_rate_limited, for a caller that chooses the account key of
+    the counters and the capacity pool (the account lifecycle of SEC-V1-04).
+    The key must come from trusted code (an id the server verified, a
+    normalized email or the digest of a token), never be used raw from a
+    request: the limiter turns it into a keyed digest.
     """
     valid = True
     if type(limiter) is not DistributedRateLimiter:
@@ -298,17 +350,19 @@ def run_rate_limited(
         valid = False
     elif type(source) is not TrustedSourceContext:
         valid = False
-    elif type(user_id) is not int:
+    elif type(account_key) is not str:
         valid = False
-    elif user_id < 1:
+    elif len(account_key) == 0:
+        valid = False
+    elif pool not in CAPACITY_POOLS:
         valid = False
     if not valid:
         raise TypeError(ARGUMENT_ERROR)
 
     decision = limiter.admit(
-        account_key=get_mfa_account_key(user_id),
+        account_key=account_key,
         source=source,
-        pool=POOL_ARGON2ID_STANDARD,
+        pool=pool,
     )
 
     if decision.kind == KIND_RATE_LIMITED:
@@ -376,6 +430,10 @@ def purge_expired_mfa_records(
     cutoff = to_database_time(now - grace)
 
     def work(cursor: object) -> tuple:
+        # Bounded wait (SEC-V1-04D-R4B): 55P03 -> rollback -> unavailable,
+        # never retried.
+        set_local_lock_timeout(cursor, MFA_PURGE_LOCK_TIMEOUT_MS)
+
         return (delete_expired_mfa_records(cursor, cutoff, batch_size), True)
 
     return _run_with_retries(maintenance_connect, work, policy.max_issue_attempts)
