@@ -198,7 +198,7 @@ def test_multiple_periods_reject_mixed_and_inactive_actors(report_database, user
     # A request of another actor than the access is refused too (SEC-V1-02)
     with pytest.raises(ValueError, match="same actor"):
         source.load_many((ReportRequest(other, period), ReportRequest(other, period)))
-    report_database.execute("UPDATE users SET is_active = FALSE WHERE id = %s", (worker,))
+    report_database.execute("UPDATE users SET is_active = FALSE, lifecycle_state = 'deactivated' WHERE id = %s", (worker,))
     with pytest.raises(InactiveUserError):
         source.load_many((ReportRequest(worker, period), ReportRequest(worker, period)))
 

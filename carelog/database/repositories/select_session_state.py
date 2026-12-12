@@ -10,6 +10,10 @@ def select_session_state(cursor: Cursor, token_digest: bytes) -> dict | None:
     # flag of the user and the current generation of the account (the
     # highest one in the ledger), so the service decides on one consistent
     # snapshot. The digest is only used to find the row and is not returned.
+    # The statement also returns one fresh reading of the database clock
+    # (UTC, without zone, like created_at and expires_at): the service judges
+    # the expiry on it (SEC-V1-04D-R2C). The digest is unique, so there is at
+    # most one row and one reading.
     # Returns None if no session has this digest.
     execute_auth_statement(
         cursor,
@@ -20,7 +24,8 @@ def select_session_state(cursor: Cursor, token_digest: bytes) -> dict | None:
                    SELECT MAX(a.auth_generation)
                    FROM account_auth_state AS a
                    WHERE a.user_id = s.user_id
-               )
+               ),
+               (pg_catalog.clock_timestamp() AT TIME ZONE 'UTC')
         FROM sessions AS s
         JOIN users AS u
           ON u.id = s.user_id
@@ -46,4 +51,5 @@ def select_session_state(cursor: Cursor, token_digest: bytes) -> dict | None:
         "revoked_at": result[6],
         "user_is_active": result[7],
         "current_generation": result[8],
+        "database_now": result[9],
     }

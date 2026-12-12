@@ -4966,7 +4966,7 @@ def test_deactivated_worker_keeps_visit_history(rate_database, user_ids):
 
     visit_id = add_completed_visit(user_ids.access("worker"), client_id, service_id, completed_date=date(2026, 11, 18))
 
-    cursor.execute("UPDATE users SET is_active = FALSE WHERE id = %s", (worker_id,))
+    cursor.execute("UPDATE users SET is_active = FALSE, lifecycle_state = 'deactivated' WHERE id = %s", (worker_id,))
 
     # The visit stays, but the deactivated user cannot use the services
     assert get_visit(user_ids.access("admin"), visit_id)["user_id"] == worker_id

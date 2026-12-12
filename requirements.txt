@@ -15,3 +15,11 @@ pycparser==3.12
 # Argon2id password hashing (SEC-14). argon2-cffi needs its C bindings.
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.2.0
+
+# Parallel test runs (SEC-V1-04-00). Used only by the tests and installed with
+# the rest of this file, like pytest. pytest-xdist stays inactive unless -n is
+# passed; the default pytest run and CI stay sequential.
+# execnet is the only dependency of pytest-xdist besides pytest. Pinned for
+# reproducible installs.
+pytest-xdist==3.8.0
+execnet==2.1.2

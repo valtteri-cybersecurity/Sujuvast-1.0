@@ -243,6 +243,8 @@ def make_state(clock, **changes):
         "revoked_at": None,
         "user_is_active": True,
         "current_generation": 1,
+        # The reading of the database clock in the same statement
+        "database_now": to_database_time(clock.now),
     }
     for key in changes:
         state[key] = changes[key]
@@ -412,6 +414,125 @@ def test_serialization_failure_during_execute_is_retried_then_issued(monkeypatch
     assert len(insert.calls) == 2
     assert insert.calls[0][ARGUMENT_DIGEST] != insert.calls[1][ARGUMENT_DIGEST]
     assert factory.connections[1].commit_count == 1
+
+
+# SEC-V1-04D-R2C (S3): the time of every attempt is read inside it
+
+# Positions of the arguments of the durable steps after the cursor
+ARGUMENT_CONSUME_NOW = 6
+ARGUMENT_STEP_LOWEST = 4
+ARGUMENT_STEP_HIGHEST = 5
+
+
+class AdvancingConnectionFactory(ConnectionFactory):
+    # Moves the clock before every connection, as a slow connect or a retry
+    # pause would do
+    def __init__(self, clock, delta):
+        super().__init__()
+        self.clock = clock
+        self.delta = delta
+
+    def __call__(self):
+        self.clock.advance(self.delta)
+        return super().__call__()
+
+
+class RecordingCall:
+    # Replaces a durable step: records the arguments and returns a value
+    def __init__(self, value):
+        self.value = value
+        self.calls = []
+
+    def __call__(self, cursor, *arguments):
+        self.calls.append(arguments)
+        return self.value
+
+
+def install_recording_steps(monkeypatch):
+    consume = RecordingCall({"id": 1})
+    record_step = RecordingCall(1)
+    monkeypatch.setattr(service, "consume_mfa_challenge", consume)
+    monkeypatch.setattr(service, "insert_active_totp_step", record_step)
+    return consume, record_step
+
+
+def test_issue_uses_the_time_of_the_attempt_for_the_challenge_the_window_and_the_session(
+    monkeypatch,
+):
+    clock = FakeClock(BASE_TIME)
+    evidence = make_evidence(clock)
+    insert = install_insert(monkeypatch, [(7, BASE_TIME)])
+    consume, record_step = install_recording_steps(monkeypatch)
+    # 40 s moves the TOTP window by one step
+    factory = AdvancingConnectionFactory(clock, timedelta(seconds=40))
+
+    outcome = service.issue_session(make_result(), evidence, factory, DEVELOPMENT_POLICY, clock)
+
+    attempt_time = BASE_TIME + timedelta(seconds=40)
+    expires_at = attempt_time + DEVELOPMENT_POLICY.absolute_lifetime
+    lowest_step, highest_step = get_step_bounds(attempt_time)
+    assert outcome.reason == service.REASON_ISSUED
+    assert consume.calls[0][ARGUMENT_CONSUME_NOW] == to_database_time(attempt_time)
+    assert record_step.calls[0][ARGUMENT_STEP_LOWEST] == lowest_step
+    assert record_step.calls[0][ARGUMENT_STEP_HIGHEST] == highest_step
+    assert insert.calls[0][ARGUMENT_EXPIRES_AT] == to_database_time(expires_at)
+    assert outcome.issued.descriptor.issued_at == attempt_time
+    assert outcome.issued.descriptor.expires_at == expires_at
+
+
+def test_issue_reads_the_time_again_for_the_retry(monkeypatch):
+    clock = FakeClock(BASE_TIME)
+    evidence = make_evidence(clock)
+    insert = install_insert(monkeypatch, [AuthStatementError("40001"), (8, BASE_TIME)])
+    consume, record_step = install_recording_steps(monkeypatch)
+    factory = AdvancingConnectionFactory(clock, timedelta(seconds=40))
+
+    outcome = service.issue_session(make_result(), evidence, factory, DEVELOPMENT_POLICY, clock)
+
+    first_time = BASE_TIME + timedelta(seconds=40)
+    second_time = BASE_TIME + timedelta(seconds=80)
+    expires_at = second_time + DEVELOPMENT_POLICY.absolute_lifetime
+    assert outcome.reason == service.REASON_ISSUED
+    assert len(factory.connections) == 2
+    assert consume.calls[0][ARGUMENT_CONSUME_NOW] == to_database_time(first_time)
+    assert consume.calls[1][ARGUMENT_CONSUME_NOW] == to_database_time(second_time)
+    assert record_step.calls[1][ARGUMENT_STEP_LOWEST] == get_step_bounds(second_time)[0]
+    assert insert.calls[1][ARGUMENT_EXPIRES_AT] == to_database_time(expires_at)
+    # The descriptor has the times of the attempt that committed
+    assert outcome.issued.descriptor.issued_at == second_time
+    assert outcome.issued.descriptor.expires_at == expires_at
+
+
+@pytest.mark.parametrize(
+    "expires_in, delta",
+    [
+        # The evidence expires while the connection is opened
+        (timedelta(seconds=10), timedelta(seconds=20)),
+        # The clock of the attempt is before the issue time of the evidence
+        (timedelta(minutes=5), timedelta(seconds=-20)),
+    ],
+)
+def test_issue_refuses_evidence_whose_time_fails_at_the_attempt(monkeypatch, expires_in, delta):
+    clock = FakeClock(BASE_TIME)
+    evidence = make_evidence(clock, expires_in=expires_in)
+    insert = install_insert(monkeypatch, [(7, BASE_TIME)])
+    consume, record_step = install_recording_steps(monkeypatch)
+    generated = record_generated_tokens(monkeypatch)
+    factory = AdvancingConnectionFactory(clock, delta)
+
+    outcome = service.issue_session(make_result(), evidence, factory, DEVELOPMENT_POLICY, clock)
+
+    # Refused inside the attempt: nothing was written or committed
+    assert outcome.reason == service.REASON_INVALID_EVIDENCE
+    assert outcome.issued is None
+    assert consume.calls == []
+    assert record_step.calls == []
+    assert insert.calls == []
+    assert generated == []
+    assert len(factory.connections) == 1
+    assert factory.connections[0].commit_count == 0
+    assert factory.connections[0].rollback_count == 1
+    assert factory.all_closed()
 
 
 def test_other_database_error_during_execute_is_unavailable(monkeypatch):
@@ -886,6 +1007,11 @@ def test_valid_state_gives_descriptor_with_policy_expiry(monkeypatch):
         ({"current_generation": service.MAX_SAFE_GENERATION + 1, "auth_generation": 1}, service.REASON_INTEGRITY_ERROR),
         ({"auth_generation": service.MAX_SAFE_GENERATION + 1}, service.REASON_INTEGRITY_ERROR),
         ({"expires_at": "not a time"}, service.REASON_INTEGRITY_ERROR),
+        # SEC-V1-04D-R2C: a missing or malformed database reading never
+        # validates (the statement returns a UTC time without zone)
+        ({"database_now": None}, service.REASON_INTEGRITY_ERROR),
+        ({"database_now": "not a time"}, service.REASON_INTEGRITY_ERROR),
+        ({"database_now": BASE_TIME}, service.REASON_INTEGRITY_ERROR),
         ({"assurance_level": ASSURANCE_AAL1}, service.REASON_ASSURANCE_TOO_LOW),
         ({"assurance_level": "bogus"}, service.REASON_ASSURANCE_TOO_LOW),
     ],
@@ -954,6 +1080,44 @@ def test_stricter_policy_expires_a_session_that_the_stored_expiry_keeps(monkeypa
     assert outcome.reason == service.REASON_EXPIRED
 
 
+@pytest.mark.parametrize(
+    "offset, reason",
+    [
+        (timedelta(0), service.REASON_EXPIRED),
+        (timedelta(microseconds=1), service.REASON_EXPIRED),
+        (timedelta(microseconds=-1), service.REASON_VALID),
+    ],
+)
+def test_the_database_reading_decides_the_expiry_with_an_application_clock_behind(
+    monkeypatch, offset, reason
+):
+    # SEC-V1-04D-R2C: the effective expiry equal to the database reading, or
+    # earlier, refuses; an application clock a day behind cannot accept it.
+    clock = FakeClock(BASE_TIME)
+    expiry = BASE_TIME + DEVELOPMENT_POLICY.absolute_lifetime
+    install_state(monkeypatch, make_state(clock, database_now=to_database_time(expiry + offset)))
+    clock.advance(timedelta(days=-1))
+
+    outcome = service.validate_session(generate_token(), ConnectionFactory(), DEVELOPMENT_POLICY, clock)
+
+    assert outcome.reason == reason
+
+
+def test_an_application_clock_at_the_expiry_refuses_although_the_database_reading_accepts(
+    monkeypatch,
+):
+    # The clock of the application stays a refuse-only guard: the database
+    # reading is at the issue time, the application clock at the expiry.
+    clock = FakeClock(BASE_TIME)
+    install_state(monkeypatch, make_state(clock))
+    clock.advance(DEVELOPMENT_POLICY.absolute_lifetime)
+
+    outcome = service.validate_session(generate_token(), ConnectionFactory(), DEVELOPMENT_POLICY, clock)
+
+    assert outcome.reason == service.REASON_EXPIRED
+    assert outcome.descriptor is None
+
+
 def test_required_assurance_above_the_session_level_is_too_low(monkeypatch):
     clock = FakeClock(BASE_TIME)
     install_state(monkeypatch, make_state(clock))
@@ -976,7 +1140,7 @@ def test_unknown_required_assurance_is_a_programming_error(monkeypatch):
     assert factory.attempts == 0
 
 
-def test_validation_uses_exactly_one_select_statement():
+def test_validation_uses_exactly_one_select_statement_after_the_arming():
     clock = FakeClock(BASE_TIME)
     row = (
         7,
@@ -988,6 +1152,7 @@ def test_validation_uses_exactly_one_select_statement():
         None,
         True,
         1,
+        to_database_time(BASE_TIME),
     )
     factory = ConnectionFactory(row=row)
 
@@ -995,7 +1160,11 @@ def test_validation_uses_exactly_one_select_statement():
 
     assert outcome.reason == service.REASON_VALID
     assert len(factory.connections) == 1
-    assert factory.connections[0].execute_count == 1
+    # SEC-V1-04D-R4B (H2): the runner arms the statement timeout of the
+    # transaction first (set_config), then the one select. The count was 1
+    # before the time budget; the validation still reads once, in one
+    # connection.
+    assert factory.connections[0].execute_count == 2
 
 
 @pytest.mark.parametrize(
@@ -1080,6 +1249,78 @@ def test_revoke_all_rejects_bad_user_id_with_zero_connections(user_id):
 
     assert str(error.value) == service.ARGUMENT_ERROR
     assert factory.attempts == 0
+
+
+class SequenceCall:
+    # Replaces a repository function: one return value per call, the last
+    # value for every later call. It records the digest of every call.
+    def __init__(self, values):
+        self.values = values
+        self.digests = []
+
+    def __call__(self, cursor, digest):
+        self.digests.append(digest)
+        index = len(self.digests) - 1
+        if index < len(self.values):
+            return self.values[index]
+        return self.values[-1]
+
+
+def test_revoke_without_a_marker_after_the_decision_is_unavailable_and_never_drains(monkeypatch):
+    # SEC-V1-04D-R2C: the integrity guard. Phase 1 that leaves an existing
+    # session without a marker never reports success, and phase 2 never runs.
+    clock = FakeClock(BASE_TIME)
+    marker = SequenceCall([False])
+    fence = SequenceCall([True])
+    monkeypatch.setattr(service, "revoke_session_by_digest", marker)
+    monkeypatch.setattr(service, "bump_session_account_fence", fence)
+    install_state(monkeypatch, make_state(clock))
+    factory = ConnectionFactory()
+
+    with pytest.raises(service.SessionUnavailableError) as error:
+        service.revoke_session(generate_token(), factory, DEVELOPMENT_POLICY, clock)
+
+    assert type(error.value) is service.SessionUnavailableError
+    assert error.value.code == service.UNAVAILABLE_CONFLICT
+    assert len(marker.digests) == 1
+    assert fence.digests == []
+    assert len(factory.connections) == 1
+    assert factory.connections[0].commit_count == 0
+    assert factory.all_closed()
+
+
+@pytest.mark.parametrize("clock_shift", [timedelta(days=-1), timedelta(days=1)])
+def test_revoke_of_a_database_expired_session_is_confirmed_whatever_the_clock(
+    monkeypatch, clock_shift
+):
+    # SEC-V1-04D-R2C: after the broken-clock guard the revocation reads no
+    # clock. A session that the database reading calls expired gets its
+    # marker in phase 1 and the drain runs, with a clock behind or ahead.
+    clock = FakeClock(BASE_TIME)
+    expired = make_state(
+        clock,
+        revoked_at=to_database_time(BASE_TIME),
+        database_now=to_database_time(BASE_TIME + timedelta(days=2)),
+    )
+    marker = SequenceCall([True, False])
+    fence = SequenceCall([True])
+    user_fences = SequenceCall([0])
+    monkeypatch.setattr(service, "revoke_session_by_digest", marker)
+    monkeypatch.setattr(service, "bump_session_account_fence", fence)
+    monkeypatch.setattr(service, "bump_session_user_fences", user_fences)
+    install_state(monkeypatch, expired)
+    clock.advance(clock_shift)
+    factory = ConnectionFactory()
+
+    revoked = service.revoke_session(generate_token(), factory, DEVELOPMENT_POLICY, clock)
+
+    assert revoked is True
+    assert len(marker.digests) == 2
+    assert len(fence.digests) == 1
+    assert len(factory.connections) == 2
+    assert factory.connections[0].commit_count == 1
+    assert factory.connections[1].commit_count == 1
+    assert factory.all_closed()
 
 
 # F. POLICY AND CLOCK
@@ -1203,7 +1444,10 @@ def test_client_cannot_choose_lifetime_or_assurance_in_the_signatures():
 
     assert issue_names == ["result", "evidence", "auth_connect", "policy", "clock"]
     assert validate_names == ["token", "auth_connect", "policy", "clock", "required_assurance"]
-    assert revoke_names == ["token", "auth_connect", "policy"]
+    # The clock of revoke_session only refuses a broken clock value before any
+    # work (SEC-V1-04D-R2C); it is an injected clock like the one of
+    # validate_session, not a lifetime or an assurance level chosen by a client.
+    assert revoke_names == ["token", "auth_connect", "policy", "clock"]
     for name in issue_names:
         assert name not in ("lifetime", "expires_at", "assurance_level", "generation", "user_id")
 
@@ -1238,7 +1482,10 @@ def collect_names(tree):
     return names
 
 
-FORBIDDEN_NAME_PARTS = ("fastapi", "jwt", "refresh", "threading", "lru_cache", "sleep", "environ")
+# "sleep" is not in this list for the session service since SEC-V1-04: the
+# retry of a definite rollback waits with a bounded backoff and jitter. The
+# policy module must still never sleep (test_policy_module_never_sleeps).
+FORBIDDEN_NAME_PARTS = ("fastapi", "jwt", "refresh", "threading", "lru_cache", "environ")
 FORBIDDEN_NODE_TYPES = (
     ast.Lambda,
     ast.ListComp,
@@ -1262,6 +1509,149 @@ def test_module_is_stateless_and_has_no_forbidden_dependency(module):
 
     for node in ast.walk(tree):
         assert not isinstance(node, FORBIDDEN_NODE_TYPES)
+
+
+def test_policy_module_never_sleeps():
+    names = collect_names(read_syntax_tree(session_policy))
+
+    for name in names:
+        assert "sleep" not in name.lower()
+
+
+def zero_fraction():
+    return 0.0
+
+
+def full_fraction():
+    return 1.0
+
+
+def raise_serialization_failure(cursor):
+    raise psycopg.errors.SerializationFailure("synthetic")
+
+
+def test_retry_pauses_with_growing_backoff_between_attempts_only():
+    # SEC-V1-04: only a definite rollback is retried. The pause doubles with
+    # every attempt, there is none before the first or after the last attempt.
+    factory = ConnectionFactory()
+    pauses = []
+
+    with pytest.raises(service.SessionUnavailableError) as error:
+        service._run_with_retries(
+            factory,
+            raise_serialization_failure,
+            4,
+            sleep=pauses.append,
+            random_fraction=full_fraction,
+        )
+
+    assert error.value.code == service.UNAVAILABLE_CONFLICT
+    assert factory.attempts == 4
+    assert pauses == pytest.approx([0.02, 0.04, 0.08])
+
+
+def test_retry_pause_has_jitter_and_a_cap():
+    low = []
+    high = []
+
+    for fraction, pauses in ((zero_fraction, low), (full_fraction, high)):
+        with pytest.raises(service.SessionUnavailableError):
+            service._run_with_retries(
+                ConnectionFactory(),
+                raise_serialization_failure,
+                10,
+                sleep=pauses.append,
+                random_fraction=fraction,
+            )
+
+    assert len(low) == 9
+    assert len(high) == 9
+    # Jitter: the lowest fraction waits half of the delay of the highest
+    for index in range(len(high)):
+        assert low[index] == pytest.approx(high[index] / 2)
+    # The pause never grows above the cap
+    assert max(high) == pytest.approx(service.RETRY_MAX_DELAY_SECONDS)
+
+
+def raise_deadlock(cursor):
+    raise psycopg.errors.DeadlockDetected("synthetic")
+
+
+def test_a_deadlock_is_a_definite_rollback_that_is_retried_with_backoff():
+    # SEC-V1-04 review: PostgreSQL ends one transaction of a deadlock, so
+    # nothing of it was written and it is run again, bounded, with a growing
+    # pause. It is not a generic database failure.
+    factory = ConnectionFactory()
+    pauses = []
+
+    with pytest.raises(service.SessionUnavailableError) as error:
+        service._run_with_retries(
+            factory,
+            raise_deadlock,
+            3,
+            sleep=pauses.append,
+            random_fraction=full_fraction,
+        )
+
+    assert error.value.code == service.UNAVAILABLE_CONFLICT
+    assert factory.attempts == 3
+    assert pauses == pytest.approx([0.02, 0.04])
+    assert factory.all_closed()
+
+
+def test_a_deadlock_that_resolves_gives_the_result_of_the_next_attempt():
+    calls = []
+
+    def work(cursor):
+        calls.append(1)
+        if len(calls) == 1:
+            raise psycopg.errors.DeadlockDetected("synthetic")
+        return ("done", False)
+
+    pauses = []
+
+    value = service._run_with_retries(
+        ConnectionFactory(), work, 3, sleep=pauses.append, random_fraction=full_fraction
+    )
+
+    assert value == "done"
+    assert len(calls) == 2
+    assert pauses == pytest.approx([0.02])
+
+
+def no_pause(seconds):
+    return None
+
+
+def test_a_deadlock_at_the_commit_is_retried_but_another_commit_failure_is_not():
+    deadlock = ConnectionFactory(commit_error=psycopg.errors.DeadlockDetected("synthetic"))
+    unknown = ConnectionFactory(commit_error=psycopg.OperationalError("synthetic"))
+
+    def work(cursor):
+        return ("done", True)
+
+    with pytest.raises(service.SessionUnavailableError) as retried:
+        service._run_with_retries(deadlock, work, 2, sleep=no_pause)
+    with pytest.raises(service.SessionCommitUnknownError):
+        service._run_with_retries(unknown, work, 3, sleep=no_pause)
+
+    assert retried.value.code == service.UNAVAILABLE_CONFLICT
+    assert deadlock.attempts == 2
+    assert unknown.attempts == 1
+
+
+def test_retry_does_not_pause_when_the_first_attempt_succeeds():
+    pauses = []
+
+    def work(cursor):
+        return ("done", False)
+
+    value = service._run_with_retries(
+        ConnectionFactory(), work, 3, sleep=pauses.append, random_fraction=full_fraction
+    )
+
+    assert value == "done"
+    assert pauses == []
 
 
 @pytest.mark.parametrize("module", [service, session_policy])

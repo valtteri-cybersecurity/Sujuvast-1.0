@@ -10,7 +10,9 @@ def insert_recovery_code(
     code_digest: bytes
 ) -> None:
 
-    # Used by the "mfa" database capability.
+    # Used by the "auth_state" database capability (the recovery sets moved
+    # from the "mfa" capability in SEC-V1-04). The first set of an activation
+    # is stored by carelog_definer.complete_account_activation (v024).
     # Stores the keyed digest (full HMAC-SHA256) of one recovery code. The
     # code itself is never stored. A digest that exists already is a database
     # error (unique constraint) and the whole transaction is rolled back.

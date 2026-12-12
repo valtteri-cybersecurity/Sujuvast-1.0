@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from carelog.api.main import app
-from carelog.api.v1.schemas.users import UserCreate
+from carelog.api.v1.schemas import users as user_schemas
 from carelog.api.v1.schemas.users import UserUpdate
 from carelog.services.exceptions import OrganizationAccessDeniedError
 
@@ -73,26 +73,50 @@ def test_organization_operator_functions_are_not_exposed():
     for path in paths:
         if "organization" in path:
             organization_paths.append(path)
-    assert organization_paths == ["/api/v1/organization"]
+    # SEC-V1-04: besides the read of the own organization there are the own
+    # memberships, the invitations of the organization and the provisioning of
+    # a new organization (each with its own authorization). No route adds a
+    # member, sets the active flag or changes an organization directly.
+    assert sorted(organization_paths) == [
+        "/api/v1/auth/organizations",
+        "/api/v1/organization",
+        "/api/v1/organization/invitations",
+        "/api/v1/organization/invitations/{invitation_id}",
+        "/api/v1/organization/invitations/{invitation_id}/resend",
+        "/api/v1/platform/organizations",
+    ]
+    for path in paths:
+        assert "member" not in path
+        assert "operator" not in path
+        assert "active" not in path.replace("deactivate", "")
 
     methods = list(app.openapi()["paths"]["/api/v1/organization"].keys())
     assert methods == ["get"]
+    assert list(app.openapi()["paths"]["/api/v1/auth/organizations"].keys()) == ["get"]
+    assert list(app.openapi()["paths"]["/api/v1/platform/organizations"].keys()) == ["post"]
+
+
+def test_user_create_schema_no_longer_exists():
+    # SEC-V1-04: an account is created by an invitation and its activation
+    assert not hasattr(user_schemas, "UserCreate")
+    assert not hasattr(user_schemas, "UserCreateResponse")
 
 
 @pytest.mark.parametrize(
     "field",
-    ["password", "password_hash", "is_active", "mfa", "mfa_secret", "totp_secret"],
+    [
+        "password",
+        "password_hash",
+        "is_active",
+        "mfa",
+        "mfa_secret",
+        "totp_secret",
+        "email",
+        "display_name",
+        "lifecycle_state",
+    ],
 )
-def test_user_create_rejects_credential_and_activation_fields(field):
-    with pytest.raises(ValidationError):
-        UserCreate(email="a@example.test", display_name="A", **{field: "x"})
-
-
-@pytest.mark.parametrize(
-    "field",
-    ["password", "password_hash", "is_active", "mfa", "mfa_secret", "totp_secret"],
-)
-def test_user_update_rejects_credential_and_activation_fields(field):
+def test_user_update_rejects_credential_activation_and_identity_fields(field):
     with pytest.raises(ValidationError):
         UserUpdate(**{field: "x"})
 

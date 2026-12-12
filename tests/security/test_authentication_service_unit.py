@@ -79,6 +79,12 @@ class FakeCursor:
     def __exit__(self, exc_type, exc, traceback):
         return False
 
+    def execute(self, query, params=()):
+        # The arming of the statement timeout of the time budget
+        # (SEC-V1-04D-R4B), the first statement of every read. The reads
+        # themselves are replaced by fakes and send nothing.
+        self.store.statements.append((query, params))
+
 
 class FakeStore:
     # Rows of the four reads. Keys are the same as the repositories return.
@@ -88,6 +94,7 @@ class FakeStore:
         self.credentials = {}
         self.generations = {}
         self.connections = []
+        self.statements = []
         self.connect_failure = None
         self.fail_on = None
         self.failure = None
@@ -498,6 +505,12 @@ def test_each_step_opens_its_own_connection_and_closes_it(fake_db, good_hash):
     assert_all_connections_closed(fake_db)
     for connection in fake_db.connections:
         assert connection.rolled_back is True
+    # SEC-V1-04D-R4B (H2): every read arms the statement timeout of the time
+    # budget first, once per connection
+    assert len(fake_db.statements) == 3
+    for query, params in fake_db.statements:
+        assert "set_config('statement_timeout'" in query
+        assert params[0].endswith("ms")
 
 
 @pytest.mark.parametrize("path", ["unknown", "inactive", "no_credential", "wrong_password", "corrupt"])

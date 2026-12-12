@@ -3,27 +3,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 
-class UserCreate(BaseModel):
-    # Only these fields may be given. A new account is always active, and
-    # passwords, ids and times cannot be set.
-    model_config = ConfigDict(extra="forbid")
-
-    email: str
-    display_name: str
-    role: str = "worker"
-
-
-class UserCreateResponse(BaseModel):
-    id: int
-
-
 class UserUpdate(BaseModel):
-    # Only the sent fields change. The service rejects null and an empty
-    # request. is_active, passwords, ids and times cannot be changed.
+    # Only the role can be changed. The service rejects null and an empty
+    # request. The email and the name belong to the identity and cannot be
+    # changed by an admin. is_active, passwords, ids and times cannot be
+    # changed either.
     model_config = ConfigDict(extra="forbid")
 
-    email: str | None = None
-    display_name: str | None = None
     role: str | None = None
 
 
