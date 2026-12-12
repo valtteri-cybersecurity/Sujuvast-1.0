@@ -75,6 +75,8 @@ from carelog.security.session_policy import DEVELOPMENT_POLICY
 from carelog.security.session_policy import system_clock
 
 LOCAL_RUNTIME_VARIABLE = "CARELOG_LOCAL_RUNTIME"
+# The name that connect_for gets for the application account.
+DIRECTORY = "directory"
 LOCAL_RUNTIME_ENABLED = "enabled"
 LOCAL_MODES = ("development", "test")
 
@@ -192,10 +194,13 @@ def build_local_runtime_parts(
 
     if connect_for is None:
         connects = _environment_connects(environ)
+        # The application account of the settings (CARELOG_PG_USER).
+        directory_connect = get_postgres_connection
     else:
         connects = {}
         for capability in LOCAL_CAPABILITIES:
             connects[capability] = connect_for(capability)
+        directory_connect = connect_for(DIRECTORY)
 
     # Every account is checked on its own connection, and no two
     # capabilities may log in as the same account.
@@ -205,6 +210,11 @@ def build_local_runtime_parts(
         if account in accounts:
             raise ConfigurationError(CHECK_ERROR)
         accounts.append(account)
+
+    # The application account has its own exact check and is never one of
+    # the capability accounts.
+    if check_application_account(directory_connect) in accounts:
+        raise ConfigurationError(CHECK_ERROR)
 
     keyring = DevKeyring(environment=mode, keys=_new_keys())
     key_provider = DevKeyProvider(keyring=keyring)
@@ -227,7 +237,7 @@ def build_local_runtime_parts(
         notifier = LifecycleNotifier(provider, public_base_url)
 
     return {
-        "directory_connect": get_postgres_connection,
+        "directory_connect": directory_connect,
         "auth_connect": connects["auth"],
         "state_connect": connects["auth_state"],
         "mfa_connect": connects["mfa"],
@@ -281,6 +291,33 @@ def check_capability_account(connect: Callable, capability: str) -> str:
     except CHECK_FAILURES:
         # The detail can name an account or a privilege. The fixed error is
         # raised below, outside this block.
+        passed = False
+    if not passed:
+        raise ConfigurationError(CHECK_ERROR)
+    return role_user
+
+
+def check_application_account(connect: Callable) -> str:
+    """Check the application account on its own connection, or raise.
+
+    The same exact check as install.sh (check_app_permissions). Returns the
+    account name. Any failure is the fixed CHECK_ERROR.
+    """
+    passed = False
+    role_user = None
+    try:
+        connection = connect()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT current_user")
+                role_user = cursor.fetchone()[0]
+                postgres_permissions.check_app_permissions(cursor, role_user)
+            passed = True
+        finally:
+            connection.rollback()
+            connection.close()
+    except CHECK_FAILURES:
+        # The fixed error is raised below, outside this block.
         passed = False
     if not passed:
         raise ConfigurationError(CHECK_ERROR)

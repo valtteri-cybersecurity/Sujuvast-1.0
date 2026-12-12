@@ -18,7 +18,10 @@ from carelog.api.security_runtime import SecurityRuntime
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
 from carelog.security import local_runtime
+from carelog.database import postgres_permissions
+from tests.test_postgres_permissions import get_table_owner
 from tests.test_auth_runtime_roles import runtime_roles  # noqa: F401
+from tests.test_postgres_permissions import app_database  # noqa: F401
 
 PASSWORD = "local-password-canary-0123456789"
 
@@ -190,6 +193,21 @@ def test_a_failed_connection_is_the_fixed_check_error():
     assert raised.value.__context__ is None
 
 
+def test_a_failed_application_connection_is_the_fixed_check_error():
+    canary = "carelog_app password=" + "canary-" + "a1b2c3"
+
+    def broken():
+        raise DatabaseConnectionError(canary)
+
+    with pytest.raises(ConfigurationError) as raised:
+        local_runtime.check_application_account(broken)
+
+    assert str(raised.value) == local_runtime.CHECK_ERROR
+    assert "canary" not in str(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+
+
 def use_test_definer_role(monkeypatch, create_role):
     # The production code always checks against the production definer role
     # (a static test keeps it so). The disposable definer role of the test
@@ -207,23 +225,31 @@ def use_test_definer_role(monkeypatch, create_role):
     )
 
 
-def make_role_set(create_role):
+def make_role_set(create_role, app_database=None):
     connects = {}
     roles = {}
     for capability in local_runtime.LOCAL_CAPABILITIES:
         role, connect = create_role(capability)
         roles[capability] = role
         connects[capability] = connect
+    if app_database is not None:
+        cursor, app_user, connect_as_app = app_database
+        postgres_permissions.grant_app_permissions(cursor, app_user, get_table_owner(cursor))
+        cursor.connection.commit()
+        roles[local_runtime.DIRECTORY] = app_user
+        connects[local_runtime.DIRECTORY] = connect_as_app
     return roles, connects
 
 
-def test_the_runtime_is_built_from_checked_accounts(monkeypatch, runtime_roles):  # noqa: F811
+def test_the_runtime_is_built_from_checked_accounts(
+    monkeypatch, runtime_roles, app_database  # noqa: F811
+):
     owner, create_role = runtime_roles
-    roles, connects = make_role_set(create_role)
+    roles, connects = make_role_set(create_role, app_database)
     set_mode(monkeypatch, "test")
 
     def connect_for(capability):
-        return connects[capability]
+        return connects.get(capability)
 
     use_test_definer_role(monkeypatch, create_role)
     parts = local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
@@ -232,6 +258,7 @@ def test_the_runtime_is_built_from_checked_accounts(monkeypatch, runtime_roles):
     assert runtime.lifecycle is not None
     assert parts["auth_connect"] is connects["auth"]
     assert parts["mfa_connect"] is connects["mfa"]
+    assert parts["directory_connect"] is connects[local_runtime.DIRECTORY]
     # The candidate verifier is not wired on the registered chain, and no
     # notifier exists without the local outbox
     assert runtime.activation_verifier_connect is None
@@ -250,7 +277,7 @@ def test_a_factory_that_logs_in_as_another_capability_is_refused(
     def connect_for(capability):
         if capability == "auth":
             return connects["mfa"]
-        return connects[capability]
+        return connects.get(capability)
 
     use_test_definer_role(monkeypatch, create_role)
     with pytest.raises(ConfigurationError) as raised:
@@ -273,7 +300,7 @@ def test_an_account_with_an_excess_privilege_is_refused(
     set_mode(monkeypatch, "test")
 
     def connect_for(capability):
-        return connects[capability]
+        return connects.get(capability)
 
     use_test_definer_role(monkeypatch, create_role)
     with pytest.raises(ConfigurationError) as raised:
@@ -298,13 +325,60 @@ def test_two_capabilities_that_log_in_as_one_account_are_refused(
     monkeypatch.setattr(local_runtime, "check_capability_account", check_only_the_name)
 
     def connect_for(capability):
-        return connects[capability]
+        return connects.get(capability)
 
     with pytest.raises(ConfigurationError) as raised:
         local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
 
     assert str(raised.value) == local_runtime.CHECK_ERROR
     assert checked == ["auth", "auth_state"]
+
+
+def test_an_application_account_with_an_excess_privilege_is_refused(
+    monkeypatch, migrated_cursor, runtime_roles, app_database  # noqa: F811
+):
+    owner, create_role = runtime_roles
+    roles, connects = make_role_set(create_role, app_database)
+    migrated_cursor.execute(
+        sql.SQL("GRANT SELECT (token_digest) ON sessions TO {}").format(
+            sql.Identifier(roles[local_runtime.DIRECTORY])
+        )
+    )
+    migrated_cursor.connection.commit()
+    set_mode(monkeypatch, "test")
+    use_test_definer_role(monkeypatch, create_role)
+
+    def connect_for(name):
+        return connects[name]
+
+    with pytest.raises(ConfigurationError) as raised:
+        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+
+    assert str(raised.value) == local_runtime.CHECK_ERROR
+
+
+def test_an_application_account_that_is_a_capability_account_is_refused(
+    monkeypatch, runtime_roles  # noqa: F811
+):
+    owner, create_role = runtime_roles
+    roles, connects = make_role_set(create_role)
+    set_mode(monkeypatch, "test")
+    use_test_definer_role(monkeypatch, create_role)
+
+    def same_account(connect):
+        return roles["auth"]
+
+    monkeypatch.setattr(local_runtime, "check_application_account", same_account)
+
+    def connect_for(name):
+        if name == local_runtime.DIRECTORY:
+            return connects["auth"]
+        return connects[name]
+
+    with pytest.raises(ConfigurationError) as raised:
+        local_runtime.build_local_runtime_parts({}, connect_for=connect_for)
+
+    assert str(raised.value) == local_runtime.CHECK_ERROR
 
 
 # THE APPLICATION START
