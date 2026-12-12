@@ -414,6 +414,7 @@ def test_nothing_is_logged(database, caplog):
     "change",
     [
         {"aad_version": 0},
+        {"aad_version": 1},
         {"aad_version": True},
         {"dek_id": b"d" * 15},
         {"dek_id": "d" * 16},

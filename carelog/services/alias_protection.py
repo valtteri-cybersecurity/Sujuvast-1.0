@@ -54,6 +54,8 @@ SEARCHED_TEXT_BYTE_LENGTH = 8
 DEK_ID_BYTE_LENGTH = 16
 MAXIMUM_NAME_LENGTH = 64
 MAXIMUM_WRAPPED_KEY_BYTE_LENGTH = 4096
+# AAD version 2 binds the organization id (Security lead decision).
+MIN_AAD_VERSION = 2
 
 # The messages are fixed so that no value ever appears in them.
 STORAGE_UNAVAILABLE_ERROR = "Alias storage is not available"
@@ -105,6 +107,9 @@ class ProtectedNickname:
 
     def __post_init__(self) -> None:
         _check_number(self.aad_version)
+        # AAD v1 does not bind the organization: no nickname under it.
+        if self.aad_version < MIN_AAD_VERSION:
+            raise ValueError(ENVELOPE_VALUE_ERROR)
         _check_bytes(self.dek_id, DEK_ID_BYTE_LENGTH, DEK_ID_BYTE_LENGTH)
         _check_name(self.provider_id)
         _check_name(self.kek_id)

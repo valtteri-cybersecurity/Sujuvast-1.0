@@ -44,6 +44,7 @@ from carelog.services.authorization import validate_access
 from carelog.services.exceptions import AdminRequiredError
 from carelog.services.exceptions import AliasStorageUnavailableError
 from carelog.services.exceptions import InputValidationError
+from carelog.services.exceptions import TransactionRolledBackError
 from carelog.services.profile_gate import load_organization_profile_policy
 from carelog.services.profile_gate import resolve_profile
 from carelog.services.profile_runtime import build_profile_resolver
@@ -56,6 +57,7 @@ FIRST_REVISION = 1
 DEFAULT_LIST_LIMIT = 50
 MAX_LIST_LIMIT = 200
 MAX_CLIENT_ID = 2147483647
+REVISION_CONFLICT_ERROR = "Transaction rolled back"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -348,7 +350,7 @@ def update_alias_client(
             accepted["nickname"],
         )
 
-        return components.store.update(
+        updated = components.store.update(
             cursor,
             organization_id=organization_id,
             actor_id=actor["id"],
@@ -356,6 +358,12 @@ def update_alias_client(
             revision=revision,
             protected=protected,
         )
+        # The row was locked and found above, so a refused write means that
+        # its revision changed meanwhile: nothing was saved, and the client
+        # may repeat the request.
+        if not updated:
+            raise TransactionRolledBackError(REVISION_CONFLICT_ERROR)
+        return True
 
     return run_protected_transaction(get_postgres_connection, work)
 

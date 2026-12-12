@@ -84,6 +84,16 @@ PERSON_DATA_REPOSITORIES = {
     "update_trip",
 }
 
+# The repositories of the alias clients. Every statement is limited to alias
+# rows, and only the alias store uses them.
+ALIAS_REPOSITORIES = {
+    "insert_alias_client",
+    "select_alias_client",
+    "select_alias_clients",
+    "set_alias_client_archived",
+    "update_alias_nickname",
+}
+
 # Service functions that use such a repository without the gate, and why.
 EXEMPT_FUNCTIONS = {
     # Hides the client. Stores and returns nothing else.
@@ -280,7 +290,33 @@ def test_the_list_of_person_data_repositories_is_complete():
         if words_of_repository(path):
             found.add(path.stem)
 
-    assert found == PERSON_DATA_REPOSITORIES
+    assert found == PERSON_DATA_REPOSITORIES | ALIAS_REPOSITORIES
+
+
+@pytest.mark.parametrize("name", sorted(ALIAS_REPOSITORIES))
+def test_alias_repositories_touch_only_alias_rows_of_one_organization(name):
+    text = (REPOSITORY_DIRECTORY / (name + ".py")).read_text(encoding="utf-8")
+    statements = text.count("UPDATE clients") + text.count("FROM clients")
+    if "INSERT INTO clients" in text:
+        assert "'alias'" in text
+    else:
+        assert statements >= 1
+        assert text.count("profile_type = 'alias'") == statements
+        assert text.count("organization_id = %s") == statements
+
+
+def test_only_the_alias_store_uses_the_alias_repositories():
+    users = set()
+    for path in (PROJECT_ROOT / "carelog").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        for name in ALIAS_REPOSITORIES:
+            if "repositories." + name + " import" in text:
+                users.add(str(path.relative_to(PROJECT_ROOT)))
+
+    assert users == {
+        "carelog/services/alias_store.py",
+        "carelog/database/repositories/select_alias_clients.py",
+    }
 
 
 def person_data_names(tree: ast.Module) -> set:

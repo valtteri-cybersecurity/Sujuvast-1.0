@@ -29,7 +29,7 @@ from carelog.services.exceptions import AliasNicknameTakenError
 def build_protected_nickname(**changes):
     """A stored envelope with synthetic key data; changes replace values."""
     values = {
-        "aad_version": 1,
+        "aad_version": 2,
         "dek_id": b"d" * 16,
         "provider_id": "test",
         "kek_id": "test-key",

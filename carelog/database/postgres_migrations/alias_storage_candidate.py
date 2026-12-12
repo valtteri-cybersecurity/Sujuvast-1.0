@@ -1,0 +1,198 @@
+# PROFILE-ALIAS-02: the storage of the alias clients (Kutsumanimi).
+#
+# NOT REGISTERED AND WITHOUT A NUMBER. An offline candidate: the Security lead
+# (agent A) allocates v027, writes and registers the final migration, its
+# grants and its validators after review. postgres_migrate.py never runs this
+# file. Never apply it by hand to a real database.
+#
+# Order: after the profile migration (v026, clients.profile_type, today the
+# file v025_customer_profile_type.py), which it changes.
+#
+# What it adds to clients, in the columns of the existing envelope (the same
+# shape as mfa_authenticators of v020):
+#     nickname_revision      the revision that the AAD binds; +1 per change
+#     nickname_aad_version   >= 2: a nickname is never sealed under AAD v1,
+#                            which does not bind the organization
+#     nickname_dek_id, nickname_provider_id, nickname_kek_id,
+#     nickname_kek_version, nickname_wrapped_key, nickname_payload
+#     alias_lookup_digest    32 bytes, HMAC-SHA-256 under the lookup key of
+#                            the organization (alias_nickname_protection.py)
+#
+# One row CHECK ties every column to the profile:
+#     person  names set, no alias column
+#     alias   no person column, every alias column set and well formed
+# Every alias column has its own IS NOT NULL: a comparison with NULL is NULL,
+# and a CHECK that is NULL passes.
+#
+# Uniqueness: UNIQUE (organization_id, alias_lookup_digest). Person rows have
+# NULL there, and NULLs never collide, so no partial index is needed. Alias
+# rows cannot have NULL (the CHECK). An archived row keeps its digest, so its
+# nickname stays reserved. The constraint decides also for concurrent writers.
+#
+# The lookup key of every organization: table alias_lookup_keys, one row per
+# organization, the wrapped key only (written by the organization key hook).
+#
+# The default 'person' of profile_type stays, so the business inserts keep
+# working; the alias store always writes 'alias'. Whether the default is
+# dropped is the decision of the final migration (agent A).
+#
+# Aurora DSQL, not verified (AWS evidence pending, P1 probe list):
+#     - the unique index becomes CREATE UNIQUE INDEX ASYNC in the baseline
+#     - a BYTEA key of a unique index, and the multi-column row CHECK
+#     - DSQL has no sequences: reserving a client id before the encryption
+#       (reserve_client_id) needs another source of ids there
+
+PERSON_COLUMNS = (
+    "first_name",
+    "last_name",
+    "phone",
+    "email",
+    "street_address",
+    "postal_code",
+    "city",
+    "distance_from_home_km",
+)
+ALIAS_COLUMNS = (
+    "nickname_revision",
+    "nickname_aad_version",
+    "nickname_dek_id",
+    "nickname_provider_id",
+    "nickname_kek_id",
+    "nickname_kek_version",
+    "nickname_wrapped_key",
+    "nickname_payload",
+    "alias_lookup_digest",
+)
+
+UNIQUE_INDEX = "uq_clients_alias_lookup"
+FIELDS_CHECK = "chk_clients_profile_fields"
+TYPE_CHECK = "chk_clients_profile_type"
+
+INDEX_ERROR = "Invalid index: uq_clients_alias_lookup"
+CHECK_ERROR = "Invalid constraint: chk_clients_profile_fields"
+
+
+def _all_null(columns):
+    parts = []
+    for column in columns:
+        parts.append(column + " IS NULL")
+    return " AND ".join(parts)
+
+
+def _all_set(columns):
+    parts = []
+    for column in columns:
+        parts.append(column + " IS NOT NULL")
+    return " AND ".join(parts)
+
+
+def fields_check_sql():
+    # Built from the fixed column names above, never from input.
+    person = (
+        "profile_type = 'person'"
+        " AND first_name IS NOT NULL AND last_name IS NOT NULL"
+        " AND " + _all_null(ALIAS_COLUMNS)
+    )
+    alias = (
+        "profile_type = 'alias'"
+        " AND " + _all_null(PERSON_COLUMNS)
+        + " AND " + _all_set(ALIAS_COLUMNS)
+        + " AND nickname_revision >= 1"
+        " AND nickname_aad_version >= 2"
+        " AND octet_length(nickname_dek_id) = 16"
+        " AND char_length(nickname_provider_id) > 0"
+        " AND char_length(nickname_kek_id) > 0"
+        " AND nickname_kek_version >= 1"
+        " AND octet_length(nickname_wrapped_key) BETWEEN 1 AND 4096"
+        " AND octet_length(nickname_payload) > 34"
+        " AND octet_length(alias_lookup_digest) = 32"
+    )
+    return "(" + person + ") OR (" + alias + ")"
+
+
+def upgrade(cursor):
+    cursor.execute("""
+        ALTER TABLE clients
+            ALTER COLUMN first_name DROP NOT NULL,
+            ALTER COLUMN last_name DROP NOT NULL,
+            ADD COLUMN nickname_revision BIGINT NULL,
+            ADD COLUMN nickname_aad_version INT NULL,
+            ADD COLUMN nickname_dek_id BYTEA NULL,
+            ADD COLUMN nickname_provider_id VARCHAR(64) NULL,
+            ADD COLUMN nickname_kek_id VARCHAR(64) NULL,
+            ADD COLUMN nickname_kek_version INT NULL,
+            ADD COLUMN nickname_wrapped_key BYTEA NULL,
+            ADD COLUMN nickname_payload BYTEA NULL,
+            ADD COLUMN alias_lookup_digest BYTEA NULL
+    """)
+
+    cursor.execute("ALTER TABLE clients DROP CONSTRAINT " + TYPE_CHECK)
+    cursor.execute(
+        "ALTER TABLE clients ADD CONSTRAINT " + TYPE_CHECK
+        + " CHECK (profile_type IN ('person', 'alias'))"
+    )
+    cursor.execute(
+        "ALTER TABLE clients ADD CONSTRAINT " + FIELDS_CHECK
+        + " CHECK (" + fields_check_sql() + ")"
+    )
+    cursor.execute(
+        "CREATE UNIQUE INDEX " + UNIQUE_INDEX
+        + " ON clients (organization_id, alias_lookup_digest)"
+    )
+
+    cursor.execute("""
+        CREATE TABLE alias_lookup_keys (
+            organization_id INT PRIMARY KEY
+                REFERENCES organizations (id),
+            provider_id VARCHAR(64) NOT NULL,
+            kek_id VARCHAR(64) NOT NULL,
+            kek_version INT NOT NULL,
+            wrapped_key BYTEA NOT NULL,
+            created_at TIMESTAMP NOT NULL
+                DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+            CONSTRAINT chk_alias_lookup_keys_provider_id
+                CHECK (char_length(provider_id) > 0),
+            CONSTRAINT chk_alias_lookup_keys_kek_id
+                CHECK (char_length(kek_id) > 0),
+            CONSTRAINT chk_alias_lookup_keys_kek_version
+                CHECK (kek_version >= 1),
+            CONSTRAINT chk_alias_lookup_keys_wrapped_key
+                CHECK (
+                    octet_length(wrapped_key) >= 1
+                    AND octet_length(wrapped_key) <= 4096
+                )
+        )
+    """)
+
+
+def validate(cursor):
+    # Raises RuntimeError unless the unique index and the row check exist.
+    cursor.execute(
+        """
+        SELECT indexdef
+        FROM pg_indexes
+        WHERE schemaname = current_schema()
+          AND tablename = 'clients'
+          AND indexname = %s
+        """,
+        (UNIQUE_INDEX,),
+    )
+    rows = cursor.fetchall()
+    if len(rows) != 1:
+        raise RuntimeError(INDEX_ERROR)
+    if "UNIQUE" not in rows[0][0]:
+        raise RuntimeError(INDEX_ERROR)
+    if "(organization_id, alias_lookup_digest)" not in rows[0][0]:
+        raise RuntimeError(INDEX_ERROR)
+
+    cursor.execute(
+        """
+        SELECT convalidated
+        FROM pg_constraint
+        WHERE conrelid = 'clients'::regclass
+          AND conname = %s
+        """,
+        (FIELDS_CHECK,),
+    )
+    if cursor.fetchall() != [(True,)]:
+        raise RuntimeError(CHECK_ERROR)
