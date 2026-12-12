@@ -3,7 +3,13 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 
 // GUI-08: the report view. The preview data is the shared synthetic visit store, the same as Käynnit.
-test.use({ locale: 'fi-FI', timezoneId: 'Europe/Helsinki' });
+// The order of the parts in a native date field follows the language of the browser process, not the
+// locale of the page. Without this an English machine reads typed digits as month, day, year.
+test.use({
+  locale: 'fi-FI',
+  timezoneId: 'Europe/Helsinki',
+  launchOptions: { args: ['--lang=fi-FI'], env: { ...process.env, LANGUAGE: 'fi_FI' } },
+});
 
 const NOW = new Date('2026-12-08T10:30:00Z');
 const desktop = { width: 1440, height: 900 };
