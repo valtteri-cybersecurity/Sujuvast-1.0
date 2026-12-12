@@ -367,6 +367,10 @@ def test_distance_matches_the_trip_service(value: object) -> None:
 class FakeCursor:
     """Stands in for a database cursor. Nothing is executed."""
 
+    def execute(self, statement: object, parameters: object = None) -> None:
+        # The protected runner sets the statement timeout of every attempt.
+        return None
+
     def close(self) -> None:
         return None
 

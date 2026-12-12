@@ -1385,7 +1385,13 @@ def test_the_completion_runs_the_helper_before_the_verifier_read_and_the_verifie
 
 
 def test_the_enrollment_start_runs_the_helper_before_the_verifier_start_call():
-    source = inspect.getsource(account_activation.begin_activation_enrollment)
+    # F-R04: the rate limited entry point delegates to _begin_enrollment, which
+    # holds the one definer call. The entry point must not make it itself.
+    outer = inspect.getsource(account_activation.begin_activation_enrollment)
+    assert outer.count("start_activation_enrollment(") == 0
+    assert outer.count("_begin_enrollment(") == 1
+
+    source = inspect.getsource(account_activation._begin_enrollment)
 
     assert_helper_precedes_every_definer_call(source, ["start_activation_enrollment(cursor"])
 
