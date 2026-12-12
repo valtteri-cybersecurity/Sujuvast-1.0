@@ -106,10 +106,13 @@ PSEUDONYM_KEY_BYTES = 32
 MAX_PASSWORD_LENGTH = 1024
 
 # What a connection or a privilege check can raise. Any other error is a
-# programming error and is not hidden.
+# programming error and is not hidden. The settings of a connection can also
+# raise ValueError (a missing setting) and OSError (no settings file).
 CHECK_FAILURES = (
     RuntimeError,
     ConfigurationError,
+    ValueError,
+    OSError,
     CredentialError,
     DatabaseConnectionError,
     psycopg.Error,

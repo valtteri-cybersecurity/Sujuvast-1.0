@@ -193,6 +193,28 @@ def test_a_failed_connection_is_the_fixed_check_error():
     assert raised.value.__context__ is None
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError("The .env file was not found"),
+        ValueError("Missing required setting: CARELOG_PG_HOST"),
+    ],
+)
+def test_a_settings_failure_of_either_check_is_the_fixed_check_error(error):
+    def broken():
+        raise error
+
+    with pytest.raises(ConfigurationError) as capability_raised:
+        local_runtime.check_capability_account(broken, "auth")
+    with pytest.raises(ConfigurationError) as application_raised:
+        local_runtime.check_application_account(broken)
+
+    for raised in (capability_raised, application_raised):
+        assert str(raised.value) == local_runtime.CHECK_ERROR
+        assert "CARELOG_PG_HOST" not in str(raised.value)
+        assert raised.value.__context__ is None
+
+
 def test_a_failed_application_connection_is_the_fixed_check_error():
     canary = "carelog_app password=" + "canary-" + "a1b2c3"
 
