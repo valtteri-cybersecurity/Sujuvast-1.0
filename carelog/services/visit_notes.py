@@ -8,6 +8,7 @@ from carelog.database.repositories.select_visit_note import select_visit_note
 from carelog.database.repositories.select_visit_notes import select_visit_notes
 from carelog.database.repositories.select_visit_note_history import select_visit_note_history
 from carelog.database.repositories.update_visit_note import update_visit_note_record
+from carelog.services.profile_gate import require_plaintext_free_text
 from carelog.services.exceptions import InputValidationError, VisitNotFoundError
 from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
@@ -77,6 +78,7 @@ def add_visit_note(access, visit_id: int, content: str) -> int:
     # unknown commit result is never retried.
     def work(cursor):
         actor = authorize_write(cursor, access)
+        require_plaintext_free_text(actor["organization_id"])
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit row is locked, so its worker cannot change before the
@@ -393,6 +395,7 @@ def update_visit_note(access, note_id: int, content: str) -> bool:
     # unknown commit result is never retried.
     def work(cursor):
         actor = authorize_write(cursor, access)
+        require_plaintext_free_text(actor["organization_id"])
         owner_user_id = get_owner_filter(actor, None)
 
         # The history row is written by the trigger in this transaction,

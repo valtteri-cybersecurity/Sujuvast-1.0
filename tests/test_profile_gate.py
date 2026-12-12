@@ -11,6 +11,7 @@ gate itself also use the production and staging runtime modes.
 import ast
 import importlib
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -368,4 +369,133 @@ def test_every_service_that_uses_person_data_is_gated():
                 ungated.append((path.stem, node.name))
 
     assert checked > 10
+    assert ungated == []
+
+
+# Clear free text about a customer (visit descriptions and notes, note
+# history, expense descriptions) is refused on the server under production-v1
+
+
+FREE_TEXT_WRITES = [
+    (
+        "visits",
+        "add_planned_visit",
+        (),
+        {"client_id": 1, "service_id": 1, "planned_date": FIRST_DAY, "description": CANARY},
+    ),
+    (
+        "visits",
+        "add_planned_visit",
+        (),
+        {"client_id": 1, "service_id": 1, "planned_date": FIRST_DAY, "note": CANARY},
+    ),
+    (
+        "visits",
+        "add_completed_visit",
+        (),
+        {"client_id": 1, "service_id": 1, "completed_date": FIRST_DAY, "note": CANARY},
+    ),
+    ("visits", "update_visit", (1, {"description": CANARY}), {}),
+    ("visits", "complete_visit", (1,), {"note": CANARY}),
+    ("visit_notes", "add_visit_note", (1, CANARY), {}),
+    ("visit_notes", "update_visit_note", (1, CANARY), {}),
+    (
+        "expenses",
+        "add_expense",
+        (FIRST_DAY, Decimal("5.00"), "company"),
+        {"description": CANARY},
+    ),
+    ("expenses", "update_expense", (1, {"description": CANARY}), {}),
+]
+
+# The same writes without a new text: they are not refused by the gate.
+WRITES_WITHOUT_TEXT = [
+    ("visits", "add_planned_visit", (), {"client_id": 1, "service_id": 1, "planned_date": FIRST_DAY}),
+    ("visits", "update_visit", (1, {"description": None}), {}),
+    ("visits", "complete_visit", (1,), {}),
+    ("expenses", "add_expense", (FIRST_DAY, Decimal("5.00"), "company"), {}),
+    ("expenses", "update_expense", (1, {"description": None}), {}),
+]
+
+
+def run_with_keywords(module, function_name, args, keywords):
+    function = getattr(module, function_name)
+    function(make_access(USER_ID, ORGANIZATION_ID), *args, **keywords)
+
+
+@pytest.mark.parametrize(("module_name", "function_name", "args", "keywords"), FREE_TEXT_WRITES)
+def test_production_policy_refuses_clear_free_text_before_any_repository(
+    monkeypatch, module_name, function_name, args, keywords
+):
+    module, calls = prepare_service(monkeypatch, module_name)
+    monkeypatch.setenv(POLICY_VARIABLE, "production-v1")
+
+    with pytest.raises(CustomerProfileRefusedError) as caught:
+        run_with_keywords(module, function_name, args, keywords)
+
+    assert str(caught.value) == PROFILE_REFUSED_ERROR
+    assert CANARY not in str(caught.value)
+    assert calls == []
+
+
+@pytest.mark.parametrize(("module_name", "function_name", "args", "keywords"), FREE_TEXT_WRITES)
+def test_development_policy_lets_free_text_through_the_gate(
+    monkeypatch, module_name, function_name, args, keywords
+):
+    module, calls = prepare_service(monkeypatch, module_name)
+    monkeypatch.setenv(POLICY_VARIABLE, "development")
+
+    try:
+        run_with_keywords(module, function_name, args, keywords)
+    except CustomerProfileRefusedError:
+        pytest.fail("the gate refused under the development policy")
+    except Exception:
+        # The fake database stops the operation later; only the gate matters.
+        pass
+
+
+@pytest.mark.parametrize(("module_name", "function_name", "args", "keywords"), WRITES_WITHOUT_TEXT)
+def test_writes_without_a_new_text_are_not_refused_by_the_gate(
+    monkeypatch, module_name, function_name, args, keywords
+):
+    module, calls = prepare_service(monkeypatch, module_name)
+    monkeypatch.setenv(POLICY_VARIABLE, "production-v1")
+
+    try:
+        run_with_keywords(module, function_name, args, keywords)
+    except CustomerProfileRefusedError:
+        pytest.fail("a write without a new text was refused")
+    except Exception:
+        pass
+
+
+def test_every_free_text_write_of_the_services_is_gated():
+    # A tripwire: a service function that validates a free text must also
+    # call the gate.
+    validators = (
+        "validate_description",
+        "validate_optional_note",
+        "validate_note_content",
+        "validate_expense_description",
+    )
+    ungated = []
+    for name in ("visits", "visit_notes", "expenses"):
+        path = SERVICES_DIRECTORY / (name + ".py")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name.startswith("validate_") or node.name.startswith("_validate"):
+                continue
+            names = used_names(node)
+            uses_text = False
+            for validator in validators:
+                if validator in names:
+                    uses_text = True
+            # update_visit and update_expense validate in a helper or a loop.
+            if node.name in ("update_visit", "update_expense"):
+                uses_text = True
+            if uses_text and "require_plaintext_free_text" not in names:
+                ungated.append((name, node.name))
+
     assert ungated == []

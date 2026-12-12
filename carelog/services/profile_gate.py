@@ -92,3 +92,22 @@ def require_business_profile(
         organization_id,
         operation,
     )
+
+
+def require_plaintext_free_text(organization_id: int) -> None:
+    """Refuse a new free text about a customer while it is stored in clear.
+
+    Visit descriptions and notes, note history and expense descriptions can
+    hold anything about a customer, also special categories (health). They
+    are stored in clear text today, which the business profile accepts only
+    in development. Under production-v1 a non-empty text is refused here, on
+    the server; clearing a text and reading are allowed. The block ends when
+    these fields are encrypted (SEC-V1-05, agent A).
+    """
+    resolve_profile(
+        build_profile_resolver(),
+        load_organization_profile_policy(organization_id),
+        ProfileType.PERSON,
+        organization_id,
+        CustomerOperation.UPDATE,
+    )

@@ -13,6 +13,7 @@ from carelog.database.repositories.update_expense import (
     select_expense_for_update,
     update_expense_record,
 )
+from carelog.services.profile_gate import require_plaintext_free_text
 from carelog.services.exceptions import InputValidationError, VisitNotFoundError
 from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
@@ -210,6 +211,8 @@ def add_expense(
     def work(cursor):
         # Users first, then the visit row, as in the visit functions
         actor = authorize_write(cursor, access)
+        if description is not None:
+            require_plaintext_free_text(actor["organization_id"])
         owner_id = resolve_owner_id(cursor, actor, user_id)
 
         if visit_id is not None:
@@ -473,6 +476,8 @@ def update_expense(access, expense_id: int, changes: dict) -> bool:
     # unknown commit result is never retried.
     def work(cursor):
         actor = authorize_write(cursor, access)
+        if validated_changes.get("description") is not None:
+            require_plaintext_free_text(actor["organization_id"])
         owner_user_id = get_owner_filter(actor, None)
 
         # The row is locked, so the check below uses current data.
