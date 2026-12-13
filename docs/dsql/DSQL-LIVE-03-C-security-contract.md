@@ -409,6 +409,11 @@ would add a cluster-wide kill switch and audit, not organization isolation.
 | Cost model (b) | no error found in the checked figures (4 KEKs, +8 USD for automatic rotation, 3 endpoints × AZ). Required in the joint report: option B labelled WEAKER and needing the owner's risk acceptance (not a recommendation); option A needs one more endpoint per AZ if the runtime reads SSM Parameter Store or Secrets Manager; staging adds its own 4 KEKs when it exists; DPU per request unmeasured |
 | Production | NO-GO (unchanged) |
 
+4969976 (`dsql_dev.sh` SHA-256 `a328a37c…87d31c1a`) closes R1–R3: a trail must
+be multi-Region, logging, with all management events and no KMS exclusion
+(basic or unnarrowed advanced selector); xtrace stops the script; the CI plan
+uses `StringEquals`. Accepted; every error path fails closed.
+
 ## 8. Findings
 
 | Sev. | Id | Finding | State |
