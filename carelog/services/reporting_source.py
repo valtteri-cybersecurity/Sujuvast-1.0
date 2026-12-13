@@ -2,6 +2,8 @@ from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
+import psycopg
+
 from carelog.database.postgres_connection import get_postgres_connection
 from carelog.database.repositories.select_expense_report_rows import select_expense_report_rows
 from carelog.database.repositories.select_visit_report_rows import select_visit_report_rows
@@ -53,8 +55,13 @@ class PostgresReportDataSource:
         connection = get_postgres_connection()
         cursor = None
         try:
+            # One read-only snapshot for the authorization and every period.
+            # psycopg starts the transaction with BEGIN ISOLATION LEVEL
+            # REPEATABLE READ READ ONLY; Aurora DSQL has no SET TRANSACTION
+            # (DSQL-ARCH-02 F8).
+            connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            connection.read_only = True
             cursor = connection.cursor()
-            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             actor = authorize_read(cursor, self.access)
             owner_user_id = get_owner_filter(actor, None)
             results = []

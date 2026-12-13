@@ -2,6 +2,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from unittest.mock import Mock
 
+import psycopg
 import pytest
 
 from carelog.reporting.engine import ReportEngine
@@ -187,7 +188,11 @@ def test_source_authorizes_and_uses_same_read_snapshot(monkeypatch, role, owner)
     connection, calls, visits, expenses = install_source(monkeypatch, role)
     result = ReportEngine(make_source()).generate(request())
     cursor = connection.cursor.return_value
-    cursor.execute.assert_called_once_with("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    # The snapshot mode is set on the connection before its first statement
+    # (psycopg sends it with BEGIN); no SET TRANSACTION statement is sent.
+    cursor.execute.assert_not_called()
+    assert connection.isolation_level == psycopg.IsolationLevel.REPEATABLE_READ
+    assert connection.read_only is True
     assert calls == ["authorize", "visits", "expenses"]
     # The organization of the access is the first value after the cursor
     assert visits.call_args.args[1] == ORGANIZATION_ID
@@ -282,9 +287,9 @@ def test_multiple_reports_share_one_authorized_snapshot(monkeypatch):
     )
     assert len(results) == 2
     assert calls == ["authorize", "visits", "expenses", "visits", "expenses"]
-    connection.cursor.return_value.execute.assert_called_once_with(
-        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-    )
+    connection.cursor.return_value.execute.assert_not_called()
+    assert connection.isolation_level == psycopg.IsolationLevel.REPEATABLE_READ
+    assert connection.read_only is True
     assert visits.call_count == 2
     assert expenses.call_count == 2
     connection.close.assert_called_once()

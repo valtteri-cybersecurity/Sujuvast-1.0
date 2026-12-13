@@ -288,6 +288,13 @@ VISIT_DAY_CASES = [
 ]
 
 
+TRANSACTION_MODE_QUERY = (
+    "SELECT current_setting('transaction_isolation'), "
+    "current_setting('transaction_read_only')"
+)
+READ_ONLY_SNAPSHOT_MODE = "TRANSACTION repeatable read READ ONLY on"
+
+
 class StatementLog:
     # The connections that the report data source opened and the SQL
     # statements that it ran
@@ -373,6 +380,15 @@ def report_db(migrated_cursor, connect_to_test_postgres, monkeypatch, statement_
 
     class CountingCursor(psycopg.Cursor):
         def execute(self, query, params=None, **kwargs):
+            # At the start of a transaction the server's own report of the
+            # transaction mode is logged first: the data source sets it on
+            # the connection, so psycopg sends it with BEGIN (F8).
+            if self.connection.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
+                super().execute(TRANSACTION_MODE_QUERY)
+                isolation, read_only = self.fetchone()
+                statement_log.statements.append(
+                    "TRANSACTION " + isolation + " READ ONLY " + read_only
+                )
             statement_log.statements.append(query)
             return super().execute(query, params, **kwargs)
 
@@ -1736,9 +1752,10 @@ def test_request_runs_in_one_read_only_snapshot_transaction(
         get_json(client, url, params)
 
     assert statement_log.connections == 1
-    assert statement_log.statements[0] == (
-        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-    )
+    assert statement_log.statements[0] == READ_ONLY_SNAPSHOT_MODE
+    # No SET TRANSACTION statement: Aurora DSQL does not have it
+    for statement in statement_log.statements:
+        assert "SET TRANSACTION" not in statement.upper()
 
 
 @pytest.mark.parametrize("url, params", ENDPOINT_CASES)
