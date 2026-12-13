@@ -86,11 +86,13 @@ Without `CARELOG_TEST_PG_USER` the database tests are skipped, so check that the
 
 Every test gets its own copy of a template database, which is migrated once per run with the same migration code as production. GitHub Actions runs the whole suite against PostgreSQL 16 on every push and pull request.
 
-The suite can optionally run in parallel with pytest-xdist on the same test server. This is not the default and GitHub Actions does not use it:
+The suite can optionally run in parallel with pytest-xdist on the same test server. This is not the default locally:
 
 ```bash
 python -m pytest -n N -q -rs
 ```
+
+GitHub Actions runs the suite with four workers on a disposable server with `max_connections=200`, lists the 50 slowest tests, and then runs the leftover audit as a separate sequential step, also after test failures. The pytest step is interrupted after 280 minutes and then fails; the job limit of 300 minutes is temporary.
 
 Every worker builds its own template, so memory use and connections grow with N (each worker may open about 24 connections; the default `max_connections` of 100 allows 4 workers). A test checks this headroom. Under `-n`, a refused test server shows as errors with the reason; rerun sequentially for the single exit message. After a parallel run you can check that no temporary databases or accounts are left, in a separate sequential command: `python -m pytest tests/test_parallel_isolation.py --audit-test-server-leftovers`.
 
