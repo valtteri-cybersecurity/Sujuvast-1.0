@@ -241,6 +241,14 @@ LOW: replace the name-based exclusion of `protect`/`reveal` by an explicit
 allow list of known false-positive call sites; let the gate find client
 field AAD identifiers in the whole package, not only in a fixed file list.
 
+B's b8ec627 closes both LOW items (exact allow list of two
+`DatabaseSecret.reveal` call sites; the gate scans the whole package for the
+client person-field AAD ids). B's cda9456 (`devtools/requirements-dsql-live.txt`,
+test-only, cp312 x86_64, one hash per line): GO; the botocore set matches
+`requirements-hashes.txt`; the psycopg, psycopg-binary, typing-extensions and
+python-dotenv hashes rest on B's `--require-hashes` install (C's own download
+check was blocked in this session).
+
 OPT-11 ADR (B technical part, C security part, sent as messages, no file):
 **DEFERRED**, if reopened option C (names group + contact group), canonical
 length-prefixed encoding with a fixed field order and a group id in the AAD.
