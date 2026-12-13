@@ -678,6 +678,13 @@ of `infra_checks`; R3 the meter role reads every CloudWatch metric of the
 account (read only). Missing TotalDPU data points after runs must stop the
 gate, not count as zero.
 
+A's 1b555af and 99cb296 (owner set-up package): GO with conditions: tokens
+never printed or stored outside their file, revoked within 30 days; sandbox
+read permissions changed only by the owner; no GitHub token for C unless
+needed (then Actions read only); A's Variables write accepted. R4: B's
+Contents write token can push to any unprotected branch; only `main` and
+`development` are protected, so other branch limits rest on instructions.
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
