@@ -669,6 +669,15 @@ permission for the runtime role (its only permission stays `DbConnect`).
 The `infra_checks` exception is acceptable only as a file-specific rule that
 enforces the workflow's shape, with negative tests; owner decision via A.
 
+A's 26c01cf (DSQL-AUTO-01R: gate job, meter role, `infra_checks` exception):
+GO. Residuals: R1 the workflow and `ci_gate.py` come from the pushed commit,
+so the gate guards against accidents, not against a pusher who changes them
+(hard limits: IAM, A's daily DPU check, switching CI off); R2 runtime and
+meter roles share one OIDC subject, so job separation rests on the text check
+of `infra_checks`; R3 the meter role reads every CloudWatch metric of the
+account (read only). Missing TotalDPU data points after runs must stop the
+gate, not count as zero.
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
