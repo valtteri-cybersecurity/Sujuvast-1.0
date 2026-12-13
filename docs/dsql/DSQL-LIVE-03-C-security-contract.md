@@ -632,6 +632,14 @@ A's 311fbad adds the read-only STATE-SCHEMA check (CREATE on `live_smoke`:
 migrator yes, runtime no) and a rollback recovery note: GO; script SHA-256
 `4eda1a35…c1d282`, bundle `eae9d5bb…39b4b567` (replaces `5bfdb34d…`).
 
+A's a3c45ad (FIX-03, `bool_list` for `t`/`true` and `f`/`false`, malformed
+input invalid): GO after M2. M2 (MEDIUM, present since d9ec9ac, missed in
+C's earlier review): the TT-01 `case` joins the refusal text (which holds a
+colon) and the membership answer, so `*:*42704*` matches a refusal of the SET
+itself and passes a runtime role that is an audit-admin member. The two
+conditions must be evaluated separately, with a test for SET 42704 and
+member true giving FAIL.
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
