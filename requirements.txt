@@ -18,7 +18,7 @@ argon2-cffi-bindings==26.2.0
 
 # Parallel test runs (SEC-V1-04-00). Used only by the tests and installed with
 # the rest of this file, like pytest. pytest-xdist stays inactive unless -n is
-# passed; the default pytest run and CI stay sequential.
+# passed; the default local run stays sequential, CI passes -n 4.
 # execnet is the only dependency of pytest-xdist besides pytest. Pinned for
 # reproducible installs.
 pytest-xdist==3.8.0
