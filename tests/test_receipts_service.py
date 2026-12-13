@@ -553,3 +553,91 @@ def test_files_of_other_workers_cannot_be_reached(world, open_gate):
             receipts.put_receipt_file(access, world.protection, expense_id, png_bytes())
         with pytest.raises(ReceiptNotFoundError):
             receipts.delete_receipt_file(access, expense_id)
+
+
+class KnownKeysCursor(FakeSweepCursor):
+    def __init__(self, known):
+        super().__init__()
+        self.known = known
+        self.parameters = None
+
+    def execute(self, statement, parameters=None):
+        self.statements.append(statement)
+        self.parameters = parameters
+
+    def fetchall(self):
+        rows = []
+        for key in self.parameters:
+            if key in self.known:
+                rows.append((key,))
+        return rows
+
+
+class KnownKeysConnection(FakeSweepConnection):
+    def __init__(self, known):
+        super().__init__()
+        self.known = known
+
+    def cursor(self):
+        cursor = KnownKeysCursor(self.known)
+        self.cursors.append(cursor)
+        return cursor
+
+
+def test_orphan_objects_are_removed_after_their_age(tmp_path, monkeypatch):
+    # A's L3: an object that no row names, older than the cut, is removed
+    root = tmp_path / "objects"
+    root.mkdir(mode=0o700)
+    os.chmod(root, 0o700)
+    storage = LocalReceiptStorage(root, {"CARELOG_ENV": "test"})
+
+    keys = []
+    index = 0
+    while index < 4:
+        key = ("%02x" % index) * 32
+        storage.put_new(key, b"sealed")
+        keys.append(key)
+        index = index + 1
+    old_time = datetime.now(timezone.utc).timestamp() - 48 * 3600
+    for key in keys[0:3]:
+        os.utime(root / key[0:2] / key, (old_time, old_time))
+
+    known = {keys[1]}
+    connection = KnownKeysConnection(known)
+
+    def application_connection():
+        return connection
+
+    monkeypatch.setattr("carelog.services.receipts.get_postgres_connection", application_connection)
+    result = receipts.sweep_orphan_objects(storage, limit=10)
+
+    # keys[0] and keys[2]: old orphans; keys[1]: has a row; keys[3]: young
+    assert result == {"removed": 2, "next_after": None}
+    assert storage.list_keys(limit=10) == [keys[1], keys[3]]
+    assert connection.closed is True
+
+
+def test_orphan_sweep_goes_page_by_page(tmp_path, monkeypatch):
+    root = tmp_path / "objects"
+    root.mkdir(mode=0o700)
+    os.chmod(root, 0o700)
+    storage = LocalReceiptStorage(root, {"CARELOG_ENV": "test"})
+    keys = []
+    index = 0
+    while index < 3:
+        key = ("%02x" % (index + 16)) * 32
+        storage.put_new(key, b"sealed")
+        keys.append(key)
+        index = index + 1
+
+    def application_connection():
+        return KnownKeysConnection(set(keys))
+
+    monkeypatch.setattr("carelog.services.receipts.get_postgres_connection", application_connection)
+    first = receipts.sweep_orphan_objects(storage, limit=2)
+    assert first == {"removed": 0, "next_after": keys[1]}
+    second = receipts.sweep_orphan_objects(storage, after=first["next_after"], limit=2)
+    assert second == {"removed": 0, "next_after": None}
+    assert receipts.sweep_orphan_objects(storage, after=keys[2], limit=2) == {
+        "removed": 0, "next_after": None,
+    }

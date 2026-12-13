@@ -904,6 +904,7 @@ TIME_USES = {
     },
     SVC + "receipts.py": {
         "sweep_receipt_files": [("datetime.now", 1, "CLEANUP", "age cut of the sweep of unfinished receipt uploads; no access or session decision")],
+        "sweep_orphan_objects": [("datetime.now", 1, "CLEANUP", "age cut of the sweep of receipt objects without a row; no access or session decision")],
     },
     SVC + "expenses.py": {
         "validate_expense_date": [("datetime.now", 1, "BUSINESS", "business date check")],

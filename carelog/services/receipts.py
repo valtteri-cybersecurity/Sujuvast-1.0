@@ -91,6 +91,10 @@ DEFAULT_PAGE_SIZE = 20
 
 # Pending uploads older than this are swept.
 PENDING_UPLOAD_AGE = timedelta(hours=1)
+# Objects without any row are removed only after this age (A's L3): an
+# upload writes its row before its object, so a young object may still get
+# its row.
+ORPHAN_OBJECT_AGE = timedelta(hours=24)
 MAX_SWEEP_BATCH = 100
 
 NOT_FOUND_ERROR = "Receipt not found"
@@ -856,3 +860,54 @@ def sweep_receipt_files(storage, now: datetime | None = None,
         connection.close()
 
     return removed
+
+
+def sweep_orphan_objects(storage, after: str | None = None, now: datetime | None = None,
+                         limit: int = MAX_SWEEP_BATCH) -> dict:
+    """Remove stored objects that no attachment row names (A's L3).
+
+    An object can lose its row when the process stops after the object was
+    written and the sweeper then removed the old pending row. One bounded
+    page of keys after the given key; returns {"removed", "next_after"} so a
+    caller can go on page by page. Objects younger than ORPHAN_OBJECT_AGE
+    stay. Runs on the application runtime connection like
+    sweep_receipt_files.
+    """
+    if type(limit) is not int or limit < 1 or limit > MAX_SWEEP_BATCH:
+        raise InputValidationError(PAGE_ERROR)
+    if now is None:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+    cut = now - ORPHAN_OBJECT_AGE
+
+    keys = storage.list_keys(after=after, limit=limit)
+    if len(keys) == 0:
+        return {"removed": 0, "next_after": None}
+
+    connection = get_postgres_connection()
+    try:
+        with connection.cursor() as cursor:
+            known = receipt_records.select_known_storage_keys(cursor, keys)
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+    removed = 0
+    for key in keys:
+        if key in known:
+            continue
+        try:
+            if storage.stored_at(key) >= cut:
+                continue
+            storage.delete(key)
+        except ReceiptStorageError:
+            LOGGER.warning("receipt_orphan_sweep_failed")
+            continue
+        removed = removed + 1
+
+    next_after = None
+    if len(keys) == limit:
+        next_after = keys[len(keys) - 1]
+    return {"removed": removed, "next_after": next_after}

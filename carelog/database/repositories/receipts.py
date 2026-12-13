@@ -512,3 +512,23 @@ def delete_swept_attachment(cursor: Cursor, organization_id: int, attachment_id:
         (organization_id, attachment_id),
     )
     return cursor.rowcount == 1
+
+
+def select_known_storage_keys(cursor: Cursor, storage_keys: list) -> set:
+    # The keys of the given list that have an attachment row in any state
+    # and any organization (the orphan sweep). A bounded list; the statement
+    # text is built from placeholders only.
+    if len(storage_keys) == 0:
+        return set()
+    placeholders = []
+    for key in storage_keys:
+        placeholders.append("%s")
+    cursor.execute(
+        "SELECT storage_key FROM expense_attachments WHERE storage_key IN ("
+        + ", ".join(placeholders) + ")",
+        storage_keys,
+    )
+    known = set()
+    for row in cursor.fetchall():
+        known.add(row[0])
+    return known

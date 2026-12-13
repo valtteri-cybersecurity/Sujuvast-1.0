@@ -13,7 +13,8 @@
 #     (ReceiptObjectExistsError). A replacement is a new key.
 #   - read refuses an object above the largest possible object size.
 #   - delete of a missing key is not an error (the sweeper may run twice).
-#   - list_keys gives keys in order, in bounded pages, for the orphan sweep.
+#   - list_keys gives keys in order, in bounded pages, and stored_at the
+#     write time of an object, for the orphan sweep.
 #   - Error messages are fixed and never hold a key, a path or content.
 #
 # LocalReceiptStorage is for development and tests only: it refuses to start
@@ -24,6 +25,7 @@
 import os
 import secrets
 import stat
+from datetime import datetime, timezone
 from pathlib import Path
 
 from carelog.config.errors import ConfigurationError
@@ -191,6 +193,18 @@ class LocalReceiptStorage:
             return
         sync_directory(directory)
 
+    def stored_at(self, key: str) -> datetime:
+        """Return when the object was written (UTC, without a time zone)."""
+        check_storage_key(key)
+        path = self._directory(key, create=False) / key
+        try:
+            status = os.lstat(path)
+        except FileNotFoundError:
+            raise ReceiptObjectMissingError(OBJECT_MISSING_ERROR) from None
+        if not stat.S_ISREG(status.st_mode):
+            raise ReceiptStorageError(OBJECT_MISSING_ERROR)
+        return datetime.fromtimestamp(status.st_mtime, timezone.utc).replace(tzinfo=None)
+
     def list_keys(self, after: str | None = None, limit: int = 100) -> list[str]:
         """Return up to limit stored keys greater than after, in order."""
         check_list_arguments(after, limit)
@@ -244,6 +258,9 @@ class UnavailableReceiptStorage:
     def delete(self, key: str) -> None:
         raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
 
+    def stored_at(self, key: str) -> datetime:
+        raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
+
     def list_keys(self, after: str | None = None, limit: int = 100) -> list[str]:
         raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
 
@@ -287,6 +304,11 @@ class S3ReceiptStorage:
         raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
 
     def delete(self, key: str) -> None:
+        check_storage_key(key)
+        raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
+
+    def stored_at(self, key: str) -> datetime:
+        # HeadObject LastModified when wired
         check_storage_key(key)
         raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
 
