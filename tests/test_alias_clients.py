@@ -635,6 +635,90 @@ def test_restore_is_admin_only_and_scoped_to_the_organization(database):
         alias_clients.restore_alias_client(access(), client_id, components)
 
 
+def test_an_archived_client_cannot_be_renamed_until_it_is_restored(database):
+    store = FakeStore()
+    protector = ConnectionWatchingProtector({"open": 0})
+    components = build_test_components(protector=protector, store=store)
+    client_id = alias_clients.add_alias_client(
+        access(), {"nickname": "Hilma"}, components
+    )
+    assert alias_clients.archive_alias_client(access(), client_id, components)
+    protect_calls = len(protector.open_at_protect)
+    written = len(store.written)
+
+    # Not found, as a missing client, and no key service call is made.
+    assert alias_clients.update_alias_client(
+        access(), client_id, {"nickname": "Uusi"}, components
+    ) is False
+    assert len(protector.open_at_protect) == protect_calls
+    assert len(store.written) == written
+    read = alias_clients.get_alias_client(access(), client_id, components)
+    assert read == {"id": client_id, "nickname": "Hilma", "archived": True}
+
+    # After a restore the same rename works again.
+    assert alias_clients.restore_alias_client(access(), client_id, components)
+    assert alias_clients.update_alias_client(
+        access(), client_id, {"nickname": "Uusi"}, components
+    )
+    read = alias_clients.get_alias_client(access(), client_id, components)
+    assert read == {"id": client_id, "nickname": "Uusi", "archived": False}
+
+
+class ArchivingStore(FakeStore):
+    """Another request archives the client between the read and the write."""
+
+    def select(self, cursor, *, organization_id, client_id, for_update=False):
+        row = super().select(
+            cursor, organization_id=organization_id, client_id=client_id
+        )
+        if for_update and row is not None:
+            row["archived_at"] = "archived"
+        return row
+
+
+def test_a_client_archived_before_the_write_is_not_renamed(database):
+    store = ArchivingStore()
+    components = build_test_components(store=store)
+    client_id = alias_clients.add_alias_client(
+        access(), {"nickname": "Hilma"}, components
+    )
+    written = len(store.written)
+    revision = store.rows[(ORGANIZATION_ID, client_id)]["revision"]
+
+    assert alias_clients.update_alias_client(
+        access(), client_id, {"nickname": "Uusi"}, components
+    ) is False
+    assert len(store.written) == written
+    assert store.rows[(ORGANIZATION_ID, client_id)]["revision"] == revision
+    read = alias_clients.get_alias_client(access(), client_id, components)
+    assert read == {"id": client_id, "nickname": "Hilma", "archived": True}
+
+
+def test_the_store_does_not_rename_an_archived_client():
+    store = FakeStore()
+    store.insert(
+        None,
+        organization_id=ORGANIZATION_ID,
+        actor_id=USER_ID,
+        client_id=5,
+        revision=1,
+        protected=build_protected_nickname(),
+    )
+    assert store.archive(
+        None, organization_id=ORGANIZATION_ID, actor_id=USER_ID, client_id=5
+    )
+
+    assert not store.update(
+        None,
+        organization_id=ORGANIZATION_ID,
+        actor_id=USER_ID,
+        client_id=5,
+        revision=2,
+        protected=build_protected_nickname(lookup_digest=b"u" * 32),
+    )
+    assert store.rows[(ORGANIZATION_ID, 5)]["revision"] == 1
+
+
 def test_lists_are_bounded_pages_by_id(database):
     components = build_test_components()
     ids = []

@@ -86,6 +86,31 @@ def test_the_alias_contract_holds_only_id_nickname_and_archived(
     assert missing.json() == {"detail": "Client not found"}
 
 
+def test_an_archived_client_is_a_404_on_rename_until_restored(
+    monkeypatch, api_client, as_user, database
+):
+    use_components(monkeypatch, build_test_components())
+
+    with as_user(USER_ID):
+        created = api_client.post("/api/v1/alias-clients", json={"nickname": CANARY})
+        path = "/api/v1/alias-clients/" + str(created.json()["id"])
+        archived = api_client.post(path + "/archive")
+        refused = api_client.patch(path, json={"nickname": "Uusi"})
+        unchanged = api_client.get(path)
+        restored = api_client.post(path + "/restore")
+        renamed = api_client.patch(path, json={"nickname": "Uusi"})
+        read = api_client.get(path)
+
+    assert archived.status_code == 204
+    assert refused.status_code == 404
+    assert refused.json() == {"detail": "Client not found"}
+    assert unchanged.json()["nickname"] == CANARY
+    assert unchanged.json()["archived"] is True
+    assert restored.status_code == 204
+    assert renamed.status_code == 204
+    assert read.json()["nickname"] == "Uusi"
+
+
 @pytest.mark.parametrize(
     "body",
     [

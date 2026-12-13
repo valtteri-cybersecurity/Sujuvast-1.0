@@ -138,6 +138,9 @@ class FakeStore:
         row = self.rows.get((organization_id, client_id))
         if row is None:
             return False
+        # As update_alias_nickname: an archived client is not changed.
+        if row["archived_at"] is not None:
+            return False
         self._refuse_taken(organization_id, client_id, protected)
         self.written.append(protected)
         row["revision"] = revision

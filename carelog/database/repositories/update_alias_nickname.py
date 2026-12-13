@@ -10,8 +10,9 @@ def update_alias_nickname(
     sealed: dict,
 ) -> bool:
     # The new envelope and digest replace the old ones only if the stored
-    # revision is the one before the new one (optimistic check). A taken
-    # digest raises UniqueViolation.
+    # revision is the one before the new one (optimistic check). An archived
+    # client is not changed, as in update_client. A taken digest raises
+    # UniqueViolation.
     cursor.execute(
         """
         UPDATE clients
@@ -28,6 +29,7 @@ def update_alias_nickname(
         WHERE id = %s
         AND organization_id = %s
         AND profile_type = 'alias'
+        AND archived_at IS NULL
         AND nickname_revision = %s
         """,
         (

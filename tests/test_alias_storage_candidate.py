@@ -178,6 +178,65 @@ def test_an_archived_nickname_stays_reserved_and_restores(alias_database):
     assert len(alias_clients.get_alias_clients(alias_database.access(), shared)) == 1
 
 
+def test_an_archived_client_is_not_renamed_until_restored(alias_database):
+    store = PostgresAliasClientStore()
+    cursor = alias_database.cursor
+    organization_id = alias_database.organization_id
+    admin = alias_database.users["admin"]
+    client_id = store.reserve_client_id(cursor)
+    protected = build_protected_nickname()
+    store.insert(
+        cursor,
+        organization_id=organization_id,
+        actor_id=admin,
+        client_id=client_id,
+        revision=1,
+        protected=protected,
+    )
+    assert store.archive(
+        cursor, organization_id=organization_id, actor_id=admin, client_id=client_id
+    )
+
+    # The repository refuses the archived row, as update_client does.
+    assert not store.update(
+        cursor,
+        organization_id=organization_id,
+        actor_id=admin,
+        client_id=client_id,
+        revision=2,
+        protected=build_protected_nickname(lookup_digest=b"u" * 32),
+    )
+    row = store.select(cursor, organization_id=organization_id, client_id=client_id)
+    assert row["protected_nickname"] == protected
+    assert row["revision"] == 1
+
+    assert store.restore(
+        cursor, organization_id=organization_id, actor_id=admin, client_id=client_id
+    )
+    assert store.update(
+        cursor,
+        organization_id=organization_id,
+        actor_id=admin,
+        client_id=client_id,
+        revision=2,
+        protected=build_protected_nickname(lookup_digest=b"u" * 32),
+    )
+
+
+def test_the_service_does_not_rename_an_archived_client(alias_database):
+    shared = components()
+    client_id = alias_clients.add_alias_client(
+        alias_database.access(), {"nickname": "Hilma"}, shared
+    )
+    assert alias_clients.archive_alias_client(alias_database.access(), client_id, shared)
+
+    assert alias_clients.update_alias_client(
+        alias_database.access(), client_id, {"nickname": "Uusi"}, shared
+    ) is False
+    read = alias_clients.get_alias_client(alias_database.access(), client_id, shared)
+    assert read == {"id": client_id, "nickname": "Hilma", "archived": True}
+
+
 def test_two_concurrent_creates_store_one_client(alias_database):
     shared = components()
 

@@ -217,6 +217,10 @@ def _prepare(
             )
             if row is None:
                 return {"found": False}
+            # An archived client cannot be renamed, as in update_client: it
+            # is not found, and no key service is called for it.
+            if row["archived_at"] is not None:
+                return {"found": False}
             revision = row["revision"] + 1
 
     finally:
@@ -423,6 +427,9 @@ def update_alias_client(
             for_update=True,
         )
         if row is None:
+            return False
+        # Archived between the read and this write: not found either.
+        if row["archived_at"] is not None:
             return False
 
         # Another change came between the read and this write: the envelope
