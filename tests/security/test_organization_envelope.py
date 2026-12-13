@@ -1365,7 +1365,12 @@ def test_only_the_known_modules_use_seal_field():
 
 # The modules that may call seal_organization_field (version 2). Every new
 # caller is a new way to write version 2 data and needs a review.
-SEAL_ORGANIZATION_FIELD_CALLERS = ("carelog/security/envelope_reseal.py",)
+# RECEIPT-02: the receipt protection facade seals the receipt details
+# (EXPENSE_RECEIPT_DETAILS); it checks the write gate first itself.
+SEAL_ORGANIZATION_FIELD_CALLERS = (
+    "carelog/security/envelope_reseal.py",
+    "carelog/security/receipt_protection.py",
+)
 
 
 def name_users(path, wanted):
