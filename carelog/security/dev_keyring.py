@@ -248,7 +248,7 @@ def wrap_with_key(
     # of calls per key (NIST gives 2**32). This long-lived key is not counted
     # or rotated automatically, which is acceptable for development use only.
     nonce = secrets.token_bytes(NONCE_BYTE_LENGTH)
-    aad = _build_wrap_aad(key, context.scope_id)
+    aad = _build_wrap_aad(key, context)
     cipher = AESGCM(key.key_bytes)
     ciphertext_and_tag = cipher.encrypt(nonce, plaintext_key, aad)
 
@@ -268,8 +268,9 @@ def unwrap_with_keyring(
     if key.key_state not in USABLE_KEY_STATES:
         raise KeyUnavailableError(KEY_NOT_AVAILABLE_ERROR)
 
-    # Another scope builds other AAD bytes, so decryption then fails.
-    return _decrypt_data_key(key, wrapped.wrapped_key, context.scope_id)
+    # Another scope or organization builds other AAD bytes, so decryption
+    # then fails.
+    return _decrypt_data_key(key, wrapped.wrapped_key, context)
 
 
 def unwrap_for_rewrap(
@@ -290,7 +291,7 @@ def unwrap_for_rewrap(
     if not is_allowed:
         raise KeyUnavailableError(KEY_NOT_AVAILABLE_ERROR)
 
-    return _decrypt_data_key(key, wrapped.wrapped_key, context.scope_id)
+    return _decrypt_data_key(key, wrapped.wrapped_key, context)
 
 
 def _find_wrapping_key(
@@ -372,7 +373,7 @@ def _check_active_epochs(keys: tuple[DevKey, ...]) -> None:
                 raise ValueError(KEYS_VALUE_ERROR)
 
 
-def _build_wrap_aad(key: DevKey, scope_id: bytes) -> bytes:
+def _build_wrap_aad(key: DevKey, context: KeyContext) -> bytes:
     """Return the data that ties a wrapped key to its key and context."""
     # The "|" separator cannot occur in any of the parts, so two different
     # sets of values can never produce the same bytes. The raw scope bytes
@@ -383,13 +384,18 @@ def _build_wrap_aad(key: DevKey, scope_id: bytes) -> bytes:
         key.kek_id,
         str(key.kek_version),
         key.key_purpose,
-        scope_id.hex(),
+        context.scope_id.hex(),
     ]
+    # SEC-V1-05: the organization of AAD version 2 is bound only when it is
+    # set, so every key wrapped without one keeps exactly its old AAD. A
+    # seventh part can never equal six parts.
+    if context.organization_id is not None:
+        parts.append("organization=" + str(context.organization_id))
     return "|".join(parts).encode("ascii")
 
 
 def _decrypt_data_key(
-    key: DevKey, wrapped_key: bytes, scope_id: bytes
+    key: DevKey, wrapped_key: bytes, context: KeyContext
 ) -> bytes:
     """Decrypt a wrapped data key or reject it."""
     if len(wrapped_key) != WRAPPED_KEY_BYTE_LENGTH:
@@ -397,7 +403,7 @@ def _decrypt_data_key(
 
     nonce = wrapped_key[:NONCE_BYTE_LENGTH]
     ciphertext_and_tag = wrapped_key[NONCE_BYTE_LENGTH:]
-    aad = _build_wrap_aad(key, scope_id)
+    aad = _build_wrap_aad(key, context)
 
     plaintext_key = None
     try:

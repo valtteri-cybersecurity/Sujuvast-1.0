@@ -17,13 +17,22 @@ an approved key with the separately authorized rewrap, and then resealed.
 The protocol is the same as in key_rotation.py: read, build a new envelope,
 verify it independently and commit with compare-and-swap. A repeated or
 discarded attempt always uses a new data key.
+
+AAD version 2 (SEC-V1-05): the trusted location decides the version. A value
+with a binding is opened and sealed again with open_organization_field and
+seal_organization_field and the same binding, so the record, the revision and
+the binding stay the same. A stored envelope of the other version is refused
+by read_checked_envelope.
 """
 
 from dataclasses import dataclass
 
 from carelog.security.aad import DEK_ID_BYTE_LENGTH
+from carelog.security.envelope import EncryptedEnvelope
 from carelog.security.envelope import open_field
+from carelog.security.envelope import open_organization_field
 from carelog.security.envelope import seal_field
+from carelog.security.envelope import seal_organization_field
 from carelog.security.key_management import RuntimeKeyProvider
 from carelog.security.key_management import WrappedDataKey
 from carelog.security.key_management import check_wrapped_data_key
@@ -92,22 +101,7 @@ def reseal_stored_envelope(
         return OUTCOME_CONFLICT
 
     # The plaintext is a local value of this call only.
-    plaintext = open_field(
-        reader,
-        stored.envelope,
-        scope_id=location.scope_id,
-        field=location.field,
-        record_id=location.record_id,
-        revision=task.revision,
-    )
-    candidate = seal_field(
-        sealer,
-        scope_id=location.scope_id,
-        field=location.field,
-        record_id=location.record_id,
-        revision=task.revision,
-        plaintext=plaintext,
-    )
+    candidate = _reseal(reader, sealer, stored.envelope, location, task.revision)
     require_verified(verifier, candidate, location, task.revision)
 
     return commit_envelope(
@@ -116,6 +110,52 @@ def reseal_stored_envelope(
         expected_generation=task.expected_generation,
         expected_wrapped=task.expected_wrapped,
         new_envelope=candidate,
+    )
+
+
+def _reseal(
+    reader: RuntimeKeyProvider,
+    sealer: RuntimeKeyProvider,
+    envelope: EncryptedEnvelope,
+    location: FieldLocation,
+    revision: int,
+) -> EncryptedEnvelope:
+    """Open the value and seal it again in the version of its location."""
+    if location.binding is None:
+        plaintext = open_field(
+            reader,
+            envelope,
+            scope_id=location.scope_id,
+            field=location.field,
+            record_id=location.record_id,
+            revision=revision,
+        )
+        return seal_field(
+            sealer,
+            scope_id=location.scope_id,
+            field=location.field,
+            record_id=location.record_id,
+            revision=revision,
+            plaintext=plaintext,
+        )
+
+    plaintext = open_organization_field(
+        reader,
+        envelope,
+        scope_id=location.scope_id,
+        field=location.field,
+        record_id=location.record_id,
+        revision=revision,
+        binding=location.binding,
+    )
+    return seal_organization_field(
+        sealer,
+        scope_id=location.scope_id,
+        field=location.field,
+        record_id=location.record_id,
+        revision=revision,
+        binding=location.binding,
+        plaintext=plaintext,
     )
 
 

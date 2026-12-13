@@ -23,6 +23,14 @@ Error contract:
     KeyUnavailableError     a key or the key provider cannot be used
 
 A service must give the same generic response for the last two.
+
+AAD versions (SEC-V1-05). seal_field and open_field handle version 1 only.
+seal_organization_field and open_organization_field handle version 2 only and
+always need an OrganizationBinding; their key context carries the organization
+id. Each opener refuses an envelope of the other version with
+EncryptedDataError before any key provider call. The version is chosen by the
+caller's trusted context, never by stored data, and a failure is never retried
+with another version. Nothing falls back to clear text.
 """
 
 import secrets
@@ -32,7 +40,10 @@ from dataclasses import field as dataclass_field
 from carelog.security.aad import DEK_ID_BYTE_LENGTH
 from carelog.security.aad import DEK_ID_TYPE_ERROR
 from carelog.security.aad import DEK_ID_VALUE_ERROR
+from carelog.security.aad import OrganizationBinding
 from carelog.security.aad import build_field_aad
+from carelog.security.aad import build_organization_field_aad
+from carelog.security.aad import check_organization_binding
 from carelog.security.aead import MAX_PLAINTEXT_BYTE_LENGTH
 from carelog.security.aead import PLAINTEXT_LENGTH_ERROR
 from carelog.security.aead import PLAINTEXT_TYPE_ERROR
@@ -51,10 +62,14 @@ from carelog.security.key_management import key_purpose_for_id
 from carelog.security.key_management import unwrap_checked_data_key
 from carelog.security.key_management import wrapped_data_key_from_storage
 
-# The only AAD version that is written and read. A new version must be added
+# The AAD version of seal_field and open_field. A new version must be added
 # explicitly, together with its own way to build the AAD. A stored value is
 # never tried with another version after a failure.
 ENVELOPE_AAD_VERSION = 1
+# The AAD version of seal_organization_field and open_organization_field.
+ORGANIZATION_ENVELOPE_AAD_VERSION = 2
+# Exactly these versions can be stored. Every other value is refused.
+SUPPORTED_AAD_VERSIONS = (ENVELOPE_AAD_VERSION, ORGANIZATION_ENVELOPE_AAD_VERSION)
 
 # A field is a (purpose id, resource id, field id) tuple, see aad.py.
 FIELD_PART_COUNT = 3
@@ -194,9 +209,12 @@ def open_field(
     """Return the plaintext of an authentic envelope or raise an error.
 
     The envelope and the expected context are checked before the provider is
-    asked to unwrap the data key. Every call unwraps the key again.
+    asked to unwrap the data key. Every call unwraps the key again. Only an
+    envelope of AAD version 1 is opened; version 2 needs
+    open_organization_field.
     """
     _check_envelope(envelope)
+    _check_envelope_version(envelope, ENVELOPE_AAD_VERSION)
     _check_field_shape(field)
 
     aad = _build_envelope_aad(
@@ -210,6 +228,129 @@ def open_field(
 
     # Plaintext is returned only if the authentication succeeds.
     return decrypt_bytes(plaintext_key, envelope.payload, aad)
+
+
+def seal_organization_field(
+    provider: RuntimeKeyProvider,
+    *,
+    scope_id: bytes,
+    field: tuple[int, int, int],
+    record_id: int,
+    revision: int,
+    binding: OrganizationBinding,
+    plaintext: bytes,
+) -> EncryptedEnvelope:
+    """Encrypt one field value of an organization with a new data key.
+
+    AAD version 2: the organization, the client, the profile type and the
+    blind index of the binding are authenticated, and the key context carries
+    the organization id. All input is checked before the provider is asked
+    for a key. Any error means that no envelope was produced.
+    """
+    _check_plaintext(plaintext)
+    _check_field_shape(field)
+    check_organization_binding(binding)
+
+    dek_id = secrets.token_bytes(DEK_ID_BYTE_LENGTH)
+    # An id of only zero bytes means that the random source is broken.
+    if dek_id == bytes(DEK_ID_BYTE_LENGTH):
+        raise KeyUnavailableError(RANDOM_SOURCE_ERROR)
+
+    # Building the AAD and the context also checks the remaining input.
+    aad = _build_organization_aad(
+        scope_id, field, record_id, revision, binding, dek_id
+    )
+    context = _build_organization_key_context(scope_id, field, binding)
+
+    generated = create_checked_data_key(provider, context=context)
+    payload = encrypt_bytes(generated.plaintext_key, plaintext, aad)
+
+    return EncryptedEnvelope(
+        aad_version=ORGANIZATION_ENVELOPE_AAD_VERSION,
+        dek_id=dek_id,
+        wrapped=generated.wrapped,
+        payload=payload,
+    )
+
+
+def open_organization_field(
+    provider: RuntimeKeyProvider,
+    envelope: EncryptedEnvelope,
+    *,
+    scope_id: bytes,
+    field: tuple[int, int, int],
+    record_id: int,
+    revision: int,
+    binding: OrganizationBinding,
+) -> bytes:
+    """Return the plaintext of an authentic version 2 envelope or raise.
+
+    The envelope, its version and the expected context are checked before the
+    provider is asked to unwrap the data key. An envelope of version 1 is
+    refused with EncryptedDataError and is never opened as version 1.
+    """
+    _check_envelope(envelope)
+    _check_envelope_version(envelope, ORGANIZATION_ENVELOPE_AAD_VERSION)
+    _check_field_shape(field)
+    check_organization_binding(binding)
+
+    aad = _build_organization_aad(
+        scope_id, field, record_id, revision, binding, envelope.dek_id
+    )
+    context = _build_organization_key_context(scope_id, field, binding)
+
+    plaintext_key = unwrap_checked_data_key(
+        provider, envelope.wrapped, context=context
+    )
+
+    # Plaintext is returned only if the authentication succeeds.
+    return decrypt_bytes(plaintext_key, envelope.payload, aad)
+
+
+def _build_organization_aad(
+    scope_id: bytes,
+    field: tuple[int, int, int],
+    record_id: int,
+    revision: int,
+    binding: OrganizationBinding,
+    dek_id: bytes,
+) -> bytes:
+    """Return the version 2 AAD of the trusted context and the DEK id."""
+    purpose_id, resource_id, field_id = field
+
+    return build_organization_field_aad(
+        scope_id=scope_id,
+        purpose_id=purpose_id,
+        resource_id=resource_id,
+        field_id=field_id,
+        binding=binding,
+        record_id=record_id,
+        revision=revision,
+        dek_id=dek_id,
+    )
+
+
+def _build_organization_key_context(
+    scope_id: bytes, field: tuple[int, int, int], binding: OrganizationBinding
+) -> KeyContext:
+    """Return the key context of version 2, with the organization id."""
+    purpose_id = field[0]
+
+    return KeyContext(
+        scope_id=scope_id,
+        key_purpose=key_purpose_for_id(purpose_id),
+        organization_id=binding.organization_id,
+    )
+
+
+def _check_envelope_version(envelope: EncryptedEnvelope, expected: int) -> None:
+    """Raise EncryptedDataError unless the envelope has the expected version.
+
+    The version decides how the AAD is built, so a stored value of another
+    version is refused and never tried as the other version.
+    """
+    if envelope.aad_version != expected:
+        raise EncryptedDataError(REJECTED_ENVELOPE_ERROR)
 
 
 def _build_envelope_aad(
@@ -265,7 +406,7 @@ def _check_aad_version(aad_version: int) -> None:
     # Compare the exact type, because True would otherwise be equal to 1.
     if type(aad_version) is not int:
         raise TypeError(AAD_VERSION_TYPE_ERROR)
-    if aad_version != ENVELOPE_AAD_VERSION:
+    if aad_version not in SUPPORTED_AAD_VERSIONS:
         raise ValueError(AAD_VERSION_VALUE_ERROR)
 
 
