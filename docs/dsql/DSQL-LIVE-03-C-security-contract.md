@@ -658,6 +658,15 @@ approval proof would be a customized OIDC subject with `job_workflow_ref`
 pinned to a reviewed reusable workflow that verifies the owner's commit
 signature before it asks for credentials [VERIFY plan support].
 
+A's 31d4e5a (DSQL-AUTO-01: `.github/workflows/dsql-live.yml`, `bootstrap-ci`):
+GO. LOW-a: the OIDC request token is a curl argument (read the header from
+stdin). LOW-b: the CLI credential cache on an ephemeral runner, accepted.
+DPU limit: option (b), a daily `dpu-window` check by A with a recorded
+threshold and CI switched off by `bootstrap-iam` on excess; no CloudWatch
+permission for the runtime role (its only permission stays `DbConnect`).
+The `infra_checks` exception is acceptable only as a file-specific rule that
+enforces the workflow's shape, with negative tests; owner decision via A.
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
