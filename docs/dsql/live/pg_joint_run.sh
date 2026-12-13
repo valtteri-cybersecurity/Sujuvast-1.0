@@ -50,6 +50,7 @@ REQUIRED_COMMITS=(
   "c97a2026f3c9e7b6176727020784b4ec41bd2562 C F32"
   "5126822800b5e040dbb485b158a52907c5963152 C F36 matrix rows"
   "1a0b5890314200324e47bdb8f3474ec7d3525bfa C validator sources"
+  "9e4ceabac6fa29c842455dd211dd08bfd4ad17d7 C S11 test and C tip"
 )
 
 stop() {
