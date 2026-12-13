@@ -196,7 +196,39 @@ Precondition today: outbound 5432 from the owner's network (A section 5).
 | LOW | long-running backend: env credentials are not renewed | S3 renewing source, runtime role only |
 | INFO | gates (approval flag, development mode, approved cluster id, runtime identity, not under pytest), tests refuse `*.on.aws` hosts, no token on a command line | good |
 
-Full review of B's integration follows when B reports it ready.
+A followed up: S16 is met by f5b44af (rollback drops `live_smoke`, both smoke
+roles and their mappings, then proves zero rows in `pg_roles`,
+`sys.iam_pg_role_mappings` and `pg_namespace`, else STOP before IAM roles are
+deleted). Reviewed: GO; the view's column names are verified on the first run
+(a wrong name stops, never passes).
+
+### 6.1 Review of B's commits (`feature/dsql-live-database`, base 9053102)
+
+| Commit | Verdict | Conditions |
+| --- | --- | --- |
+| c70bf5a F15–F24 explicit `updated_at` | GO | on DSQL the application login can write any `updated_at` (table-wide UPDATE, no trigger): it must never feed a security, audit, sync or conflict decision; none does today |
+| f408d7e F8 snapshot via psycopg attributes | GO | the S11 static test is added on the integration base (needs f408d7e and the removal or exclusion of the dead `lock_user_administration.py`) |
+| f203628 L7 baseline runner | GO with conditions | B1 (MEDIUM): `make_table_reconciler` compares columns only, so reconcile is not security evidence; C's DSQL validator checks constraints, indexes, owners and ACLs exactly. B2: GRANT/REVOKE/default-privilege steps need ACL reconcilers; the first step revokes default EXECUTE from PUBLIC, grants come last. B3: no runtime IAM mapping before the run succeeded (S15). B4: no runtime privilege on `dsql_baseline_journal` |
+
+### 6.2 Admin connection module (`carelog/database/dsql_admin_connection.py`), rules for B
+
+1. Operator entry point only; never in the runtime import closure (C4 test).
+2. `generate_db_connect_admin_auth_token`, `ExpiresIn` ≤ 300 s, one token per
+   connection; never stored, logged, passed as an argument or in `PGPASSWORD`;
+   no PG* variable set.
+3. `sts get-caller-identity`: refuse the runtime and migrator roles and root;
+   only the owner-approved operator profile; print the ARN only.
+4. The runtime's TLS argument builder (verify-full, pinned root, TLS ≥ 1.2,
+   `gssencmode=disable`), no copy and no fallback.
+5. Gates as in the smoke tool (approval flag, development mode, same approved
+   cluster id, not under pytest); production and staging refused until the
+   release gate and a separate approval.
+6. Used only for the baseline, role and grant bootstrap and the C-15 lock-down;
+   no business DML; autocommit off, one connection, closed in `finally`.
+7. Definer functions owned by an unmapped role; admin drops its own membership
+   after the ownership transfer; the validator proves it.
+8. Tests: C4 import, identity refusals, production refusal, gate refusals, TLS
+   arguments equal to the runtime's, no token in repr or errors.
 
 ## 7. DSQL-COST-01: security review of key cost optimizations
 
@@ -230,6 +262,23 @@ own registries; never production keys.
 
 Cache model approved for 1.0: **no cross-request cache** (TTL 0); reuse only
 inside one request under the OPT-03 conditions.
+
+### 7.1 Approval of A's cost model (2026-12-13)
+
+A's model (KMS 1 USD per key and month, 20,000 free requests per month,
+3 USD per million; B's call counts per user and month: now 22, naive 16,190,
+OPT-02…05 4,166, plus OPT-11 2,106) was checked by sampling and is approved.
+The counts are B's estimates, not measurements.
+
+| A's item | Verdict |
+| --- | --- |
+| 1. OPT-02/04/05 as design rules, OPT-03 when field encryption is wired | allowed; OPT-03 with the conditions above, and no opened key shared across threads or tasks after the request |
+| 2. OPT-11 before the first encrypted business value | allowed with conditions: ADR and owner decision first; only fields always read together **and** with the same access level; one DEK per group as one message; new AAD field ids, revision binding kept |
+| 3. Application epoch rotation instead of KMS automatic rotation | allowed with conditions: interval in the ADR; rewrap checked by an independent Decrypt; old KEK disabled, not deleted, for at least the longest backup retention; tested immediate rotation on compromise |
+| 4. DSQL encryption at rest with the AWS owned key | allowed; consequence: no customer-managed key brake (O6/RV-11), so C-15 stays a production BLOCKER until RV evidence or the owner's risk acceptance |
+| 5. No KMS VPC endpoint, no CloudTrail data events, staging keys only with staging | allowed with conditions: no `aws:SourceVpce` dependence, IAM role and encryption context (organization, purpose) limit use; a management-event trail (first copy free) records KMS and `DbConnectAdmin`; staging never uses production keys |
+| 6. OPT-08 and shared DEKs | forbidden (also merged purposes and one DEK for many values) |
+| Added | OPT-10: per-user and per-organization rate limits on decrypt-heavy paths (Excel export, reports) and a zero-amount budget alert |
 
 ## 8. Findings
 
