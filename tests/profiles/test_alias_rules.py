@@ -29,6 +29,7 @@ from carelog.profiles.alias.alias_rules import NICKNAME_TYPE_ERROR
 from carelog.profiles.alias.alias_rules import NO_FIELDS_ALLOWED_ERROR
 from carelog.profiles.alias.alias_rules import OPERATION_NOT_VALIDATED_ERROR
 from carelog.profiles.alias.alias_rules import OPERATION_TYPE_ERROR
+from carelog.profiles.alias.alias_rules import VARIATION_SELECTOR_RANGES
 from carelog.profiles.alias.alias_rules import AliasValidationRules
 from carelog.profiles.alias.alias_rules import comparison_key
 from carelog.profiles.alias.alias_rules import validate_nickname
@@ -247,11 +248,69 @@ def test_blank_and_filler_characters_are_refused_anywhere(character: str) -> Non
         "\u0301\u0301",
         " \u0301 ",
         "\u20dd",  # a lone combining enclosing circle (Me)
-        "\ufe0f",  # a lone variation selector (Mn)
     ),
 )
 def test_a_value_without_a_visible_character_is_empty(value: str) -> None:
     assert nickname_refusal(value) == NICKNAME_EMPTY_ERROR
+
+
+# The first and the last code point of every variation selector range.
+VARIATION_SELECTOR_BOUNDARIES = (
+    "\u180b",
+    "\u180d",
+    "\u180f",
+    "\ufe00",
+    "\ufe0f",
+    "\U000e0100",
+    "\U000e01ef",
+)
+
+
+def test_the_variation_selector_ranges_are_exactly_as_documented() -> None:
+    assert VARIATION_SELECTOR_RANGES == (
+        (0x180B, 0x180D),
+        (0x180F, 0x180F),
+        (0xFE00, 0xFE0F),
+        (0xE0100, 0xE01EF),
+    )
+
+
+@pytest.mark.parametrize("character", VARIATION_SELECTOR_BOUNDARIES)
+def test_variation_selectors_are_refused_anywhere(character: str) -> None:
+    values = (
+        character,
+        " " + character + " ",
+        character + "Hilma",
+        "Hil" + character + "ma",
+        "Hilma" + character,
+        "  Hilma" + character + "  ",
+    )
+    for value in values:
+        assert nickname_refusal(value) == NICKNAME_CHARACTER_ERROR
+
+
+def test_a_lone_variation_selector_is_refused_not_empty() -> None:
+    # Before the selector check this was an empty value; it is refused
+    # earlier now, with the character error.
+    assert nickname_refusal("\ufe0f") == NICKNAME_CHARACTER_ERROR
+
+
+def test_a_trailing_variation_selector_never_makes_a_lookalike_nickname() -> None:
+    assert validate_nickname("Hilma") == "Hilma"
+    assert nickname_refusal("Hilma\ufe0f") == NICKNAME_CHARACTER_ERROR
+    assert nickname_refusal("Hilma\ufe0e") == NICKNAME_CHARACTER_ERROR
+
+
+def test_an_emoji_with_emoji_presentation_is_refused() -> None:
+    assert validate_nickname("Hilma \u2764") == "Hilma \u2764"
+    assert nickname_refusal("Hilma \u2764\ufe0f") == NICKNAME_CHARACTER_ERROR
+
+
+@pytest.mark.parametrize("character", ("\u180a", "\ufdff", "\ufe10"))
+def test_the_neighbours_of_the_variation_selectors_are_not_refused(
+    character: str,
+) -> None:
+    assert validate_nickname("Hilma" + character) == "Hilma" + character
 
 
 @pytest.mark.parametrize(

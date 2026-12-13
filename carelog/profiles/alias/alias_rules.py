@@ -15,6 +15,10 @@ PRIV-PROF-007 of document 20):
       stripped
     - the known blank and filler characters of BLANK_CHARACTERS are refused
       anywhere, because they look empty but are letters, symbols or marks
+    - the invisible variation selectors of VARIATION_SELECTOR_RANGES are
+      refused anywhere, so "Hilma" and "Hilma" followed by U+FE0F can never
+      be two nicknames that look the same; as a result an emoji written
+      with U+FE0F (emoji presentation) is refused too
     - the character @ is refused, also in its compatibility forms, for
       example the fullwidth and the small commercial at
     - the value is normalized to Unicode NFC (PROFILE-03C decision,
@@ -55,7 +59,8 @@ the user interface renders it.
 
 Order of the checks: (1) exact str type and a raw input of at most
 NICKNAME_MAX_INPUT_LENGTH code points; (2) forbidden categories, blank
-characters and @ on the raw input, so nothing is hidden by a later step;
+characters, variation selectors and @ on the raw input, so nothing is
+hidden by a later step;
 (3) @ on the comparison key; (4) NFC normalization; (5) stripping;
 (6) visible character, length and digits on the stripped NFC value;
 (7) reserved word on the comparison key. NFC is a canonical normalization:
@@ -140,6 +145,18 @@ BLANK_CHARACTERS = frozenset(
     }
 )
 
+# The invisible variation selectors (Mn), as inclusive ranges of code points:
+# the Mongolian free variation selectors, the variation selectors and the
+# variation selectors supplement. They only change how the character before
+# them is drawn, so a nickname with one would look the same as one without.
+# They are refused anywhere in a nickname; the uniqueness rule is unchanged.
+VARIATION_SELECTOR_RANGES = (
+    (0x180B, 0x180D),  # MONGOLIAN FREE VARIATION SELECTOR ONE..THREE
+    (0x180F, 0x180F),  # MONGOLIAN FREE VARIATION SELECTOR FOUR
+    (0xFE00, 0xFE0F),  # VARIATION SELECTOR-1..16
+    (0xE0100, 0xE01EF),  # VARIATION SELECTOR-17..256
+)
+
 # The first letter of the general categories of a visible character: letter,
 # number, punctuation and symbol.
 VISIBLE_CATEGORY_PREFIXES = ("L", "N", "P", "S")
@@ -179,6 +196,14 @@ def comparison_key(value: str) -> str:
     return "".join(kept).strip()
 
 
+def _is_variation_selector(character: str) -> bool:
+    code_point = ord(character)
+    for first, last in VARIATION_SELECTOR_RANGES:
+        if first <= code_point <= last:
+            return True
+    return False
+
+
 def _has_visible_character(value: str) -> bool:
     for character in value:
         if character in BLANK_CHARACTERS:
@@ -209,6 +234,8 @@ def validate_nickname(value: object) -> str:
         if unicodedata.category(character) in FORBIDDEN_CATEGORIES:
             _refuse(NICKNAME_CHARACTER_ERROR)
         if character in BLANK_CHARACTERS:
+            _refuse(NICKNAME_CHARACTER_ERROR)
+        if _is_variation_selector(character):
             _refuse(NICKNAME_CHARACTER_ERROR)
         if character in NICKNAME_FORBIDDEN_CHARACTERS:
             _refuse(NICKNAME_CHARACTER_ERROR)
