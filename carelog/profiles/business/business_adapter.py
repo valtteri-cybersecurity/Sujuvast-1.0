@@ -1,6 +1,12 @@
-"""The adapter and the validation rules of the person profile (Nimimalli).
+"""Business Adapter: the adapter and the rules of the Nimimalli (Sujuvast 2.0).
 
-The person profile is the current clients structure. These rules repeat the
+The profile identifier of the code stays ProfileType.PERSON, stored as
+"person" in the unregistered profile migration (v026). The target identifier
+is "business"; it is renamed only together with that migration, before it is
+registered, so no stored value ever changes. Until then "person" and the
+Business Adapter mean the same profile.
+
+The Business Adapter is the current clients structure. These rules repeat the
 field checks of add_client (CREATE) and update_client (UPDATE) in
 carelog/services/clients.py exactly: the same fields, limits, normalization
 and messages, in the same order. They add no field and process no new
@@ -9,7 +15,7 @@ personal data.
 The checks are mirrored, not imported, because their current homes
 (services/clients.py, services/trips.py and the update_client repository)
 import psycopg, and this package must load no database, web or cloud library
-and no other carelog package. tests/profiles/test_person_profile.py pins the
+and no other carelog package. tests/profiles/test_business_adapter.py pins the
 mirrored rules to the originals, including the normalized values that the
 service passes to the repository.
 
@@ -17,7 +23,8 @@ A refusal raises ProfileFieldError (carelog/profiles/errors.py) with the same
 message text as the client service. The future service gate (I-07) translates
 it into InputValidationError, which the API answers with 422.
 
-Nothing here is wired into a route or a service yet.
+The client services still run their own copies of these checks. The gate of
+carelog/services/profile_gate.py decides whether they may run at all.
 """
 
 from collections.abc import Mapping
@@ -333,7 +340,7 @@ def _validate_no_fields(fields: object) -> dict:
     return {}
 
 
-class PersonProfileAdapter:
+class BusinessAdapter:
     """Resolves the display name of a person customer. Stateless."""
 
     __slots__ = ()
@@ -375,7 +382,7 @@ class PersonProfileAdapter:
         return first_name + " " + last_name
 
 
-class PersonValidationRules:
+class BusinessValidationRules:
     """Validates the fields of a person customer for one operation. Stateless.
 
     CREATE  the checks of add_client. Returns all eight person fields, with

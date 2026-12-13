@@ -3,8 +3,8 @@
 An alias customer has only an internal id and a nickname (UI term
 Kutsumanimi). These rules check the nickname. They do not store or encrypt
 it: the storage contract belongs to SEC-V1-05 (OD-A-21). The alias profile
-stays NOT_IMPLEMENTED in the runtime registry, because an implemented profile
-also needs an adapter, and the adapter needs that storage contract.
+stays NOT_IMPLEMENTED in the runtime registry until that contract exists,
+even though its rules and its adapter (adapter.py) do.
 
 Input rules of the nickname (PRIV-01 document 03 section 5.1, kept in force by
 PRIV-PROF-007 of document 20):
@@ -15,6 +15,10 @@ PRIV-PROF-007 of document 20):
       stripped
     - the known blank and filler characters of BLANK_CHARACTERS are refused
       anywhere, because they look empty but are letters, symbols or marks
+    - the invisible variation selectors of VARIATION_SELECTOR_RANGES are
+      refused anywhere, so "Hilma" and "Hilma" followed by U+FE0F can never
+      be two nicknames that look the same; as a result an emoji written
+      with U+FE0F (emoji presentation) is refused too
     - the character @ is refused, also in its compatibility forms, for
       example the fullwidth and the small commercial at
     - the value is normalized to Unicode NFC (PROFILE-03C decision,
@@ -53,8 +57,10 @@ lets a user type a lookalike of the reserved word on purpose. A nickname may
 also start with a combining mark after stripping; it is stored as given and
 the user interface renders it.
 
-Order of the checks: (1) exact str type; (2) forbidden categories, blank
-characters and @ on the raw input, so nothing is hidden by a later step;
+Order of the checks: (1) exact str type and a raw input of at most
+NICKNAME_MAX_INPUT_LENGTH code points; (2) forbidden categories, blank
+characters, variation selectors and @ on the raw input, so nothing is
+hidden by a later step;
 (3) @ on the comparison key; (4) NFC normalization; (5) stripping;
 (6) visible character, length and digits on the stripped NFC value;
 (7) reserved word on the comparison key. NFC is a canonical normalization:
@@ -70,9 +76,11 @@ one version can be assigned in a later one, and a character can move between
 categories, so the accepted set can change with a Python upgrade. The explicit
 BLANK_CHARACTERS list does not depend on the version.
 
-The same nickname is allowed for several customers of one organization
-(UD-08, 10.12.2026). The nickname is no key, no identifier of a customer and
-no permission identifier: the internal client id identifies the customer.
+Two clients of one organization may not have the same nickname (owner
+decision of PROFILE-ALIAS-02, which replaces UD-08): uniqueness_key() below
+decides what "the same" means, and the database enforces it on the keyed
+lookup digest. The nickname is still no identifier of a customer and no
+permission identifier: the internal client id identifies the customer.
 
 Every other field is refused, including every person field (names, contact
 details, address, distance), so no personal field can be assigned to an alias
@@ -92,10 +100,21 @@ from carelog.profiles.profile_types import CustomerOperation
 # The API and storage field name of the nickname (PROFILE-03C decision,
 # 10.12.2026). UI term: Kutsumanimi.
 NICKNAME_FIELD = "nickname"
+
+# The version of the uniqueness rule below. It is part of the input of the
+# lookup digest, so a later rule can never produce a digest that collides
+# with one of this rule. Changing the rule needs a reindex of every alias
+# client (a migration), never an edit of this version.
+NICKNAME_UNIQUENESS_VERSION = "alias-unique-v1"
 NICKNAME_NORMALIZATION_FORM = "NFC"
 ALIAS_FIELDS = (NICKNAME_FIELD,)
 
 NICKNAME_MAX_LENGTH = 60
+# The longest raw input that is looked at. The checks below read every
+# character several times and NFC reorders runs of combining marks, so an
+# unbounded input could use much processor time. The bound leaves room for a
+# decomposed spelling and surrounding whitespace of a 60 character nickname.
+NICKNAME_MAX_INPUT_LENGTH = 512
 NICKNAME_MAX_DIGITS = 4
 NICKNAME_RESERVED_WORD = "koti"
 NICKNAME_FORBIDDEN_CHARACTERS = ("@",)
@@ -124,6 +143,18 @@ BLANK_CHARACTERS = frozenset(
         "\uffa0",  # HALFWIDTH HANGUL FILLER
         "\ufffc",  # OBJECT REPLACEMENT CHARACTER
     }
+)
+
+# The invisible variation selectors (Mn), as inclusive ranges of code points:
+# the Mongolian free variation selectors, the variation selectors and the
+# variation selectors supplement. They only change how the character before
+# them is drawn, so a nickname with one would look the same as one without.
+# They are refused anywhere in a nickname; the uniqueness rule is unchanged.
+VARIATION_SELECTOR_RANGES = (
+    (0x180B, 0x180D),  # MONGOLIAN FREE VARIATION SELECTOR ONE..THREE
+    (0x180F, 0x180F),  # MONGOLIAN FREE VARIATION SELECTOR FOUR
+    (0xFE00, 0xFE0F),  # VARIATION SELECTOR-1..16
+    (0xE0100, 0xE01EF),  # VARIATION SELECTOR-17..256
 )
 
 # The first letter of the general categories of a visible character: letter,
@@ -165,6 +196,14 @@ def comparison_key(value: str) -> str:
     return "".join(kept).strip()
 
 
+def _is_variation_selector(character: str) -> bool:
+    code_point = ord(character)
+    for first, last in VARIATION_SELECTOR_RANGES:
+        if first <= code_point <= last:
+            return True
+    return False
+
+
 def _has_visible_character(value: str) -> bool:
     for character in value:
         if character in BLANK_CHARACTERS:
@@ -188,10 +227,15 @@ def validate_nickname(value: object) -> str:
     if type(value) is not str:
         _refuse(NICKNAME_TYPE_ERROR)
 
+    if len(value) > NICKNAME_MAX_INPUT_LENGTH:
+        _refuse(NICKNAME_LENGTH_ERROR)
+
     for character in value:
         if unicodedata.category(character) in FORBIDDEN_CATEGORIES:
             _refuse(NICKNAME_CHARACTER_ERROR)
         if character in BLANK_CHARACTERS:
+            _refuse(NICKNAME_CHARACTER_ERROR)
+        if _is_variation_selector(character):
             _refuse(NICKNAME_CHARACTER_ERROR)
         if character in NICKNAME_FORBIDDEN_CHARACTERS:
             _refuse(NICKNAME_CHARACTER_ERROR)
@@ -222,6 +266,35 @@ def validate_nickname(value: object) -> str:
         _refuse(NICKNAME_RESERVED_ERROR)
 
     return nickname
+
+
+def uniqueness_key(nickname: object) -> str:
+    """Return the value that decides whether two nicknames are the same.
+
+    Rule alias-unique-v1, the only one (the backend is authoritative; no other
+    layer computes it). The input must be an accepted nickname, the output of
+    validate_nickname: NFKC, then Unicode case folding, then NFKC again
+    (folding can leave a sequence that is not normalized), then surrounding
+    whitespace stripped and every inner run of whitespace made one space.
+
+    Marks are kept, so the Finnish letters stay letters of their own:
+    "Hilma", "hilma", " HILMA " and the fullwidth "Ｈｉｌｍａ" are the same,
+    "Sää" and "Saa" are not. "Hilma" and "Hilma 2" are different.
+
+    The key is personal data. It is only the input of the keyed lookup digest
+    and is never stored, logged or returned.
+
+    NFKC and case folding come from the Unicode database of the running
+    Python. A Python upgrade with another Unicode version can change the key
+    of a stored nickname, so its digest would no longer match and a duplicate
+    could be stored. tests/profiles/test_alias_rules.py pins the version and
+    golden keys: when they fail after an upgrade, every alias client of every
+    organization must be reindexed (a migration) before the upgrade goes out.
+    """
+    accepted = validate_nickname(nickname)
+    folded = unicodedata.normalize("NFKC", accepted).casefold()
+    folded = unicodedata.normalize("NFKC", folded)
+    return " ".join(folded.split())
 
 
 def _copy_alias_fields(fields: object) -> dict:

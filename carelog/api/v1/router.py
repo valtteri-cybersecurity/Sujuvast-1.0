@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from carelog.api.v1.routers.alias_clients import router as alias_clients_router
 from carelog.api.v1.routers.auth import router as auth_router
 from carelog.api.v1.routers.clients import router as clients_router
 from carelog.api.v1.routers.expenses import router as expenses_router
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/api/v1")
 router.include_router(auth_router)
 router.include_router(lifecycle_router)
 router.include_router(clients_router)
+router.include_router(alias_clients_router)
 router.include_router(services_router)
 router.include_router(trips_router)
 router.include_router(visits_router)

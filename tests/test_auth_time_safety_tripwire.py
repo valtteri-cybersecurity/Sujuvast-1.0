@@ -595,6 +595,9 @@ TIME_USES = {
     REPO + "archive_client.py": {
         "archive_client_record": [("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB)],
     },
+    REPO + "set_alias_client_archived.py": {
+        "set_alias_client_archived": [("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB)],
+    },
     REPO + "consume_one_time_token.py": {
         "consume_one_time_token": [("clock_timestamp", 1, "DECISION_DB_FRESH", R_FRESH)],
     },

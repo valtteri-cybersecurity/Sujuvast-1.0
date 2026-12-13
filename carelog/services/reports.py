@@ -9,6 +9,8 @@ from carelog.database.repositories.select_expense_report_rows import (
 from carelog.database.repositories.select_visit_report_rows import (
     select_visit_report_rows,
 )
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.services.profile_gate import require_business_profile
 from carelog.services.exceptions import InputValidationError
 from carelog.services.authorization import authorize_read, validate_access
 from carelog.services.user_validation import get_owner_filter
@@ -277,11 +279,14 @@ def build_expense_report(
 def load_visit_report_rows(
     access,
     start_date: date,
-    end_date: date
+    end_date: date,
+    with_client_names: bool = False
 ) -> list[dict]:
 
     # A worker's reports are built only from their own visits, an admin's
-    # from the visits of every worker. Reading changes nothing.
+    # from the visits of every worker. Reading changes nothing. The rows
+    # hold the client names, so a report that returns them says so and the
+    # business profile gate is checked.
 
     validate_access(access)
     validate_report_period(start_date, end_date)
@@ -295,6 +300,9 @@ def load_visit_report_rows(
 
         actor = authorize_read(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
+
+        if with_client_names:
+            require_business_profile(actor["organization_id"], CustomerOperation.READ)
 
         return select_visit_report_rows(
             cursor,
@@ -389,7 +397,7 @@ def get_revenue_report(
     end_date: date
 ) -> dict:
 
-    rows = load_visit_report_rows(access, start_date, end_date)
+    rows = load_visit_report_rows(access, start_date, end_date, with_client_names=True)
 
     return build_revenue_report(start_date, end_date, rows)
 
@@ -400,7 +408,7 @@ def get_client_report(
     end_date: date
 ) -> dict:
 
-    rows = load_visit_report_rows(access, start_date, end_date)
+    rows = load_visit_report_rows(access, start_date, end_date, with_client_names=True)
 
     return build_client_report(start_date, end_date, rows)
 
@@ -444,6 +452,7 @@ def get_monthly_summary(access, year: int, month: int) -> dict:
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, None)
 
         visit_rows = select_visit_report_rows(

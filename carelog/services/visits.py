@@ -25,6 +25,9 @@ from carelog.database.repositories.update_visit import (
     ALLOWED_FIELDS,
     update_visit_record,
 )
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.services.profile_gate import require_business_profile
+from carelog.services.profile_gate import require_plaintext_free_text
 from carelog.services.exceptions import (
     AdminRequiredError,
     ClientNotFoundError,
@@ -351,6 +354,8 @@ def add_planned_visit(
         # The users are checked first, then the client row is locked, in
         # the same order in every visit function.
         actor = authorize_write(cursor, access)
+        if description is not None or note is not None:
+            require_plaintext_free_text(actor["organization_id"])
         worker_id = resolve_owner_id(cursor, actor, user_id)
 
         # New visits are not allowed for missing or archived clients.
@@ -487,6 +492,8 @@ def add_completed_visit(
     # unknown commit result is never retried.
     def work(cursor):
         actor = authorize_write(cursor, access)
+        if description is not None or note is not None:
+            require_plaintext_free_text(actor["organization_id"])
         worker_id = resolve_owner_id(cursor, actor, user_id)
 
         # New visits are not allowed for missing or archived clients.
@@ -789,6 +796,7 @@ def get_planned_visits(access, user_id: int | None = None) -> list[dict]:
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, user_id)
 
         visits = select_planned_visits(
@@ -869,6 +877,7 @@ def get_week_visits(
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, user_id)
 
         # Cancelled visits are asked for only when they are needed.
@@ -1114,6 +1123,8 @@ def update_visit(access, visit_id: int, changes: dict) -> bool:
         attempt_changes = dict(validated_changes)
 
         actor = authorize_write(cursor, access)
+        if attempt_changes.get("description") is not None:
+            require_plaintext_free_text(actor["organization_id"])
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit is read and locked before anything is calculated from
@@ -1217,6 +1228,8 @@ def complete_visit(
     # unknown commit result is never retried.
     def work(cursor):
         actor = authorize_write(cursor, access)
+        if note is not None:
+            require_plaintext_free_text(actor["organization_id"])
         owner_user_id = get_owner_filter(actor, None)
 
         # Lock the visit so its status and worker stay fixed until commit.

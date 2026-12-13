@@ -8,6 +8,8 @@ from carelog.database.repositories.select_visit_status_for_update import (
 from carelog.database.repositories.select_visit_trip_legs import select_visit_trip_legs
 from carelog.database.repositories.update_visit_distance import update_visit_distance
 from carelog.services.exceptions import InputValidationError
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.services.profile_gate import require_business_profile
 from carelog.services.trips import validate_and_measure_trip
 from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
@@ -48,6 +50,7 @@ def save_visit_trip(access, visit_id: int, legs: list[dict]) -> bool:
     # unknown commit result is never retried.
     def work(cursor):
         actor = authorize_write(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.WRITE_ROUTE_TEXT)
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit is locked, so two saves for the same visit cannot mix
@@ -126,6 +129,7 @@ def get_visit_trip(access, visit_id: int) -> list[dict]:
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, None)
 
         legs = select_visit_trip_legs(
@@ -170,6 +174,7 @@ def get_visit_trip_details(access, visit_id: int) -> dict | None:
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit row is locked while the legs are read, so a save at the
