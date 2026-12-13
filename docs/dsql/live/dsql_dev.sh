@@ -222,6 +222,10 @@ cmd_inventory() {
   local account
   account="$(aws_admin sts get-caller-identity --query Account --output text)"
   result "BUDGETS" "info" "$(aws_admin budgets describe-budgets --account-id "${account}" --query 'Budgets[].[BudgetName,BudgetLimit.Amount,BudgetLimit.Unit]' --output text 2>&1 | tr '\n' ';')"
+  # DSQL-COST-01 condition 5 (agent C): a management-event trail must log KMS and
+  # DbConnectAdmin; data events stay off. Read-only, no billed call.
+  result "TRAILS" "info" "$(aws_admin cloudtrail describe-trails --query 'trailList[].[Name,IsMultiRegionTrail,HomeRegion]' --output text 2>&1 | tr '\n' ';')"
+  result "EVENT-HIST" "info" "last DbConnectAdmin events (90-day event history, free): $(aws_admin cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=DbConnectAdmin --max-results 5 --query 'Events[].EventTime' --output text 2>&1 | tr '\n' ' ')"
   result "IAM-ROLES" "info" "$(aws_admin iam list-roles --path-prefix "${IAM_PATH}" --query 'Roles[].RoleName' --output text)"
   result "ACCESS-KEYS" "info" "users with access keys are not listed here; this script never creates one"
   for profile in "${RUNTIME_PROFILE}" "${MIGRATOR_PROFILE}"; do
