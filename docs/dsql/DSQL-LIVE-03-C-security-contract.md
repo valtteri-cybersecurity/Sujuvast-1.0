@@ -518,6 +518,35 @@ and every membership of the role), O4, then O5 once it exists. Then:
 RV probes run from CloudShell with A, under their own phase 0 approval
 (P5: RV-01…06, RV-08…10, RV-12; RV-01M manual; RV-07 reduced only; no RV-11).
 
+**Running the RV probes on `sujuvast-dev` (A's assessment, C's position).**
+P1C calibration must run before P5: RV-02 keeps connections idle and only
+P1C measures whether idle time is metered (cost gate, never skipped). Other
+phase 0 items may be closed by equivalent evidence only item by item, with
+the probe id recorded in the ledger and the owner's approval of that gate
+change:
+
+| Phase 0 item | Equivalent evidence | Accepted |
+| --- | --- | --- |
+| P1 TLS-01, connect | connect-check (TLS-01, TLS-HOST, SELECT 1) | yes |
+| P1 TT-01 | live04 TT-01 | yes |
+| P2 TO-01 | live04 TO-01 | yes |
+| P2 PR-01…04 (privileges) | live04 CP-01, PRIV-X, CT-01, smoke PRIV-01…09 | yes |
+| P2 PR-05 (foreign keys, cascade) | live04 T-LIM-01 | yes |
+| P2 CT-01/02 | live04 CT-01, CT-02 | yes, as records |
+| P4 OC-01/02 | smoke OCC-01/02, live04 T-CON-04 | yes |
+| P3 DF-01…09 (definer) | none | **no**: RV-09 and RV-12 need it; run DF first or leave RV-09/RV-12 open |
+| P3 DG, MG; P4 OC-03…12, TO-02 | none | not needed for RV; stay open |
+
+Round 1 of P5: RV-01…06, RV-08, RV-10. The H1 verdict needs only the first
+statement after the revoke commit, so idle ages and polling can stay within
+15 minutes per round (CloudShell idle limit); the 60-minute tail is measured
+only if H1 is refuted, where C-15 stays BLOCKER anyway. An interrupted round
+leaves the probe roles revoked (a safe state); P7 is then run again.
+Conditions: profileless CloudShell mode like `dsql_dev.sh` (credentials only
+in the child's environment, no profile or CLI cache, verify-full, admin token
+≤ 300 s); the three `/dsql-phase0/` roles with the same boundary and trust as
+the dev roles, owner-approved, removed in P7; E1–E6 apply.
+
 ### 7.5.3 Digest constraints (security requirements for B's parity migration)
 
 | Requirement | Rule |
