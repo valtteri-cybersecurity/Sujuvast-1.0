@@ -730,6 +730,11 @@ unreadable; `.gitconfig` and `.bashrc` refused for Edit; Read/Write/Edit denied;
 sandbox write allow-list is the control. A combined write attempt that
 included the agent's own token was blocked by the auto-mode check before
 anything was written; probes write only to dedicated harmless files.
+**STOP (2026-12-13, later):** C's own session configuration then showed A's
+token file in the sandbox read allow-list; `test -r` (no content read): A's
+token readable, B's not. The isolation is broken for C (E-T3). I1 and the use
+of B's token are withdrawn until the owner moves the entry to a file only A's
+session reads, rotates A's token and all three agents repeat I1.
 
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
