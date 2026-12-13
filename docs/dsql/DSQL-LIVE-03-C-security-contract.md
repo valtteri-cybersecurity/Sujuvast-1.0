@@ -274,11 +274,108 @@ The counts are B's estimates, not measurements.
 | --- | --- |
 | 1. OPT-02/04/05 as design rules, OPT-03 when field encryption is wired | allowed; OPT-03 with the conditions above, and no opened key shared across threads or tasks after the request |
 | 2. OPT-11 before the first encrypted business value | allowed with conditions: ADR and owner decision first; only fields always read together **and** with the same access level; one DEK per group as one message; new AAD field ids, revision binding kept |
-| 3. Application epoch rotation instead of KMS automatic rotation | allowed with conditions: interval in the ADR; rewrap checked by an independent Decrypt; old KEK disabled, not deleted, for at least the longest backup retention; tested immediate rotation on compromise |
+| 3. Application epoch rotation instead of KMS automatic rotation | **superseded by 7.2 item 2** (owner has not approved a rotation policy; the mechanisms are not substitutes). Security conditions if chosen: interval in the ADR; rewrap checked by an independent Decrypt; old KEK disabled, not deleted, for at least the longest backup retention; tested immediate rotation on compromise |
 | 4. DSQL encryption at rest with the AWS owned key | allowed; consequence: no customer-managed key brake (O6/RV-11), so C-15 stays a production BLOCKER until RV evidence or the owner's risk acceptance |
-| 5. No KMS VPC endpoint, no CloudTrail data events, staging keys only with staging | allowed with conditions: no `aws:SourceVpce` dependence, IAM role and encryption context (organization, purpose) limit use; a management-event trail (first copy free) records KMS and `DbConnectAdmin`; staging never uses production keys |
+| 5. No KMS VPC endpoint, no CloudTrail data events, staging keys only with staging | **superseded by 7.2 item 4** (owner has not approved removing PrivateLink or reducing audit). Conditions for the parts that stay: no `aws:SourceVpce` dependence, IAM role and encryption context (organization, purpose) limit use; a management-event trail (first copy free) records KMS and `DbConnectAdmin`; staging never uses production keys |
 | 6. OPT-08 and shared DEKs | forbidden (also merged purposes and one DEK for many values) |
 | Added | OPT-10: per-user and per-organization rate limits on decrypt-heavy paths (Excel export, reports) and a zero-amount budget alert |
+
+### 7.2 DSQL-COST-01 round 2 (owner's new brief, 2026-12-13)
+
+Assessment only. No Security Layer change and no change of the key rotation
+policy is made or proposed for implementation here.
+
+**1. Alias in 1.0: purposes and KEKs.** With the nickname encrypted (AAD v2,
+`CLIENT_NICKNAME` under `business-field`) and unique per organization, the
+lookup needs the organization-bound HMAC key `alias-lookup-digest`. It is an
+HMAC key, not an encryption key, so it gets its own KEK like
+`recovery-code-digest`. **Minimum safe in 1.0: 4 KEKs** (business-field,
+authenticator-seed, recovery-code-digest, alias-lookup-digest) per KMS-backed
+environment. Development uses the local development keyring (no KMS cost).
+Alias in 1.0 does not open the AAD v2 write gate: DR for v2, the required
+version per field, v027 with its grants and real KMS policy checks remain
+preconditions, each with its own approval.
+
+**2. Rotation and recovery: separate mechanisms, none replaces another.**
+
+| Mechanism | What changes | Protects against | Does not protect against | KMS keys | KMS calls per stored value | Code |
+| --- | --- | --- | --- | --- | --- | --- |
+| KMS automatic rotation | backing material of the same key ARN; KMS keeps old material | long-term use of one key material; compliance | anyone who can still call Decrypt with the key (old wrapped DEKs stay decryptable); exposed DEKs | same keys; price per key rises with the first two rotations (A to confirm) | 0 | nothing (`key_lifecycle.py`) |
+| Application KEK rotation (rewrap) | new KMS key (new epoch); old key decrypt-only, then disabled after rewrap | a KEK whose access may have been misused; lets an old key be switched off completely | an exposed DEK (same DEK is kept) | +1 key per purpose during the overlap; old key kept disabled at least as long as the longest backup | ~2 (ReEncrypt or Decrypt+Encrypt by maintenance, 1 independent verifier Decrypt) | `key_rotation.py` |
+| DEK rotation | already per value: every seal uses a new single-use DEK | — | — | 0 | 0 beyond normal writes | `aead.py` rule |
+| Reseal | new DEK, same content, same revision | an exposed DEK or plaintext key of specific values | copies already disclosed, history, exports, backups | 0 | ~3 (Decrypt, GenerateDataKey, verifier Decrypt); isolated plaintext workload | `envelope_reseal.py` |
+| Rekey | rewrap to a new KEK **and** reseal | a KEK whose Decrypt was misused (any DEK may have been unwrapped) | already disclosed copies | +1 key per affected purpose | ~3 | rewrap + reseal |
+| Long-lived HMAC keys (`recovery-code-digest`, `alias-lookup-digest`) | new HMAC key | offline guessing of digests after exposure | — | 0 (data key under its KEK) | recovery: no recompute possible, all recovery sets are reissued by users; alias: every nickname opened and its digest recomputed (~2 per value) | alias: "replacing a bound blind index" not supported yet |
+
+Recovery after a compromise (in this order): contain (IAM explicit deny,
+quarantine state, revoke credentials); bound the exposure from the CloudTrail
+KMS events (management events, so the trail must exist beforehand); then
+rekey every purpose whose Decrypt may have been used (rewrap alone is not
+enough), reseal values with exposed DEKs, reissue recovery codes or recompute
+alias digests for an exposed HMAC key; breach assessment. Backups and exports
+made before the response stay exposed and are handled by retention.
+
+A computes costs from the key and call columns. Choosing the policy is the
+owner's decision; C's minimum: automatic rotation alone is never a compromise
+response, and the rekey path must be tested before production.
+
+**3. Grouped envelope (OPT-11), security half of the B+C ADR.** Security
+cost: a read of one field opens the whole group (more plaintext in memory,
+against OPT-02), and fields with different access levels can never share a
+group. Not a rebuild if done inside the current envelope format (new AAD
+field ids, one DEK per group), but it changes the data model of every
+encrypted record. A later migration is possible with the existing reseal
+protocol (~3 calls per value), so 1.0 is not the last chance.
+**C's recommendation: not in 1.0**; ADR status "deferred", revisit when the
+measured monthly KMS request cost passes a threshold set by the owner.
+
+**4. Network and audit.**
+
+| Option | Security | Verdict |
+| --- | --- | --- |
+| A: Lambda in a VPC, interface endpoints for KMS, SES and DSQL; key policies with `aws:SourceVpce`; cluster reachable only through its endpoint | stolen runtime credentials cannot call KMS Decrypt or open a DB connection from outside; narrows C-18 and the new-connection part of C-15 | **preferred**; the current approved design |
+| B: no VPC, public KMS and DSQL endpoints over TLS, IAM only | stolen credentials usable from anywhere until they expire; no network condition can be added later without moving to A | **WEAKER** (C-18); only with the owner's explicit risk acceptance; acceptable for development with synthetic data |
+
+Both: one CloudTrail trail with management events (first copy free), KMS
+events not excluded, log file validation on; DSQL `DbConnect` and
+`DbConnectAdmin` visibility to be verified in CloudTrail [DSQL]; no IAM or
+resource policy loosened. A VPC needs no NAT if every AWS API used has an
+endpoint (KMS, SES, DSQL; Lambda logs go through the Lambda service; the
+DSQL token is signed locally, no STS call).
+
+**5. DSQL at rest with the AWS owned key.** Compatible with the threat model:
+it protects media and AWS-internal storage; the sensitive fields are
+protected by the application envelope (KMS KEKs, AAD v2) against database
+reads, backups and a compromised database role. Conditions: every field
+classified sensitive is encrypted by the application; C-15 does not rely on
+a key brake (BLOCKER stays); unencrypted columns (ids, organization ids,
+times, digests, metadata) are protected by IAM and database privileges only;
+retired KEKs are kept for the backup retention. A customer-managed cluster key
+would add a cluster-wide kill switch and audit, not organization isolation.
+
+**6. Cloud tests from AWS CloudShell: security conditions.**
+
+1. CloudShell runs with the owner's `AccountFullAccessRole`: use it only to
+   assume the runtime and migrator roles; admin tokens only for bootstrap,
+   `--expires-in 300`.
+2. Get the code at a reviewed commit (`git clone` + `git checkout <hash>`, or
+   an upload whose SHA-256 is checked); never upload local credentials,
+   `.env` files or secret files.
+3. `$HOME` persists between sessions: no token or password in files,
+   `~/.pgpass` or shell history (`HISTFILE=/dev/null` for the session);
+   delete `~/.aws/cli/cache` (cached assumed-role credentials) at the end.
+4. TLS unchanged: `verify-full`, Amazon Root CA 1 downloaded in CloudShell and
+   its SHA-256 compared with the pin before use.
+5. Trust of the runtime and migrator roles names the exact role ARN of the
+   owner's role (not the account root) with `aws:PrincipalAccount`; boundary
+   unchanged.
+6. First step: `SELECT 1` and `\conninfo` as admin, checking TLS 1.2+ and the
+   endpoint host; no DDL in that step.
+7. Python tools in a venv installed with `--require-hashes`; synthetic data
+   only; the full test suite never runs against DSQL.
+8. The management-event trail exists before the first run.
+
+**7.** C does the independent final review of the joint report when A sends it.
 
 ## 8. Findings
 
