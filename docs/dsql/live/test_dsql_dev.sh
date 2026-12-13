@@ -41,6 +41,30 @@ arguments="$*"
 if [ "${STUB_MODE}" = "existing" ]; then
   # Rerun: the boundary and both roles exist from an earlier run.
   case "${arguments}" in
+    # DSQL-AUTO-01R: the meter role and its boundary, kept in STUB_STATE.
+    *"sujuvast-dev-dsql-meter-boundary"*DefaultVersionId*)
+      if [ -f "${STUB_STATE}/meter-boundary.json" ]; then echo "v1"; exit 0; fi; exit 254 ;;
+    *"iam get-policy-version"*"sujuvast-dev-dsql-meter-boundary"*) cat "${STUB_STATE}/meter-boundary.json"; exit 0 ;;
+    *"iam get-policy "*"sujuvast-dev-dsql-meter-boundary"*)
+      if [ -f "${STUB_STATE}/meter-boundary.json" ]; then exit 0; fi; exit 254 ;;
+    *"iam create-policy"*"sujuvast-dev-dsql-meter-boundary"*)
+      for argument in "$@"; do
+        case "${argument}" in file://*) cat "${argument#file://}" > "${STUB_STATE}/meter-boundary.json" ;; esac
+      done
+      exit 0 ;;
+    *"iam delete-policy"*"sujuvast-dev-dsql-meter-boundary"*) rm -f "${STUB_STATE}/meter-boundary.json"; exit 0 ;;
+    *"iam get-role --role-name sujuvast-dev-dsql-ci-meter"*AssumeRolePolicyDocument*)
+      cat "${STUB_STATE}/meter-trust.json"; exit 0 ;;
+    *"iam get-role --role-name sujuvast-dev-dsql-ci-meter"*)
+      if [ -f "${STUB_STATE}/meter-trust.json" ]; then exit 0; fi
+      echo "An error occurred (NoSuchEntity) when calling the GetRole operation" >&2; exit 254 ;;
+    *"iam create-role"*"sujuvast-dev-dsql-ci-meter"*|*"iam update-assume-role-policy --role-name sujuvast-dev-dsql-ci-meter"*)
+      for argument in "$@"; do
+        case "${argument}" in file://*) cat "${argument#file://}" > "${STUB_STATE}/meter-trust.json" ;; esac
+      done
+      exit 0 ;;
+    *"iam list-role-policies --role-name sujuvast-dev-dsql-ci-meter"*) echo "dsql-meter"; exit 0 ;;
+    *"iam delete-role --role-name sujuvast-dev-dsql-ci-meter"*) rm -f "${STUB_STATE}/meter-trust.json"; exit 0 ;;
     # DSQL-AUTO-01 bootstrap-ci: the runtime role, its trust and the OIDC provider.
     *"iam get-role --role-name sujuvast-dev-dsql-runtime"*PermissionsBoundary*)
       echo "arn:aws:iam::123456789012:policy/sujuvast-dev/sujuvast-dev-dsql-boundary"; exit 0 ;;
@@ -286,7 +310,12 @@ check "sourcing runs no command" "$([ -z "$(bash -c 'source "$1"' verdict "${SCR
 ci_reset() {
   rm -f "${TEST_ROOT}/state/oidc" "${TEST_ROOT}/state/oidc_ours" "${TEST_ROOT}/state/oidc_created" \
     "${TEST_ROOT}/state/oidc_foreign_audience" "${TEST_ROOT}/state/extra_inline" \
-    "${TEST_ROOT}/state/trust_tamper" "${TEST_ROOT}/state/trust.json"
+    "${TEST_ROOT}/state/trust_tamper" "${TEST_ROOT}/state/trust.json" \
+    "${TEST_ROOT}/state/meter-boundary.json" "${TEST_ROOT}/state/meter-trust.json"
+}
+has_in_meter() {
+  # 0 when the file $1 of the meter role has the text $2.
+  if grep -q -F -- "$2" "${TEST_ROOT}/state/$1" 2>/dev/null; then echo 0; else echo 1; fi
 }
 has_in_trust() {
   # 0 when the trust file has the text $1.
@@ -300,12 +329,20 @@ check "bootstrap-ci: exact audience" "$(has_in_trust '"token.actions.githubuserc
 check "bootstrap-ci: owner statement kept" "$(has_in_trust 'OwnerRoleOfThisAccountOnly')"
 check "bootstrap-ci: no StringLike" "$([ "$(has_in_trust 'StringLike')" = "1" ]; echo $?)"
 check "bootstrap-ci: no wildcard" "$([ "$(has_in_trust '*')" = "1" ]; echo $?)"
+check "bootstrap-ci: meter role created" "$(has_in_meter meter-trust.json '"token.actions.githubusercontent.com:sub": "repo:valtteri-cybersecurity/CareLog:ref:refs/heads/dsql-ci/run"')"
+check "bootstrap-ci: meter trust has no owner statement" "$([ "$(has_in_meter meter-trust.json 'OwnerRoleOfThisAccountOnly')" = "1" ]; echo $?)"
+check "bootstrap-ci: meter boundary denies all but GetMetricStatistics" "$(has_in_meter meter-boundary.json '"NotAction": "cloudwatch:GetMetricStatistics"')"
+check "bootstrap-ci: meter boundary has no DbConnect" "$([ "$(has_in_meter meter-boundary.json 'dsql:')" = "1" ]; echo $?)"
 rm -f "${TEST_ROOT}/state/oidc_created"
 run_case bootstrap-ci-rerun 0 "OIDC provider exists" "STOP" bootstrap-ci
 check "bootstrap-ci-rerun: no second provider" "$([ ! -f "${TEST_ROOT}/state/oidc_created" ]; echo $?)"
 run_case bootstrap-ci-remove 0 "the OIDC provider made by this script was deleted" "STOP" bootstrap-ci-remove
 check "bootstrap-ci-remove: owner only" "$([ "$(has_in_trust 'Federated')" = "1" ]; echo $?)"
 check "bootstrap-ci-remove: provider gone" "$([ ! -f "${TEST_ROOT}/state/oidc" ]; echo $?)"
+check "bootstrap-ci-remove: meter role and boundary gone" "$([ ! -f "${TEST_ROOT}/state/meter-trust.json" ] && [ ! -f "${TEST_ROOT}/state/meter-boundary.json" ]; echo $?)"
+ci_reset
+printf '{"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}\n' > "${TEST_ROOT}/state/meter-boundary.json"
+run_case bootstrap-ci-foreign-meter-boundary nonzero "the meter boundary differs" "CI-METER    PASS" bootstrap-ci
 ci_reset
 touch "${TEST_ROOT}/state/oidc" "${TEST_ROOT}/state/oidc_foreign_audience"
 run_case bootstrap-ci-foreign-provider nonzero "other audiences" "CI-TRUST    PASS" bootstrap-ci
@@ -322,6 +359,45 @@ touch "${TEST_ROOT}/state/oidc"
 run_case bootstrap-ci-remove-foreign 0 "was not made by this script and stays" "deleted" bootstrap-ci-remove
 check "bootstrap-ci-remove-foreign: provider kept" "$([ -f "${TEST_ROOT}/state/oidc" ]; echo $?)"
 ci_reset
+
+# DSQL-AUTO-01R: the workflow gate (docs/dsql/live/ci_gate.py) fails closed.
+GATE="$(dirname "${SCRIPT}")/ci_gate.py"
+gate() {
+  # $1 expected (0 or nonzero), $2 name, $3 stdin, the rest the gate arguments.
+  local expected="$1" name="$2" input="$3" status=0
+  shift 3
+  printf '%s' "${input}" | python3 -I "${GATE}" "$@" >/dev/null 2>&1 || status=$?
+  if [ "${expected}" = "0" ]; then
+    check "gate ${name}: passes (got ${status})" "$([ "${status}" = "0" ]; echo $?)"
+  else
+    check "gate ${name}: stops (got ${status})" "$([ "${status}" != "0" ]; echo $?)"
+  fi
+}
+NOW=(--run-id 9 --now 2026-12-13T12:00:00Z --max-runs 6 --min-gap-minutes 20)
+SELF='{"id": 9, "status": "in_progress", "created_at": "2026-12-13T11:59:00Z", "updated_at": "2026-12-13T11:59:30Z"}'
+done_at() { printf '{"id": %s, "status": "completed", "created_at": "2026-12-13T%s:00Z", "updated_at": "2026-12-13T%s:00Z"}' "$1" "$2" "$2"; }
+gate 0 "first run of the day" "{\"workflow_runs\": [${SELF}]}" runs "${NOW[@]}"
+gate 0 "previous ended 30 min ago" "{\"workflow_runs\": [${SELF}, $(done_at 8 11:30)]}" runs "${NOW[@]}"
+gate nonzero "previous ended 5 min ago" "{\"workflow_runs\": [${SELF}, $(done_at 8 11:55)]}" runs "${NOW[@]}"
+gate nonzero "another run in progress" "{\"workflow_runs\": [${SELF}, {\"id\": 8, \"status\": \"in_progress\", \"created_at\": \"2026-12-13T11:00:00Z\", \"updated_at\": \"2026-12-13T11:00:00Z\"}]}" runs "${NOW[@]}"
+gate nonzero "seventh run of the day" "{\"workflow_runs\": [${SELF}, $(done_at 1 01:00), $(done_at 2 02:00), $(done_at 3 03:00), $(done_at 4 04:00), $(done_at 5 05:00), $(done_at 6 06:00)]}" runs "${NOW[@]}"
+gate 0 "yesterday's runs do not count" "{\"workflow_runs\": [${SELF}, {\"id\": 1, \"status\": \"completed\", \"created_at\": \"2026-12-12T23:00:00Z\", \"updated_at\": \"2026-12-12T23:10:00Z\"}]}" runs "${NOW[@]}"
+gate nonzero "this run missing" "{\"workflow_runs\": [$(done_at 8 10:00)]}" runs "${NOW[@]}"
+gate nonzero "malformed run list" '{"runs": []}' runs "${NOW[@]}"
+gate nonzero "malformed time" "{\"workflow_runs\": [{\"id\": 9, \"status\": \"in_progress\", \"created_at\": \"today\", \"updated_at\": \"now\"}]}" runs "${NOW[@]}"
+gate nonzero "not JSON" 'curl: (22) 403' runs "${NOW[@]}"
+gate nonzero "bad --now" "{\"workflow_runs\": [${SELF}]}" runs --run-id 9 --now "" --max-runs 6
+LIMIT=(--limit 2000 --reserve 500)
+gate 0 "no DPU today" '{"Label": "TotalDPU", "Datapoints": []}' dpu "${LIMIT[@]}"
+gate 0 "1400 DPU" '{"Label": "TotalDPU", "Datapoints": [{"Sum": 900.0}, {"Sum": 500}]}' dpu "${LIMIT[@]}"
+gate nonzero "1600 DPU" '{"Label": "TotalDPU", "Datapoints": [{"Sum": 1600.0}]}' dpu "${LIMIT[@]}"
+gate nonzero "other metric" '{"Label": "ReadDPU", "Datapoints": []}' dpu "${LIMIT[@]}"
+gate nonzero "negative sum" '{"Label": "TotalDPU", "Datapoints": [{"Sum": -5}]}' dpu "${LIMIT[@]}"
+gate nonzero "text sum" '{"Label": "TotalDPU", "Datapoints": [{"Sum": "5"}]}' dpu "${LIMIT[@]}"
+gate nonzero "boolean sum" '{"Label": "TotalDPU", "Datapoints": [{"Sum": true}]}' dpu "${LIMIT[@]}"
+gate nonzero "no data point list" '{"Label": "TotalDPU"}' dpu "${LIMIT[@]}"
+gate nonzero "AWS error text" 'An error occurred (AccessDenied)' dpu "${LIMIT[@]}"
+gate nonzero "empty input" '' dpu "${LIMIT[@]}"
 
 # Agent C M1 and L1 (phase0-run): a fake bundle with a stub venv python.
 BUNDLE="${TEST_ROOT}/bundle"

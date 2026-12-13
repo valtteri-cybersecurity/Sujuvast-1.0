@@ -27,7 +27,7 @@
 #   state-check        read-only: mappings, owner and privileges that access-checks relies on
 #   bootstrap-ci       DSQL-AUTO-01: GitHub OIDC provider and one exact trust statement on
 #                      the runtime role for the branch dsql-ci/run (--apply)
-#   bootstrap-ci-remove  the runtime role trusts the owner only again (--apply)
+#   bootstrap-ci-remove  the runtime role trusts the owner only again; the meter role goes (--apply)
 #
 # --event-history-only  agent C E1-E6: without a trail, synthetic live_smoke work may run
 #                       with the 90-day CloudTrail event history as the only audit.
@@ -58,6 +58,10 @@ RUNTIME_ROLE="sujuvast-dev-dsql-runtime"
 CI_OIDC_HOST="token.actions.githubusercontent.com"
 CI_AUDIENCE="sts.amazonaws.com"
 CI_SUBJECT="repo:valtteri-cybersecurity/CareLog:ref:refs/heads/dsql-ci/run"
+# DSQL-AUTO-01R item 3: a separate role that only reads the TotalDPU metric for
+# the gate of the workflow; the runtime role and its boundary stay DbConnect only.
+METER_ROLE="sujuvast-dev-dsql-ci-meter"
+METER_BOUNDARY_NAME="sujuvast-dev-dsql-meter-boundary"
 MIGRATOR_ROLE="sujuvast-dev-dsql-migrator"
 # Phase 0 probe roles (docs/dsql/phase0): run_probes.py accepts only this path.
 PHASE0_IAM_PATH="/dsql-phase0/"
@@ -1164,6 +1168,76 @@ write_ci_trust() {
 EOF
 }
 
+write_meter_policies() {
+  # $1 directory: boundary, inline policy and trust of the meter role.
+  cat > "$1/meter-boundary.json" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "ReadMetricStatisticsOnly", "Effect": "Allow", "Action": "cloudwatch:GetMetricStatistics", "Resource": "*"},
+    {"Sid": "NothingElseEver", "Effect": "Deny", "NotAction": "cloudwatch:GetMetricStatistics", "Resource": "*"}
+  ]
+}
+EOF
+  cat > "$1/meter.json" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "ReadMetricStatisticsOnly", "Effect": "Allow", "Action": "cloudwatch:GetMetricStatistics", "Resource": "*"}
+  ]
+}
+EOF
+  cat > "$1/meter-trust.json" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "GitHubDsqlCiBranchOnly", "Effect": "Allow",
+     "Principal": {"Federated": "arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${CI_OIDC_HOST}"},
+     "Action": "sts:AssumeRoleWithWebIdentity",
+     "Condition": {"StringEquals": {"${CI_OIDC_HOST}:aud": "${CI_AUDIENCE}", "${CI_OIDC_HOST}:sub": "${CI_SUBJECT}"}}}
+  ]
+}
+EOF
+}
+
+ensure_meter_role() {
+  # $1 directory with the files of write_meter_policies. Idempotent; read back.
+  local boundary_arn="arn:aws:iam::${ACCOUNT_ID}:policy${IAM_PATH}${METER_BOUNDARY_NAME}" version current wanted error
+  if aws_admin iam get-policy --policy-arn "${boundary_arn}" >/dev/null 2>&1; then
+    version="$(aws_admin iam get-policy --policy-arn "${boundary_arn}" --query Policy.DefaultVersionId --output text)"
+    current="$(aws_admin iam get-policy-version --policy-arn "${boundary_arn}" --version-id "${version}" --query PolicyVersion.Document --output json | normalized_json)"
+    wanted="$(normalized_json < "$1/meter-boundary.json")"
+    if [ "${current}" != "${wanted}" ]; then fail "the meter boundary differs from this script; review it by hand"; fi
+  else
+    aws_admin iam create-policy --path "${IAM_PATH}" --policy-name "${METER_BOUNDARY_NAME}" \
+      --policy-document "file://$1/meter-boundary.json" --tags "${TAGS[@]}" >/dev/null
+    say "meter boundary created"
+  fi
+  if aws_admin iam get-role --role-name "${METER_ROLE}" >/dev/null 2>&1; then
+    aws_admin iam update-assume-role-policy --role-name "${METER_ROLE}" --policy-document "file://$1/meter-trust.json"
+    aws_admin iam put-role-permissions-boundary --role-name "${METER_ROLE}" --permissions-boundary "${boundary_arn}"
+  else
+    error="$(aws_admin iam get-role --role-name "${METER_ROLE}" 2>&1 >/dev/null || true)"
+    case "${error}" in *NoSuchEntity*) ;; *) fail "cannot read role ${METER_ROLE}" ;; esac
+    aws_admin iam create-role --path "${IAM_PATH}" --role-name "${METER_ROLE}" \
+      --assume-role-policy-document "file://$1/meter-trust.json" --permissions-boundary "${boundary_arn}" \
+      --max-session-duration "${ROLE_SESSION_SECONDS}" --description "Sujuvast dev CI: TotalDPU read only" \
+      --tags "${TAGS[@]}" >/dev/null
+    say "role ${METER_ROLE} created"
+  fi
+  aws_admin iam put-role-policy --role-name "${METER_ROLE}" --policy-name dsql-meter --policy-document "file://$1/meter.json"
+  if [ "$(aws_admin iam list-role-policies --role-name "${METER_ROLE}" --query 'PolicyNames' --output text)" != "dsql-meter" ]; then
+    fail "${METER_ROLE} inline policies are not exactly dsql-meter"
+  fi
+  if [ -n "$(aws_admin iam list-attached-role-policies --role-name "${METER_ROLE}" --query 'AttachedPolicies[].PolicyArn' --output text)" ]; then
+    fail "${METER_ROLE} has attached managed policies"
+  fi
+  current="$(aws_admin iam get-role --role-name "${METER_ROLE}" --query Role.AssumeRolePolicyDocument --output json | normalized_json)"
+  wanted="$(normalized_json < "$1/meter-trust.json")"
+  if [ "${current}" != "${wanted}" ]; then result "CI-METER" "FAIL" "the meter trust read back differs"; exit 1; fi
+  result "CI-METER" "PASS" "${METER_ROLE}: cloudwatch:GetMetricStatistics only, ${CI_SUBJECT}"
+}
+
 require_runtime_role_shape() {
   # The runtime role must be exactly what bootstrap-iam made before CI may use it.
   local inline attached boundary
@@ -1191,7 +1265,9 @@ cmd_bootstrap_ci() {
   say "plan: IAM OIDC provider ${CI_OIDC_HOST} (audience ${CI_AUDIENCE}; created only if missing, free)"
   say "      and one trust statement on ${RUNTIME_ROLE}: AssumeRoleWithWebIdentity for exactly"
   say "      sub=${CI_SUBJECT}"
-  say "      No new role, permission, access key or billed resource; the boundary stays."
+  say "      Role ${METER_ROLE} (boundary ${METER_BOUNDARY_NAME}): cloudwatch:GetMetricStatistics"
+  say "      only, same exact subject, for the DPU gate. The runtime boundary stays unchanged."
+  say "      No access key, no billed resource."
   need_apply
   WORK_DIR="$(mktemp -d)"
   trap remove_work_dir EXIT
@@ -1210,14 +1286,18 @@ cmd_bootstrap_ci() {
   write_ci_trust "${WORK_DIR}"
   set_runtime_trust "${WORK_DIR}/ci-trust.json"
   result "CI-TRUST" "PASS" "${RUNTIME_ROLE}: owner + ${CI_SUBJECT}"
-  say "Repository variables for the workflow: DSQL_CI_ROLE_ARN=${RUNTIME_ROLE_ARN},"
-  say "DSQL_ACCOUNT_ID and DSQL_CLUSTER_ID. A later bootstrap-iam --apply resets the trust"
-  say "to the owner only, which turns CI off until bootstrap-ci runs again."
+  write_meter_policies "${WORK_DIR}"
+  ensure_meter_role "${WORK_DIR}"
+  say "Repository variables: DSQL_CI_ROLE_ARN=${RUNTIME_ROLE_ARN}"
+  say "  DSQL_CI_METER_ROLE_ARN=arn:aws:iam::${ACCOUNT_ID}:role${IAM_PATH}${METER_ROLE}"
+  say "  DSQL_ACCOUNT_ID, DSQL_CLUSTER_ID and DSQL_CI_ENABLED=true."
+  say "A later bootstrap-iam --apply resets the runtime trust to the owner only (CI off)."
 }
 
 cmd_bootstrap_ci_remove() {
   resolve_account_and_cluster
-  say "plan: ${RUNTIME_ROLE} trusts the owner only again (trust.json of bootstrap-iam)."
+  say "plan: ${RUNTIME_ROLE} trusts the owner only again (trust.json of bootstrap-iam);"
+  say "      ${METER_ROLE} and ${METER_BOUNDARY_NAME} are removed."
   say "      The OIDC provider stays if it was not made by this script (tag managed-by)."
   need_apply
   local provider_arn="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${CI_OIDC_HOST}" tag
@@ -1226,6 +1306,14 @@ cmd_bootstrap_ci_remove() {
   write_policies "${WORK_DIR}"
   set_runtime_trust "${WORK_DIR}/trust.json"
   result "CI-TRUST" "PASS" "${RUNTIME_ROLE}: owner only"
+  if aws_admin iam get-role --role-name "${METER_ROLE}" >/dev/null 2>&1; then
+    aws_admin iam delete-role-policy --role-name "${METER_ROLE}" --policy-name dsql-meter
+    aws_admin iam delete-role --role-name "${METER_ROLE}"
+  fi
+  if aws_admin iam get-policy --policy-arn "arn:aws:iam::${ACCOUNT_ID}:policy${IAM_PATH}${METER_BOUNDARY_NAME}" >/dev/null 2>&1; then
+    aws_admin iam delete-policy --policy-arn "arn:aws:iam::${ACCOUNT_ID}:policy${IAM_PATH}${METER_BOUNDARY_NAME}"
+  fi
+  result "CI-METER" "PASS" "${METER_ROLE} and its boundary removed"
   tag="$(aws_admin iam list-open-id-connect-provider-tags --open-id-connect-provider-arn "${provider_arn}" \
     --query "Tags[?Key=='managed-by'].Value" --output text 2>/dev/null || true)"
   if [ "${tag}" = "dsql-live-01" ]; then
