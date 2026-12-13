@@ -1201,7 +1201,19 @@ cmd_phase0_run() {
   if [ "${#CONFIRM_ACCOUNT}" != "12" ]; then fail "--account must be the 12 digit account id"; fi
   if [ ! -x "${VENV_DIR}/bin/python" ]; then fail "run phase0-env first"; fi
   if [ ! -f "${PHASE0_DIR}/run_probes.py" ]; then fail "run this from the extracted CloudShell bundle"; fi
+  # Agent C L1: only these run_probes options may follow "--"; the endpoint,
+  # account, certificate and role ARNs always come from this script.
+  local index=0 count="${#PASS_ARGS[@]}"
+  while [ "${index}" -lt "${count}" ]; do
+    case "${PASS_ARGS[${index}]}" in
+      --phase|--suite|--probe-ids|--results-dir|--rv02-max-seconds|--tx-bound-seconds) index=$((index + 2)) ;;
+      *) fail "phase0-run allows only --phase, --suite, --probe-ids, --results-dir, --rv02-max-seconds and --tx-bound-seconds after --" ;;
+    esac
+  done
+  if [ "${index}" -ne "${count}" ]; then fail "the last option after -- has no value"; fi
   refuse_libpq_variables
+  # Agent C M1: a trail, or the explicit --event-history-only flag (E1, E4).
+  require_trail
   ensure_root_cert
   local prefix="arn:aws:iam::${CONFIRM_ACCOUNT}:role${PHASE0_IAM_PATH}"
   ( cd "${BUNDLE_DIR}" && "${VENV_DIR}/bin/python" -I docs/dsql/phase0/run_probes.py --cloudshell \

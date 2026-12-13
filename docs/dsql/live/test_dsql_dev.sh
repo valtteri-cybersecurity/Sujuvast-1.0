@@ -204,6 +204,40 @@ run_case access-checks-bad-state nonzero "STATE-PRIV  FAIL" "REVOKE-01" access-c
 check "access-checks-bad-state: no REVOKE was made" "$([ -f "${TEST_ROOT}/state/revoked" ] && [ -f "${TEST_ROOT}/state/mapped" ]; echo $?)"
 run_case state-check-bad-state nonzero "STATE-PRIV  FAIL" "" state-check
 
+# Agent C M1 and L1 (phase0-run): a fake bundle with a stub venv python.
+BUNDLE="${TEST_ROOT}/bundle"
+mkdir -p "${BUNDLE}/docs/dsql/phase0" "${TEST_ROOT}/home/.venv-dsql/bin"
+cp "${SCRIPT}" "${BUNDLE}/dsql_dev.sh"
+printf 'print("not run")\n' > "${BUNDLE}/docs/dsql/phase0/run_probes.py"
+printf '#!/usr/bin/env bash\necho "PYTHON_CALLED $*"\n' > "${TEST_ROOT}/home/.venv-dsql/bin/python"
+chmod 700 "${TEST_ROOT}/home/.venv-dsql/bin/python"
+
+run_phase0() {
+  # $1 name, $2 expected exit ("0" or "nonzero"), $3 must appear, $4 must not
+  # appear; the rest go to phase0-run after the fixed options.
+  local name="$1" expected="$2" must="$3" must_not="$4" output status
+  shift 4
+  status=0
+  output="$(env -i STUB_MODE="existing" STUB_STATE="${TEST_ROOT}/state" PATH="${TEST_ROOT}/bin:/usr/bin:/bin" \
+    HOME="${TEST_ROOT}/home" TMPDIR="${TEST_ROOT}" AWS_EXECUTION_ENV="CloudShell" \
+    bash "${BUNDLE}/dsql_dev.sh" phase0-run --cluster-id abc --account 123456789012 "$@" 2>&1)" || status=$?
+  if [ "${expected}" = "0" ]; then
+    check "${name}: exit status 0 (got ${status})" "$([ "${status}" = "0" ]; echo $?)"
+  else
+    check "${name}: exit status not 0 (got ${status})" "$([ "${status}" != "0" ]; echo $?)"
+  fi
+  check "${name}: output has '${must}'" "$(case "${output}" in *"${must}"*) echo 0 ;; *) echo 1 ;; esac)"
+  check "${name}: output has no '${must_not}'" "$(case "${output}" in *"${must_not}"*) echo 1 ;; *) echo 0 ;; esac)"
+}
+
+run_phase0 phase0-run-endpoint nonzero "phase0-run allows only" "PYTHON_CALLED" --event-history-only -- --endpoint x
+run_phase0 phase0-run-account nonzero "phase0-run allows only" "PYTHON_CALLED" --event-history-only -- --confirm-account 1
+run_phase0 phase0-run-flag nonzero "phase0-run allows only" "PYTHON_CALLED" --event-history-only -- --phase P1C --manual-o1
+run_phase0 phase0-run-no-value nonzero "has no value" "PYTHON_CALLED" --event-history-only -- --phase
+run_phase0 phase0-run-no-trail nonzero "no logging multi-Region" "PYTHON_CALLED" -- --phase P1C --suite calibration
+run_phase0 phase0-run-ok 0 "AUDIT: event history only (synthetic)" "STOP" --event-history-only -- --phase P1C --suite calibration
+run_phase0 phase0-run-args 0 "--cloudshell --region eu-north-1 --endpoint abc.dsql.eu-north-1.on.aws" "--manual-o1" --event-history-only -- --phase P1C --suite calibration
+
 if [ "${FAILURES}" != "0" ]; then
   printf '%s check(s) failed\n' "${FAILURES}"
   exit 1
