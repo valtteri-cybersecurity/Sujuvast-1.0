@@ -108,6 +108,8 @@ from carelog.config.operation_budget import install_statement_guard
 from carelog.config.operation_budget import note_statement_timeout_armed
 from carelog.config.operation_budget import remove_budget
 from carelog.config.operation_budget import remove_statement_guard
+from carelog.database.database_settings import ENGINE_POSTGRES
+from carelog.database.postgres_connection import get_database_engine
 from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.database.repositories.select_account_auth_state import (
     select_account_auth_state,
@@ -397,6 +399,19 @@ def _password_is_usable(password: object) -> bool:
     return usable
 
 
+def _is_postgres_engine() -> bool:
+    # C6 (adapter security contract v1.1), the same check as in the three
+    # transaction runners. The login read arms a statement_timeout with
+    # set_config, which has no approved compensation on Aurora DSQL yet
+    # (C-12), so it must not run there and turn the bound into a silent
+    # no-op. A setting that cannot be read is never taken as PostgreSQL.
+    try:
+        engine = get_database_engine()
+    except (ValueError, OSError):
+        return False
+    return engine == ENGINE_POSTGRES
+
+
 def _read_step(connect: Callable, reader: Callable, argument: object) -> object:
     """Run one short read with its own connection and close it.
 
@@ -409,8 +424,12 @@ def _read_step(connect: Callable, reader: Callable, argument: object) -> object:
     budget. Without an installed budget a default one is installed for the
     read. The read starts only while MINIMUM_ATTEMPT_MS of the budget is
     left; otherwise AuthenticationUnavailableError is raised without a
-    connection.
+    connection. A database engine other than PostgreSQL, or one that cannot
+    be read, raises it before any connection too (C6).
     """
+    if not _is_postgres_engine():
+        raise AuthenticationUnavailableError(UNAVAILABLE_DATABASE)
+
     failed = False
     value = None
 

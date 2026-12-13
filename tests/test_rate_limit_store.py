@@ -981,6 +981,22 @@ def test_capacity_race_allows_exactly_the_slots(rl_env):
     assert len(read_leases(rl_env.cursor, POOL)) == 3
 
 
+def test_capacity_race_on_a_larger_pool_allows_exactly_the_slots(rl_env):
+    # F32: every caller reads all free slots and tries them in a random
+    # order, so callers meet on the same rows. Each must still end with
+    # exactly one slot or capacity full, never an error or a shared slot.
+    store = make_store(rl_env)
+    outcomes = scenario_capacity_race(store, rl_env.cursor, slots=8, thread_count=24)
+
+    assert count_allowed(outcomes) == 8
+    capacity_full = 0
+    for outcome in outcomes:
+        if outcome.kind == STORE_CAPACITY_FULL:
+            capacity_full += 1
+    assert capacity_full == 16
+    assert len(read_leases(rl_env.cursor, POOL)) == 8
+
+
 def test_slots_are_reusable_after_release(rl_env):
     store = make_store(rl_env)
     outcomes = scenario_capacity_race(store, rl_env.cursor, slots=3, thread_count=12)
@@ -1894,10 +1910,12 @@ def test_release_after_a_takeover_never_frees_the_new_holder(rl_env):
 
 def test_reservation_during_an_open_release_is_refused_and_succeeds_after_it(rl_env):
     # Order 2: the release of the old lease locks the slot row first and its
-    # transaction stays open. SKIP LOCKED makes the concurrent reservation
-    # skip that row, so it is refused as capacity_full and writes nothing.
-    # After the release is committed the same reservation must succeed.
+    # transaction stays open. The concurrent reservation (F32, no SKIP LOCKED)
+    # waits for that row at most its lock timeout and is then refused as
+    # unavailable: it writes nothing and takes no slot (fail closed). After
+    # the release is committed the same reservation must succeed.
     store = make_store(rl_env)
+    fast_store = make_store(rl_env, lock_timeout_ms=100)
     late = NOW + timedelta(seconds=31)
     old_account = make_counter("order2-old", policy.DIMENSION_ACCOUNT, 100, END_OF_HOUR)
     new_account = make_counter("order2-new", policy.DIMENSION_ACCOUNT, 100, END_OF_HOUR)
@@ -1910,8 +1928,11 @@ def test_reservation_during_an_open_release_is_refused_and_succeeds_after_it(rl_
         with releaser.cursor() as releaser_cursor:
             assert release_capacity_slot(releaser_cursor, POOL, old.lease_id) is True
 
-            refused = store.reserve(new)
-            assert refused.kind == STORE_CAPACITY_FULL
+            started = time.monotonic()
+            refused = error_of(fast_store.reserve, new)
+            elapsed = time.monotonic() - started
+            assert isinstance(refused, StoreUnavailableError)
+            assert elapsed < RACE_TIMEOUT_SECONDS
             assert read_count(rl_env.cursor, new_account.bucket_id) == 0
             assert read_leases(rl_env.cursor, POOL) == [old.lease_id]
 

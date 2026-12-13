@@ -42,6 +42,7 @@ ENVIRONMENTS = {
     "security": {"port": 5435, "container": "carelog-postgres-security", "worktree": "CareLog-DSQL-A"},
     # DSQL-LIVE-02 (agent B). 5436 is taken by another worktree's server.
     "live-b": {"port": 5437, "container": "carelog-postgres-live-b", "worktree": "CareLog-DSQL-LIVE-B"},
+    "dsql-live-c": {"port": 5438, "container": "carelog-postgres-dsql-live-c", "worktree": "CareLog-DSQL-LIVE-C"},
 }
 
 TEST_HOST = "127.0.0.1"

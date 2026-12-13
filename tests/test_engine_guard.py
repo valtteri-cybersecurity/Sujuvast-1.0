@@ -1,8 +1,9 @@
 """The engine guard of the three transaction runners (C6, DSQL-LITE-02A).
 
 Aurora DSQL has no approved compensation for C-09, C-12 and C-13 yet, so the
-protected writes, the session transactions and the rate limit store refuse it
-with their fixed unavailable error before any connection. A database setting
+protected writes, the session transactions, the rate limit store and the
+login read (DSQL-LIVE-03) refuse it with their fixed unavailable error before
+any connection. A database setting
 that cannot be read is refused the same way. PostgreSQL works as before.
 """
 
@@ -14,12 +15,13 @@ from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
 from carelog.database import database_settings
 from carelog.database import postgres_connection
+from carelog.security import password_authentication
 from carelog.security import postgres_rate_limit_store
 from carelog.security import session_service
 from carelog.security.rate_limiter import StoreUnavailableError
 from carelog.services import authorization
 
-RUNNER_MODULES = (authorization, session_service, postgres_rate_limit_store)
+RUNNER_MODULES = (authorization, session_service, postgres_rate_limit_store, password_authentication)
 
 # What each runner module binds itself, recorded at import, before any fixture
 # of conftest.py replaces it for the other tests.
@@ -67,14 +69,27 @@ def run_store_release(connect):
     return postgres_rate_limit_store._run_transaction(connect, never_called_work, admit=False)
 
 
+def never_called_reader(cursor, argument):
+    raise AssertionError("reader must not run")
+
+
+def run_login_read(connect):
+    return password_authentication._read_step(connect, never_called_reader, 1)
+
+
 # Each runner, the error it raises and its fixed text.
 RUNNERS = [
     (run_protected, DatabaseConnectionError, authorization.ENGINE_UNAVAILABLE_ERROR),
     (run_session, session_service.SessionUnavailableError, session_service.UNAVAILABLE_ERROR),
     (run_store, StoreUnavailableError, postgres_rate_limit_store.UNAVAILABLE_ERROR),
     (run_store_release, StoreUnavailableError, postgres_rate_limit_store.UNAVAILABLE_ERROR),
+    (
+        run_login_read,
+        password_authentication.AuthenticationUnavailableError,
+        password_authentication.UNAVAILABLE_ERROR,
+    ),
 ]
-RUNNER_IDS = ["protected", "session", "store", "store_release"]
+RUNNER_IDS = ["protected", "session", "store", "store_release", "login_read"]
 
 
 def use_settings_engine(monkeypatch, engine):

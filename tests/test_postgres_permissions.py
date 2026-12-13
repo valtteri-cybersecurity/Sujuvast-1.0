@@ -1776,6 +1776,8 @@ FAKE_ROLE = "carelog_test_fake_role"
 ROLE_QUERY_KEYS = (
     ("rolsuper, rolcreatedb", "attributes"),
     ("pg_auth_members", "memberships"),
+    # DSQL-LIVE-03R: the independent membership check through pg_has_role
+    ("pg_has_role", "role_membership"),
     ("relowner", "owned"),
     ("pg_largeobject_metadata", "large_objects"),
     ("pg_parameter_acl", "parameter_acl"),
@@ -1790,6 +1792,7 @@ def clean_role_answers():
     return {
         "attributes": (False, False, False, False, False),
         "memberships": (0,),
+        "role_membership": [("other_role", False, False)],
         "owned": (0, 0, 0, 0),
         "large_objects": (0,),
         "parameter_acl": (0,),
@@ -1819,6 +1822,9 @@ class FakeRoleCursor:
             raise AssertionError("unexpected query")
 
     def fetchone(self):
+        return self.answers[self.last_key]
+
+    def fetchall(self):
         return self.answers[self.last_key]
 
 
@@ -1860,6 +1866,24 @@ ROLE_REFUSALS = (
         "memberships",
         (1,),
         "Runtime account has role memberships. Manual review required",
+    ),
+    (
+        "member_through_pg_has_role",
+        "role_membership",
+        [("other_role", True, False)],
+        "Runtime account has a role membership. Manual review required",
+    ),
+    (
+        "has_a_member_through_pg_has_role",
+        "role_membership",
+        [("other_role", False, True)],
+        "Runtime account has a role membership. Manual review required",
+    ),
+    (
+        "empty_role_catalog",
+        "role_membership",
+        [],
+        "Runtime account: the role catalog is empty. Manual review required",
     ),
     (
         "owns_table",

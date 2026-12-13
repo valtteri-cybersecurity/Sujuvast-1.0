@@ -647,3 +647,16 @@ def test_the_dsql_live_b_worktree_has_its_own_test_server(tmp_path):
 
     assert carelog_test.worktree_environment(root) == "live-b"
     assert carelog_test.ENVIRONMENTS["live-b"]["port"] == 5437
+
+
+def test_the_dsql_live_c_worktree_has_its_own_test_server():
+    # DSQL-LIVE-03R: the security worktree runs its PostgreSQL tests on its
+    # own disposable server; 5436 and 5437 belong to other worktrees.
+    environment = carelog_test.ENVIRONMENTS["dsql-live-c"]
+    assert environment["port"] == 5438
+    assert environment["container"] == "carelog-postgres-dsql-live-c"
+    assert environment["worktree"] == "CareLog-DSQL-LIVE-C"
+    for name in carelog_test.ENVIRONMENTS:
+        if name != "dsql-live-c":
+            assert carelog_test.ENVIRONMENTS[name]["port"] != 5438
+            assert carelog_test.ENVIRONMENTS[name]["worktree"] != "CareLog-DSQL-LIVE-C"
