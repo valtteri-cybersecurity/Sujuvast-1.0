@@ -551,7 +551,18 @@ cmd_rollback() {
       run_sql admin "${admin_token}" "DROP ROLE ${role}"
     fi
   done
+
+  # Proof from the catalog: no smoke role and no mapping is left, so the names
+  # can never serve two purposes once the business baseline creates its roles.
+  local left_roles left_mappings left_schema
+  left_roles="$(run_sql admin "${admin_token}" "SELECT count(*) FROM pg_roles WHERE rolname IN ('${RUNTIME_DB_ROLE}', '${MIGRATOR_DB_ROLE}')")"
+  left_mappings="$(run_sql admin "${admin_token}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE pg_role_name IN ('${RUNTIME_DB_ROLE}', '${MIGRATOR_DB_ROLE}') OR arn IN ('${RUNTIME_ROLE_ARN}', '${MIGRATOR_ROLE_ARN}')")"
+  left_schema="$(run_sql admin "${admin_token}" "SELECT count(*) FROM pg_namespace WHERE nspname = '${SMOKE_SCHEMA}'")"
   admin_token=""
+  if [ "${left_roles}" != "0" ] || [ "${left_mappings}" != "0" ] || [ "${left_schema}" != "0" ]; then
+    fail "rollback incomplete: roles=${left_roles} mappings=${left_mappings} schema=${left_schema}"
+  fi
+  result "ROLLBACK-DB" "PASS" "no smoke role, mapping or schema left"
 
   for role in "${RUNTIME_ROLE}" "${MIGRATOR_ROLE}"; do
     if aws_admin iam get-role --role-name "${role}" >/dev/null 2>&1; then
