@@ -1,7 +1,8 @@
 """The lookup digest (blind index) of the alias nickname (PROFILE-ALIAS-02).
 
 The nickname of an alias client must be unique within one organization, and
-the database enforces it with UNIQUE (organization_id, alias_lookup_digest).
+the database enforces it with UNIQUE (organization_id, alias_lookup_digest_hex),
+the hex form of the digest (bytea is not indexable on Aurora DSQL).
 The nickname itself is encrypted with a new data key per value, so equal
 nicknames never give equal ciphertexts. The digest is the comparable value:
 

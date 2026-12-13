@@ -81,6 +81,7 @@ TYPE_CHECK = "chk_clients_profile_type"
 INDEX_ERROR = "Invalid index: uq_clients_alias_lookup"
 CHECK_ERROR = "Invalid constraint: chk_clients_profile_fields"
 KEY_TABLE_ERROR = "Invalid table: alias_lookup_keys"
+HEX_COLUMN_ERROR = "Invalid column: clients.alias_lookup_digest_hex"
 
 
 def _all_null(columns):
@@ -231,6 +232,25 @@ def validate(cursor):
     for part in required_check_parts():
         if part not in rows[0][0]:
             raise RuntimeError(CHECK_ERROR)
+
+    # The unique index must tie to the digest: the hex column is generated
+    # from it and stored, never a column that a writer fills.
+    cursor.execute(
+        """
+        SELECT a.attgenerated, pg_get_expr(d.adbin, d.adrelid)
+        FROM pg_attribute AS a
+        LEFT JOIN pg_attrdef AS d
+          ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        WHERE a.attrelid = 'clients'::regclass
+          AND a.attname = 'alias_lookup_digest_hex'
+          AND NOT a.attisdropped
+        """
+    )
+    rows = cursor.fetchall()
+    if len(rows) != 1 or rows[0][0] != "s" or rows[0][1] is None:
+        raise RuntimeError(HEX_COLUMN_ERROR)
+    if "encode(alias_lookup_digest, 'hex'" not in rows[0][1]:
+        raise RuntimeError(HEX_COLUMN_ERROR)
 
     cursor.execute(
         """

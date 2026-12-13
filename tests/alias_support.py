@@ -87,7 +87,7 @@ class FakeStore:
     """Rows by (organization id, client id). Records what it was given.
 
     It refuses a second row with the same (organization id, lookup digest),
-    archived rows included, as UNIQUE (organization_id, alias_lookup_digest)
+    archived rows included, as UNIQUE (organization_id, alias_lookup_digest_hex)
     of the candidate migration does.
     """
 

@@ -30,7 +30,7 @@ Requirements of an implementation:
     - the store reads and changes only rows of the alias profile, always of
       the given organization, and writes no person column. The database
       refuses a second client with the same digest in one organization
-      (UNIQUE (organization_id, alias_lookup_digest)), archived clients
+      (UNIQUE (organization_id, alias_lookup_digest_hex), the hex form of the digest), archived clients
       included; the store turns that refusal into AliasNicknameTakenError.
       A SELECT before the write is never the check.
 """

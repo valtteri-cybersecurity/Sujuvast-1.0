@@ -13,7 +13,6 @@ because the columns exist only in the unregistered candidate migration
 
 from psycopg.errors import UniqueViolation
 
-from carelog.database.postgres_migrations.alias_storage_candidate import UNIQUE_INDEX
 from carelog.database.repositories.insert_alias_client import insert_alias_client
 from carelog.database.repositories.reserve_client_id import reserve_client_id
 from carelog.database.repositories.select_alias_client import select_alias_client
@@ -26,6 +25,10 @@ from carelog.services.alias_protection import ProtectedNickname
 from carelog.services.exceptions import AliasNicknameTakenError
 
 NICKNAME_TAKEN_ERROR = "Nickname in use"
+
+# The name of the unique index of the lookup digest. The migration must create
+# exactly this name; tests/test_alias_storage_candidate.py checks it.
+NICKNAME_UNIQUE_INDEX = "uq_clients_alias_lookup"
 
 # The stored columns of a protected nickname, by the name of its field.
 ENVELOPE_COLUMNS = (
@@ -83,7 +86,7 @@ def _to_service_row(row: dict) -> dict:
 
 
 def _is_nickname_taken(error: UniqueViolation) -> bool:
-    return error.diag.constraint_name == UNIQUE_INDEX
+    return error.diag.constraint_name == NICKNAME_UNIQUE_INDEX
 
 
 class PostgresAliasClientStore:

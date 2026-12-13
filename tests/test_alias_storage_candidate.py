@@ -555,3 +555,22 @@ def test_a_failed_transaction_leaves_no_row_and_no_reservation(alias_database):
     # The nickname was not reserved by the failed attempt.
     alias_clients.add_alias_client(alias_database.access(), {"nickname": "Hilma"}, components())
     assert count_alias_rows(alias_database.cursor) == 1
+
+
+def test_the_store_and_the_candidate_name_the_same_unique_index():
+    from carelog.services.alias_store import NICKNAME_UNIQUE_INDEX
+
+    assert NICKNAME_UNIQUE_INDEX == alias_storage_candidate.UNIQUE_INDEX
+
+
+def test_the_validator_refuses_a_plain_hex_column(alias_database):
+    cursor = alias_database.cursor
+    cursor.execute("DROP INDEX " + alias_storage_candidate.UNIQUE_INDEX)
+    cursor.execute("ALTER TABLE clients DROP COLUMN alias_lookup_digest_hex")
+    cursor.execute("ALTER TABLE clients ADD COLUMN alias_lookup_digest_hex TEXT NULL")
+    cursor.execute(
+        "CREATE UNIQUE INDEX " + alias_storage_candidate.UNIQUE_INDEX
+        + " ON clients (organization_id, alias_lookup_digest_hex)"
+    )
+    with pytest.raises(RuntimeError):
+        alias_storage_candidate.validate(cursor)
