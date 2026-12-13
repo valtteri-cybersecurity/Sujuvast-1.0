@@ -34,6 +34,19 @@ of Aurora DSQL is a separate operator module that the runtime packages never
 import (adapter security contract C4). The head version is recorded in
 schema_migrations only after the caller's validate function has passed.
 
+A reconcile result is not a security proof. A table reconcile compares
+columns only, so a table that someone created by hand after a crash, without
+its UNIQUE, CHECK or generated definitions, could pass it. The DSQL validator
+of the security layer, which the caller passes as validate, proves the exact
+constraints, indexes, owners and ACLs before any version is recorded.
+
+Order rules for the step list (security layer, contract v2): the first step
+is ALTER DEFAULT PRIVILEGES ... REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, the
+grants come last, and every GRANT, REVOKE and ALTER DEFAULT PRIVILEGES step
+uses an ACL reconcile below. The runner grants nothing itself: the journal
+table gets no runtime privilege. No runtime role is mapped to IAM before
+run_dsql_baseline has returned (the operator runbook keeps this order).
+
 Only one runner may run at a time. Two runners collide on the journal key or
 on the DDL and stop; neither can record a step it did not finish.
 
@@ -531,3 +544,141 @@ def make_index_reconciler(index, table, unique):
         return RECONCILE_PRESENT
 
     return reconcile
+
+
+# The ACL readers of the ACL reconcile. The query is chosen from this fixed
+# table by kind; no SQL text is built from an argument.
+ACL_QUERIES = {
+    "table": (
+        "SELECT c.relacl::text[] FROM pg_class AS c "
+        "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relname = %s AND c.relkind = 'r'"
+    ),
+    "sequence": (
+        "SELECT c.relacl::text[] FROM pg_class AS c "
+        "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relname = %s AND c.relkind = 'S'"
+    ),
+    "schema": "SELECT n.nspacl::text[] FROM pg_namespace AS n WHERE n.nspname = %s",
+}
+DEFAULT_ACL_QUERY = (
+    "SELECT d.defaclacl::text[] FROM pg_default_acl AS d "
+    "JOIN pg_roles AS r ON r.oid = d.defaclrole "
+    "WHERE r.rolname = %s AND d.defaclnamespace = 0 AND d.defaclobjtype = %s"
+)
+FUNCTION_PRIVILEGE_QUERY = "SELECT has_function_privilege(%s, %s, 'EXECUTE')"
+DEFAULT_ACL_OBJECT_TYPES = ("r", "S", "f", "T", "n")
+ACL_ARGUMENT_ERROR = "invalid ACL reconcile arguments"
+
+
+def make_acl_reconciler(kind, name, before, after):
+    """Return a reconcile function for a GRANT or REVOKE step on one object.
+
+    before and after are the exact ACL items (aclitem text, for example
+    "carelog_app=r/owner") before and after the step; an empty frozenset
+    stands for a NULL ACL (the built-in default). The ACL found equal to
+    after is present, equal to before is absent, anything else (and a
+    missing object) is different.
+    """
+    if kind not in ACL_QUERIES:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    _check_acl_arguments(name, before, after)
+    query = ACL_QUERIES[kind]
+
+    def reconcile(cursor):
+        cursor.execute(query, (name,))
+        rows = cursor.fetchall()
+        if len(rows) != 1:
+            return RECONCILE_DIFFERENT
+        return _compare_acl(rows[0][0], before, after)
+
+    return reconcile
+
+
+def make_default_acl_reconciler(role, object_type, before, after):
+    """Return a reconcile function for an ALTER DEFAULT PRIVILEGES step.
+
+    It reads the global entry (no schema) of the role for the object type
+    ("f" for functions). No entry is the empty frozenset.
+    """
+    if object_type not in DEFAULT_ACL_OBJECT_TYPES:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    _check_acl_arguments(role, before, after)
+
+    def reconcile(cursor):
+        cursor.execute(DEFAULT_ACL_QUERY, (role, object_type))
+        rows = cursor.fetchall()
+        if len(rows) == 0:
+            return _compare_acl(None, before, after)
+        if len(rows) != 1:
+            return RECONCILE_DIFFERENT
+        return _compare_acl(rows[0][0], before, after)
+
+    return reconcile
+
+
+def make_function_privilege_reconciler(signature, roles, before, after):
+    """Return a reconcile function for a GRANT or REVOKE EXECUTE step.
+
+    Aurora DSQL has no pg_proc, so the function ACL is read through
+    has_function_privilege for every role of roles (which must include a
+    role without grants that stands for PUBLIC). before and after are the
+    frozensets of the roles that may execute before and after the step.
+    """
+    if type(signature) is not str or len(signature) == 0:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    if type(roles) is not tuple or len(roles) == 0:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    for role in roles:
+        if type(role) is not str or len(role) == 0:
+            raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    _check_acl_arguments(signature, before, after)
+    for role in before | after:
+        if role not in roles:
+            raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+
+    def reconcile(cursor):
+        allowed = set()
+        for role in roles:
+            cursor.execute(FUNCTION_PRIVILEGE_QUERY, (role, signature))
+            rows = cursor.fetchall()
+            if len(rows) != 1 or type(rows[0][0]) is not bool:
+                return RECONCILE_DIFFERENT
+            if rows[0][0]:
+                allowed.add(role)
+        return _compare_acl_sets(frozenset(allowed), before, after)
+
+    return reconcile
+
+
+def _check_acl_arguments(name, before, after):
+    if type(name) is not str or len(name) == 0:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    if type(before) is not frozenset or type(after) is not frozenset:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    if before == after:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    for item in before | after:
+        if type(item) is not str or len(item) == 0:
+            raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+
+
+def _compare_acl(value, before, after):
+    """Compare an ACL read from the catalog (a text array or NULL)."""
+    found = set()
+    if value is not None:
+        if type(value) is not list:
+            return RECONCILE_DIFFERENT
+        for item in value:
+            if type(item) is not str:
+                return RECONCILE_DIFFERENT
+            found.add(item)
+    return _compare_acl_sets(frozenset(found), before, after)
+
+
+def _compare_acl_sets(found, before, after):
+    if found == after:
+        return RECONCILE_PRESENT
+    if found == before:
+        return RECONCILE_ABSENT
+    return RECONCILE_DIFFERENT

@@ -18,6 +18,9 @@ from carelog.database.dsql_baseline import DsqlBaselineError
 from carelog.database.dsql_baseline import RECONCILE_ABSENT
 from carelog.database.dsql_baseline import RECONCILE_DIFFERENT
 from carelog.database.dsql_baseline import RECONCILE_PRESENT
+from carelog.database.dsql_baseline import make_acl_reconciler
+from carelog.database.dsql_baseline import make_default_acl_reconciler
+from carelog.database.dsql_baseline import make_function_privilege_reconciler
 from carelog.database.dsql_baseline import make_index_reconciler
 from carelog.database.dsql_baseline import make_table_reconciler
 from carelog.database.dsql_baseline import run_dsql_baseline
@@ -705,3 +708,119 @@ def test_postgres_migrations_refuse_an_aurora_dsql_host(host):
 @pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "/var/run/postgresql", "db.internal", "", None])
 def test_postgres_hosts_are_not_taken_for_aurora_dsql(host):
     assert postgres_migrate.is_dsql_host(host) is False
+
+
+# ACL reconcilers (security layer condition B2)
+
+OWNER_ONLY = frozenset(["carelog_owner=arwdDxt/carelog_owner"])
+WITH_APP = frozenset(["carelog_owner=arwdDxt/carelog_owner", "carelog_app=r/carelog_owner"])
+
+
+def test_acl_reconciler_reads_the_exact_acl():
+    reconcile = make_acl_reconciler("table", "clients", OWNER_ONLY, WITH_APP)
+
+    assert reconcile(CatalogCursor([(sorted(WITH_APP),)])) == RECONCILE_PRESENT
+    assert reconcile(CatalogCursor([(sorted(OWNER_ONLY),)])) == RECONCILE_ABSENT
+    # One privilege more than the step gives is not accepted
+    wider = sorted(WITH_APP) + ["carelog_app=w/carelog_owner"]
+    assert reconcile(CatalogCursor([(wider,)])) == RECONCILE_DIFFERENT
+    # A missing object, or a NULL ACL that is neither state
+    assert reconcile(CatalogCursor([])) == RECONCILE_DIFFERENT
+    assert reconcile(CatalogCursor([(None,)])) == RECONCILE_DIFFERENT
+
+
+def test_default_acl_reconciler_revoke_from_public_first_step():
+    # ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC: no
+    # entry before, an owner-only entry after
+    after = frozenset(["carelog_owner=X/carelog_owner"])
+    reconcile = make_default_acl_reconciler("carelog_owner", "f", frozenset(), after)
+    cursor = CatalogCursor([])
+
+    assert reconcile(cursor) == RECONCILE_ABSENT
+    assert cursor.parameters == ("carelog_owner", "f")
+    assert reconcile(CatalogCursor([(sorted(after),)])) == RECONCILE_PRESENT
+    assert reconcile(CatalogCursor([(["=X/carelog_owner"],)])) == RECONCILE_DIFFERENT
+
+
+class PrivilegeCursor:
+    def __init__(self, allowed):
+        self.allowed = allowed
+        self.result = None
+
+    def execute(self, query, parameters=()):
+        self.result = [(parameters[0] in self.allowed,)]
+
+    def fetchall(self):
+        return self.result
+
+
+def test_function_privilege_reconciler_checks_every_role_and_public():
+    roles = ("carelog_activation", "carelog_app", "carelog_public_probe")
+    reconcile = make_function_privilege_reconciler(
+        "carelog_definer.redeem_invitation(bytea)",
+        roles,
+        frozenset(),
+        frozenset(["carelog_activation"]),
+    )
+
+    assert reconcile(PrivilegeCursor(set())) == RECONCILE_ABSENT
+    assert reconcile(PrivilegeCursor({"carelog_activation"})) == RECONCILE_PRESENT
+    # PUBLIC still holds EXECUTE: every role can run it
+    assert reconcile(PrivilegeCursor(set(roles))) == RECONCILE_DIFFERENT
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("view", "clients", OWNER_ONLY, WITH_APP),
+        ("table", "", OWNER_ONLY, WITH_APP),
+        ("table", "clients", OWNER_ONLY, OWNER_ONLY),
+        ("table", "clients", set(OWNER_ONLY), WITH_APP),
+        ("table", "clients", OWNER_ONLY, frozenset([""])),
+    ],
+)
+def test_acl_reconciler_refuses_invalid_arguments(arguments):
+    with pytest.raises(DsqlBaselineError, match="ACL reconcile"):
+        make_acl_reconciler(*arguments)
+
+
+def test_function_privilege_reconciler_needs_every_named_role_in_roles():
+    with pytest.raises(DsqlBaselineError, match="ACL reconcile"):
+        make_function_privilege_reconciler(
+            "f(bigint)", ("carelog_app",), frozenset(), frozenset(["carelog_activation"])
+        )
+
+
+# The runner grants nothing (security layer condition B4)
+
+
+class StatementRecorder(FakeConnection):
+    def __init__(self, database):
+        FakeConnection.__init__(self, database)
+        self.sent = []
+
+    def cursor(self):
+        cursor = FakeCursor(self)
+        sent = self.sent
+        original = cursor.execute
+
+        def record(query, parameters=()):
+            sent.append(query)
+            return original(query, parameters)
+
+        cursor.execute = record
+        return cursor
+
+
+def test_the_runner_itself_never_grants_or_revokes_a_privilege():
+    database = FakeDatabase()
+    connection = StatementRecorder(database)
+
+    run_dsql_baseline(connection, make_steps(), Validator(), HEAD_VERSION)
+
+    for query in connection.sent:
+        words = query.upper().split()
+        assert "GRANT" not in words
+        assert "REVOKE" not in words
+        assert "OWNER" not in words
+    assert "GRANT" not in dsql_baseline.CREATE_JOURNAL_STATEMENT.upper()
