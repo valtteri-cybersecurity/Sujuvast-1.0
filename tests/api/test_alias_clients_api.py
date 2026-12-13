@@ -155,7 +155,7 @@ def test_a_taken_nickname_is_a_fixed_409_without_the_other_client(
     assert CANARY.upper() not in caplog.text
 
 
-@pytest.mark.parametrize("query", ["limit=0", "limit=201", "after_id=-1", "limit=x"])
+@pytest.mark.parametrize("query", ["limit=0", "limit=51", "after_id=-1", "limit=x"])
 def test_invalid_pages_are_a_fixed_422(
     monkeypatch, api_client, as_user, database, query
 ):

@@ -645,7 +645,7 @@ def test_lists_are_bounded_pages_by_id(database):
 
     first = alias_clients.get_alias_clients(access(), components, limit=2)
     rest = alias_clients.get_alias_clients(
-        access(), components, after_id=first[-1]["id"], limit=200
+        access(), components, after_id=first[-1]["id"], limit=50
     )
 
     listed = []
@@ -657,7 +657,7 @@ def test_lists_are_bounded_pages_by_id(database):
 
 @pytest.mark.parametrize(
     ("after_id", "limit"),
-    [(-1, 10), (0, 0), (0, 201), (0, True), ("0", 10), (2147483648, 10)],
+    [(-1, 10), (0, 0), (0, 51), (0, True), ("0", 10), (2147483648, 10)],
 )
 def test_invalid_pages_are_refused_before_the_database(database, after_id, limit):
     with pytest.raises(InputValidationError):

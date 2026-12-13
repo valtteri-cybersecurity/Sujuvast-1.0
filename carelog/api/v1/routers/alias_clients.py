@@ -60,7 +60,7 @@ def _not_found() -> HTTPException:
 )
 def list_alias_clients(
     after_id: int = Query(default=0, ge=0, le=2147483647),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=50),
     access: OrganizationAccess = Depends(get_current_access),
 ):
     # Bounded pages by id: every listed nickname costs one decryption.

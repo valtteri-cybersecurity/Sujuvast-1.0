@@ -53,9 +53,10 @@ from carelog.services.user_validation import is_admin
 # The revision of a new nickname. Every change adds one.
 FIRST_REVISION = 1
 
-# A list is bounded, so a list costs at most this many nickname decryptions.
+# A list is bounded, so a list costs at most this many nickname decryptions
+# (agent A: at most 50).
 DEFAULT_LIST_LIMIT = 50
-MAX_LIST_LIMIT = 200
+MAX_LIST_LIMIT = 50
 MAX_CLIENT_ID = 2147483647
 REVISION_CONFLICT_ERROR = "Transaction rolled back"
 
