@@ -195,16 +195,17 @@ def test_the_scan_sees_the_real_units_of_work():
 
 PACKAGE_DIRECTORY = "carelog"
 
-# protect and reveal are also the names of unrelated methods (for example
-# DatabaseSecret.reveal of a password), so the indirect scan does not follow
-# them by name. The alias protector, the only key service object with these
-# methods, is injected and counted by the dynamic tests
-# (tests/test_alias_clients.py: a retried write makes no new key call).
-INDIRECT_KEY_SERVICE_FUNCTIONS = []
-for key_function in KEY_SERVICE_FUNCTIONS:
-    if key_function not in ("protect", "reveal"):
-        INDIRECT_KEY_SERVICE_FUNCTIONS.append(key_function)
-INDIRECT_KEY_SERVICE_FUNCTIONS = tuple(INDIRECT_KEY_SERVICE_FUNCTIONS)
+# protect and reveal are also the names of unrelated methods. Instead of
+# leaving the names out, the exact call sites that are known not to reach
+# the key service are allowed here, as (file, calling function, name). Any
+# other protect or reveal on a path from a unit of work is reported; a new
+# false alarm is added to this list visibly, in review (security layer,
+# review of 1c0e252).
+KNOWN_NON_KEY_CALLS = (
+    # DatabaseSecret.reveal: the password of a PostgreSQL connection
+    ("carelog/database/postgres_connection.py", "open_database_connection", "reveal"),
+    ("carelog/database/database_settings.py", "_check_production_settings", "reveal"),
+)
 
 
 def index_functions(root):
@@ -226,27 +227,30 @@ def key_service_paths_from_work_functions(root):
         for path, work in functions.get(name, []):
             if not path.startswith(WORK_PACKAGES):
                 continue
-            reached = reach_key_service(work, functions)
+            reached = reach_key_service(work, functions, path)
             if reached is not None:
                 found.append(path + ":" + str(work.lineno) + " " + " -> ".join(reached))
     return found
 
 
-def reach_key_service(start, functions):
+def reach_key_service(start, functions, start_path):
     # Breadth-first over called names; returns the first chain that ends in
-    # a key service function, or None.
-    queue = [(start, [])]
+    # a key service function, or None. A call that is a known non-key call
+    # of KNOWN_NON_KEY_CALLS is not reported.
+    queue = [(start, start_path, [])]
     seen = set()
     while queue:
-        node, chain = queue.pop(0)
+        node, path, chain = queue.pop(0)
         for name in called_names(node):
-            if name in INDIRECT_KEY_SERVICE_FUNCTIONS:
-                return chain + [name]
+            if name in KEY_SERVICE_FUNCTIONS:
+                if (path, node.name, name) not in KNOWN_NON_KEY_CALLS:
+                    return chain + [name]
+                continue
             if name in seen or name in WORK_FUNCTION_NAMES:
                 continue
             seen.add(name)
-            for path, definition in functions.get(name, []):
-                queue.append((definition, chain + [name]))
+            for definition_path, definition in functions.get(name, []):
+                queue.append((definition, definition_path, chain + [name]))
     return None
 
 
@@ -293,3 +297,34 @@ def test_the_indirect_scan_reaches_deep_into_the_package():
     assert "authorize_write" in reached
     assert "get_postgres_connection" in reached
     assert len(reached) > 100
+
+
+def test_a_planted_protect_call_of_a_helper_is_reported(tmp_path):
+    # The method names protect and reveal are followed too: only the exact
+    # known call sites are allowed.
+    package = tmp_path / "carelog" / "services"
+    package.mkdir(parents=True)
+    (package / "planted.py").write_text(
+        "def store_nickname(cursor, components, value):\n"
+        "    return components.protector.protect(nickname=value)\n"
+        "def add(access):\n"
+        "    def work(cursor):\n"
+        "        return store_nickname(cursor, None, 'x')\n"
+        "    return work\n",
+        encoding="utf-8",
+    )
+
+    found = key_service_paths_from_work_functions(tmp_path)
+
+    assert found == ["carelog/services/planted.py:4 store_nickname -> protect"]
+
+
+def test_every_known_non_key_call_still_exists():
+    # A stale entry would hide nothing today but could hide a later call.
+    functions = index_functions(PROJECT_ROOT)
+    for path, function_name, called in KNOWN_NON_KEY_CALLS:
+        found = False
+        for definition_path, definition in functions.get(function_name, []):
+            if definition_path == path and called in called_names(definition):
+                found = True
+        assert found, (path, function_name, called)

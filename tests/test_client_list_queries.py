@@ -186,3 +186,52 @@ def test_the_unpaged_client_list_is_gone_before_client_fields_are_encrypted():
         # The gate: encryption of the client fields is refused while the
         # unpaged, name-ordered list exists.
         assert encryption == []
+
+
+# The person client fields of aad.py. Outside the security layer, no module
+# of the package may use them while the unpaged list exists, so a new
+# client module cannot get around the fixed file list above (security
+# layer review of 8259e11).
+PERSON_CLIENT_FIELD_IDS = (
+    "CLIENT_FIRST_NAME",
+    "CLIENT_LAST_NAME",
+    "CLIENT_STREET_ADDRESS",
+    "CLIENT_POSTAL_CODE",
+    "CLIENT_CITY",
+    "CLIENT_PHONE",
+    "CLIENT_EMAIL",
+)
+SECURITY_LAYER_DIRECTORY = "carelog/security/"
+
+
+def person_field_users_outside_the_security_layer(root):
+    users = []
+    for path in sorted((root / "carelog").rglob("*.py")):
+        relative = str(path.relative_to(root))
+        if relative.startswith(SECURITY_LAYER_DIRECTORY):
+            continue
+        source = path.read_text(encoding="utf-8")
+        for name in PERSON_CLIENT_FIELD_IDS:
+            if name in source:
+                users.append(relative + ": " + name)
+    return users
+
+
+def test_no_module_encrypts_person_client_fields_while_the_unpaged_list_exists():
+    root = Path(__file__).resolve().parent.parent
+
+    if unpaged_list_exists(root):
+        assert person_field_users_outside_the_security_layer(root) == []
+
+
+def test_the_package_scan_finds_a_new_client_module(tmp_path):
+    module = tmp_path / "carelog" / "services" / "client_search.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("FIELD = aad.CLIENT_LAST_NAME\n", encoding="utf-8")
+    allowed = tmp_path / "carelog" / "security" / "aad.py"
+    allowed.parent.mkdir(parents=True)
+    allowed.write_text("CLIENT_LAST_NAME = (1, 2, 7)\n", encoding="utf-8")
+
+    assert person_field_users_outside_the_security_layer(tmp_path) == [
+        "carelog/services/client_search.py: CLIENT_LAST_NAME"
+    ]
