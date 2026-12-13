@@ -27,7 +27,9 @@ export async function prepareReceiptUpload(file: File): Promise<ReceiptUpload> {
     return { blob: file, contentType: 'application/pdf' };
   }
 
-  const bitmap = await createImageBitmap(file);
+  // The EXIF orientation is applied while decoding, before the canvas drops the EXIF data:
+  // a portrait photo stays upright although the new file has no orientation tag.
+  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
   try {
     const size = scaledSize(bitmap.width, bitmap.height);
     const canvas = document.createElement('canvas');

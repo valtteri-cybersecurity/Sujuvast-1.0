@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { scaledSize } from '../../src/features/receipts/receiptImage';
 import {
   buildReceiptRequest,
@@ -87,5 +87,27 @@ describe('camera photo size', () => {
     expect(scaledSize(4000, 3000)).toEqual({ width: 2048, height: 1536 });
     expect(scaledSize(1000, 4096)).toEqual({ width: 500, height: 2048 });
     expect(scaledSize(800, 600)).toEqual({ width: 800, height: 600 });
+  });
+});
+
+describe('camera photo orientation', () => {
+  it('decodes with the EXIF orientation applied before the EXIF data is dropped', async () => {
+    const { prepareReceiptUpload } = await import('../../src/features/receipts/receiptImage');
+    const close = vi.fn();
+    const createImageBitmap = vi.fn().mockResolvedValue({ width: 3000, height: 4000, close });
+    vi.stubGlobal('createImageBitmap', createImageBitmap);
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback) {
+      callback(new Blob(['jpeg'], { type: 'image/jpeg' }));
+    });
+
+    const upload = await prepareReceiptUpload(new File(['x'], 'kuva.jpg', { type: 'image/jpeg' }));
+    expect(createImageBitmap.mock.calls[0][1]).toEqual({ imageOrientation: 'from-image' });
+    expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 1536, 2048);
+    expect(upload.contentType).toBe('image/jpeg');
+    expect(close).toHaveBeenCalled();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });
