@@ -231,7 +231,8 @@ opener only in `postgres_connection.py` and `devtools/dsql_live_smoke.py`
 (S1/S2 closed). LOW (before the runtime provider gate opens): the PG*
 environment check of the loader is not repeated for a hand-built settings
 object; add `contains_libpq_variables(os.environ)` for token connections in
-`open_database_connection`. Clearing Python references shortens their
+`open_database_connection` (closed by B's 675228c: refused before any token,
+with a fixed text, PostgreSQL password path unchanged). Clearing Python references shortens their
 lifetime only; it is no memory wipe (as B states).
 
 OPT-11 ADR (B technical part, C security part, sent as messages, no file):
