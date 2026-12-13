@@ -8,6 +8,7 @@ import pytest
 from carelog.database import postgres_connection, postgres_migrate, postgres_permissions
 from tests.database_safety import (
     DatabaseConnectionBlocked,
+    HiddenPassword,
     UnsafeTestServerError,
     read_application_target,
     read_test_server_settings,
@@ -18,6 +19,11 @@ from tests.postgres_helpers import insert_test_users
 # The runtime mode is mandatory. The test process runs in development mode
 # unless the environment already names a mode. Individual tests override it.
 os.environ.setdefault("CARELOG_ENV", "development")
+
+# The customer profile policy is mandatory too. The services of the business
+# profile are allowed only under the development policy. The tests of the
+# production refusal set the production policy themselves.
+os.environ.setdefault("CARELOG_CUSTOMER_PROFILE_POLICY", "development")
 
 
 # PostgreSQL fixtures. Every test gets its own temporary database named
@@ -75,6 +81,25 @@ LEFTOVER_AUDIT_NODE_IDS = (
 )
 
 REPOSITORY_DIRECTORY = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def use_the_postgres_engine_of_the_test_server(monkeypatch):
+    # The test server is PostgreSQL, and the tests inject their connection
+    # factories, so no settings file exists. The engine guard of the three
+    # transaction runners (C6) reads the engine of the settings; here it is
+    # the one of the test server. tests/test_engine_guard.py restores and
+    # checks the real read path.
+    from carelog.database.database_settings import ENGINE_POSTGRES
+    from carelog.security import postgres_rate_limit_store
+    from carelog.security import session_service
+    from carelog.services import authorization
+
+    def postgres_engine():
+        return ENGINE_POSTGRES
+
+    for module in (authorization, session_service, postgres_rate_limit_store):
+        monkeypatch.setattr(module, "get_database_engine", postgres_engine)
 
 
 def pytest_addoption(parser):
@@ -163,8 +188,25 @@ def pytest_unconfigure(config):
     connection_guard.undo()
 
 
+def connect_without_secret_traceback(**connection_arguments):
+    # psycopg keeps the whole connection string, with the password, in
+    # the local variables of its frames, and pytest prints frame locals in
+    # a traceback. A failed connection is raised again as the same
+    # exception, but without the psycopg frames and without a context.
+    failure = None
+
+    try:
+        return REAL_PSYCOPG_CONNECT(**connection_arguments)
+    except psycopg.Error as error:
+        failure = error
+
+    failure.__context__ = None
+    failure.__cause__ = None
+    raise failure.with_traceback(None)
+
+
 def connect_to_server_check_database(settings):
-    return REAL_PSYCOPG_CONNECT(
+    return connect_without_secret_traceback(
         host=settings["host"],
         port=settings["port"],
         dbname="postgres",
@@ -234,7 +276,10 @@ def connect_to_test_postgres(test_server_settings):
         if password is None:
             password = test_server_settings["password"]
 
-        return REAL_PSYCOPG_CONNECT(
+        # The repr of the password stays hidden in this frame
+        password = HiddenPassword(password)
+
+        return connect_without_secret_traceback(
             host=test_server_settings["host"],
             port=test_server_settings["port"],
             dbname=database,

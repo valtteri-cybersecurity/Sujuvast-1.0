@@ -125,7 +125,7 @@ def parse_args(extra):
     argv = [
         "--profile", PROFILE, "--region", REGION, "--endpoint", ENDPOINT, "--root-cert", "/x",
         "--confirm-cluster-id", ENDPOINT.split(".")[0],
-        "--confirm-account", ACCOUNT, "--i-have-approval", "--suite", "setup",
+        "--confirm-account", ACCOUNT, "--i-have-approval", "--phase", "P1", "--suite", "setup",
     ]
     for item in extra:
         argv.append(item)
@@ -249,7 +249,10 @@ def test_main_masks_secrets_in_the_results_file_and_in_the_output(tmp_path, monk
     def fake_marker_present(ctx):
         return True
 
-    monkeypatch.setitem(run_probes.SUITE_PROBES, "limits", (("LEAK-01", leaky_probe),))
+    from probe_test_fakes import write_approved_ledger
+
+    write_approved_ledger(ENDPOINT.split(".")[0], "P2")
+    monkeypatch.setitem(run_probes.SUITE_PROBES, "catalog", (("CT-01", leaky_probe),))
     monkeypatch.setattr(lib, "run_aws", fake_run_aws)
     monkeypatch.setattr(lib, "marker_present", fake_marker_present)
     monkeypatch.setattr(
@@ -257,7 +260,8 @@ def test_main_masks_secrets_in_the_results_file_and_in_the_output(tmp_path, monk
         "argv",
         [
             "run_probes.py", "--profile", PROFILE, "--region", REGION, "--endpoint", ENDPOINT,
-            "--root-cert", cert, "--confirm-account", ACCOUNT, "--i-have-approval", "--suite", "limits",
+            "--root-cert", cert, "--confirm-account", ACCOUNT, "--i-have-approval",
+            "--confirm-cluster-id", ENDPOINT.split(".")[0], "--phase", "P2", "--suite", "catalog",
             "--runtime-a-role-arn", ARN_A, "--runtime-b-role-arn", ARN_B, "--results-dir", run_dir,
         ],
     )

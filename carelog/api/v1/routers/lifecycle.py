@@ -236,13 +236,16 @@ def redeem_invitation(
     responses=TOKEN_RESPONSES,
 )
 def begin_activation_authenticator(
+    request: Request,
     response: Response,
     process_token: str = Depends(require_activation_cookie),
     runtime: SecurityRuntime = Depends(get_lifecycle_runtime),
 ) -> EnrollmentResponse:
     # The first authenticator of the account of the open activation. The seed
-    # is shown once, in this answer only.
-    pending = runtime.lifecycle.begin_activation_enrollment(runtime, process_token)
+    # is shown once, in this answer only. The attempt is rate limited by the
+    # process token before the process is read.
+    source = _get_source(request, runtime)
+    pending = runtime.lifecycle.begin_activation_enrollment(runtime, process_token, source)
     if pending is None:
         raise AuthenticationFailedError()
 

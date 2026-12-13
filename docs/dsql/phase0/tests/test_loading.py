@@ -25,10 +25,15 @@ MODULE_NAMES = (
     "suite_ddl",
     "suite_limits",
     "suite_kms",
+    "suite_calibration",
+    "probe_plan",
+    "cost_gate",
+    "phase_gate",
     "run_probes",
 )
 
 EXPECTED_IDS = {
+    "calibration": ("CAL-01",),
     "setup": ("SETUP",),
     "revocation": ("RV-01", "RV-01M", "RV-02", "RV-03", "RV-04", "RV-05", "RV-06", "RV-07", "RV-08", "RV-09", "RV-10", "RV-12"),
     "kms": ("RV-11",),
@@ -49,7 +54,8 @@ def test_every_module_imports():
 def test_suite_tables_are_complete():
     assert set(run_probes.SUITE_PROBES.keys()) == set(run_probes.SUITE_ORDER)
     assert len(run_probes.SUITE_ORDER) == len(set(run_probes.SUITE_ORDER))
-    assert run_probes.SUITE_ORDER[0] == "setup"
+    assert run_probes.SUITE_ORDER[0] == "calibration"
+    assert run_probes.SUITE_ORDER[1] == "setup"
 
 
 def test_every_registered_probe_has_id_and_callable():
@@ -120,41 +126,45 @@ def test_every_probe_declares_an_invariant_text():
             assert len(text) > 40, probe_id + " has no invariant text"
 
 
-def test_all_excludes_kms_and_teardown():
-    names = run_probes.selected_suites("all")
-    assert "kms" not in names
-    assert "teardown" not in names
-    assert run_probes.ALL_EXCLUDES == ("kms", "teardown")
-    expected = []
-    for name in run_probes.SUITE_ORDER:
-        if name != "kms" and name != "teardown":
-            expected.append(name)
-    assert names == expected
-    assert names[0] == "setup"
-    assert run_probes.selected_suites("kms") == ["kms"]
-    assert run_probes.selected_suites("teardown") == ["teardown"]
+def test_removed_suites_and_suite_all_are_refused_by_the_plan():
+    import probe_plan
+
+    assert set(probe_plan.REFUSED_SUITES.keys()) == {"kms", "limits", "all"}
+    assert not hasattr(run_probes, "selected_suites")
+    assert not hasattr(run_probes, "ALL_EXCLUDES")
 
 
 def test_parser_accepts_all_and_refuses_unknown_suite():
     parser = run_probes.build_parser()
     base = [
         "--profile", "p", "--region", "eu-north-1", "--endpoint", "x.dsql.eu-north-1.on.aws",
-        "--root-cert", "/x", "--confirm-account", "123456789012",
+        "--root-cert", "/x", "--confirm-account", "123456789012", "--phase", "P2",
     ]
     args = parser.parse_args(base + ["--suite", "all"])
     assert args.suite == "all"
     assert args.i_have_approval is False
-    assert args.allow_cluster_outage is False
+    assert args.rv07_reduced is False
+    assert args.manual_o1 is False
+    assert not hasattr(args, "allow_cluster_outage")
+    assert not hasattr(args, "kms_key_id")
     assert args.allow_cluster_wide_ddl is False
     with pytest.raises(SystemExit) as excinfo:
         parser.parse_args(base + ["--suite", "everything"])
     assert excinfo.value.code == 2
+    # The phase is required, and P6 (RV-11) is no phase any more.
+    without_phase = list(base[:-2])
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(without_phase + ["--suite", "setup"])
+    assert excinfo.value.code == 2
+    with pytest.raises(SystemExit) as excinfo:
+        parser.parse_args(without_phase + ["--phase", "P6", "--suite", "setup"])
+    assert excinfo.value.code == 2
 
 
-def test_suite_all_run_never_reaches_kms_or_teardown(monkeypatch, tmp_path, capsys):
-    """Run main() with dummy probes in every suite and record which suites were started."""
+def test_suite_all_is_refused_and_starts_nothing(monkeypatch, tmp_path, capsys):
+    """Run main() with dummy probes in every suite: --suite all must refuse before anything starts."""
     import dsql_probe_lib as lib
-    import probe_fixtures
+    from probe_test_fakes import write_approved_ledger
 
     started = []
 
@@ -175,19 +185,14 @@ def test_suite_all_run_never_reaches_kms_or_teardown(monkeypatch, tmp_path, caps
     cert = os.path.join(str(tmp_path), "root.pem")
     with open(cert, "w", encoding="utf-8") as handle:
         handle.write("not a real certificate")
+    aws_calls = []
 
     def fake_run_aws(arguments, extra_env=None, label="aws"):
+        aws_calls.append(list(arguments))
         return '{"Account": "123456789012"}'
 
-    def fake_marker_present(ctx):
-        return True
-
-    def fake_restore(ctx, result):
-        return None
-
+    write_approved_ledger("abc", "P2")
     monkeypatch.setattr(lib, "run_aws", fake_run_aws)
-    monkeypatch.setattr(lib, "marker_present", fake_marker_present)
-    monkeypatch.setattr(probe_fixtures, "restore_everything", fake_restore)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -195,14 +200,15 @@ def test_suite_all_run_never_reaches_kms_or_teardown(monkeypatch, tmp_path, caps
             "run_probes.py", "--profile", "p", "--region", "eu-north-1",
             "--confirm-cluster-id", "abc",
             "--endpoint", "abc.dsql.eu-north-1.on.aws", "--root-cert", cert,
-            "--confirm-account", "123456789012", "--i-have-approval", "--suite", "all",
+            "--confirm-account", "123456789012", "--i-have-approval", "--phase", "P2", "--suite", "all",
             "--results-dir", os.path.join(results_root, "run1"),
         ],
     )
     with pytest.raises(SystemExit) as excinfo:
         run_probes.main()
-    assert excinfo.value.code == 0
-    assert "kms" not in started
-    assert "teardown" not in started
-    assert started == run_probes.selected_suites("all")
-    capsys.readouterr()
+    out = capsys.readouterr().out
+    assert excinfo.value.code == 2
+    assert "REFUSED: --suite all mixes the phases" in out
+    assert started == []
+    assert aws_calls == []
+    assert not os.path.exists(results_root)

@@ -1,8 +1,9 @@
 # DSQL phase 0 probe suite (prepared, not run)
 
-> **Do not run against AWS yet.** These scripts predate the zero-cost decision
-> (plan section 17.16) and do not enforce its load bounds; LM-01 and RV-11 are
-> removed from the active plan but are still present in the code.
+> **Do not run against AWS without an approval.** P1C and P1 are described in
+> `P1-APPROVAL.md`; open criteria, the probe order and the integration plan are in
+> `HANDOVER.md`. The approved additional cost is 0.00 EUR (plan section 17.16). The
+> gates lower the risk of a charge; they cannot guarantee zero cost.
 
 Independent experimental probes for the plan in
 `../DSQL-ARCH-02-minimal-migration-plan.md`, section 17 (17.4 commands, 17.5
@@ -26,26 +27,36 @@ statement ran") / `RECORDED` (the spec says "records": facts are in the JSON) /
 
 ## Prerequisites
 
-- The user approved spec 17.3 (environment) and 17.4 (commands). A dedicated
-  nonprod account, one single-Region cluster in eu-north-1, one CMK (RV-11
-  only), three IAM roles `runtime-a`, `runtime-b`, `owner-probe` created from
-  `iam/trust.json` and `iam/connect.json` (replace `OPERATOR_PRINCIPAL_ARN` and
-  `CLUSTER_ARN`; `connect.json` allows only `dsql:DbConnect` on the cluster).
+- An approval of the phase (`P1-APPROVAL.md`). A dedicated nonprod account, one
+  single-Region cluster in eu-north-1 with the AWS owned key, three IAM roles
+  `runtime-a`, `runtime-b`, `owner-probe` with the permissions boundary
+  (`iam/boundary.json`, `iam/trust.json`, `iam/connect.json`; operator policy
+  `iam/operator-policy.json`). No customer managed KMS key.
 - Python 3 with `psycopg` 3 (binary or libpq) in a virtual environment. No
   other package. The AWS CLI v2 is used for tokens only.
 - The Amazon Root CA 1 file (`--root-cert`).
 - Run with `python3 -I docs/dsql/phase0/run_probes.py ...` from the repository
   root (the script adds its own folder to `sys.path`).
 
+## Zero-cost gate
+
+- `phase_gate.py` keeps a ledger (`state/budget-ledger.json`, owner-only, no secret):
+  U0, calibration prices, approvals per phase, statement counts, stops. It makes no
+  AWS call; the operator types console readings, `unknown` refuses or stops.
+- `run_probes.py` needs `--phase` and an approval of that phase from the same day.
+  Each probe runs once per approval. The phase order P1C, P1, P2, P3, P4, P5, P7 is
+  enforced. No run on the last day of a month or after a stop.
+- A load guard in `dsql_probe_lib.py` counts connects and statements per probe and
+  refuses the one over a cap (`probe_plan.py`); without a guard nothing connects. A
+  stop exits with code 3, runs the bounded restore and blocks every later probe.
+- The teardown (P7) is never blocked.
+- `--suite kms`, `--suite limits` and `--suite all` are refused.
+
 ## Safety rules
 
 - `run_probes.py` does nothing unless `--i-have-approval` is given **and**
   `--confirm-account` equals the `Account` of
   `aws sts get-caller-identity --profile P`.
-- `--suite kms` (RV-11) additionally needs `--allow-cluster-outage`, is never
-  part of `--suite all`, and never runs `aws kms` itself: it prints the exact
-  `disable-key` / `enable-key` commands for the operator.
-- `--suite all` runs setup to limits only (not kms, not teardown).
 - Every role ARN must start with `arn:aws:iam::<confirmed account>:role/dsql-phase0/`
   followed directly by the role name (no nested path, no `..`); the runtime-a, runtime-b
   and owner ARNs must all differ. The endpoint must end with `.dsql.eu-north-1.on.aws`;
@@ -70,70 +81,44 @@ statement ran") / `RECORDED` (the spec says "records": facts are in the JSON) /
   result text is scrubbed against them.
 - All connections use `sslmode=verify-full`, `connect_timeout=10`,
   `dbname=postgres`, one real connection each.
-- Load is bounded (spec 17.3). Probes only touch the schema `probe` and the
-  roles `probe_*`, plus short-lived helper objects listed in the teardown.
+- Load is bounded per probe (`probe_plan.py`); at most 4 connections per probe,
+  10 for RV-02, 1 for CAL-01. Probes only touch the schema `probe` and the roles
+  `probe_*`, plus helper schemas (`probe_cal` for the calibration) that the
+  teardown removes.
 
-## Exact run order
+## Run order
 
-Placeholders: `P` profile, `A` account id, `E` endpoint, `C` root CA file, `CID`
-cluster id (the first label of `E`), `RA`/`RB`/`RO` role ARNs of runtime-a,
-runtime-b, owner-probe. The order follows the phases P1 to P7 of the plan; a phase
-starts only when the previous one is done. The suites `ddl` (MG-01 in P2, MG-02 in P3),
-`timeouts` (TO-01 in P2, TO-02 in P4) and `digest` (DG-03 in P4, the rest in P3) mix
-phases, so they are run with `--probe-ids`.
+`P1-APPROVAL.md` has the exact commands of P1C, P1 and the cleanup. Every phase is
+approved in the ledger and run suite by suite; a suite only runs its probes of the
+given phase:
 
 ```
-COMMON="--profile P --region eu-north-1 --endpoint E --root-cert C \
-  --confirm-account A --confirm-cluster-id CID --i-have-approval \
-  --runtime-a-role-arn RA --runtime-b-role-arn RB --owner-role-arn RO"
+G="python3 -I docs/dsql/phase0/phase_gate.py"
 R="python3 -I docs/dsql/phase0/run_probes.py $COMMON"
-# P1 setup, TLS, connections
-$R --suite setup
-$R --suite transport
-# P2 SQL, roles, privileges (PR, CT, TO-01, MG-01, LM-01)
-$R --suite privileges
-$R --suite catalog
-$R --suite timeouts --probe-ids TO-01
-$R --suite ddl --probe-ids MG-01
-$R --suite limits
-# P3 SECURITY DEFINER, functions, migration controls (DF, MG-02, DG except DG-03)
-$R --suite definer
-$R --suite ddl --probe-ids MG-02
-$R --suite digest --probe-ids DG-01,DG-02,DG-04,DG-05,DG-06
-# P4 OCC, transactions, races (OC, DG-03, TO-02)
-$R --suite occ
-$R --suite digest --probe-ids DG-03
-$R --suite timeouts --probe-ids TO-02
-# P5 IAM and SQL revocation (RV-01 to RV-10, RV-12; RV-01M only with --manual-o1)
-$R --suite revocation
-# P6 disruptive, separate approval
-$R --suite kms --allow-cluster-outage --kms-key-id KEY_ID
-# P7 teardown (always, also after an abort)
-$R --suite teardown
+$G approve --phase P2 --t-dpu T --account-dpu A
+$R --phase P2 --suite privileges      # then catalog, timeouts, ddl
+$G close-phase --phase P2 --t-dpu T --account-dpu A
 ```
 
-`--suite all` runs the suites in the older suite order (setup to limits, not kms, not
-teardown) and does not follow the phases; use the commands above for a real run.
-`--confirm-cluster-id` is required for `setup` (and `all`) and must equal the first
-label of `--endpoint`; `--region` must be `eu-north-1`.
+| Phase | Suites |
+| --- | --- |
+| P1C | calibration |
+| P1 | setup, transport |
+| P2 | privileges, catalog, timeouts (TO-01), ddl (MG-01) |
+| P3 | definer, ddl (MG-02), digest (DG-01/02/04/05/06) |
+| P4 | occ, digest (DG-03), timeouts (TO-02) |
+| P5 | revocation (`--rv07-reduced` and `--manual-o1` need their own approval: `--approve-optional`) |
+| P7 | teardown |
 
-The operator's credentials must stay valid for **at least 2 hours** (RV-02 alone
-runs up to about 80 minutes in its worst case; kms and the limits suite add more). Refresh
-the profile before a long suite; the tool never stores credentials.
-
-Then the cleanup of spec 17.4 step 5 (delete cluster, schedule key deletion,
-delete roles) by the operator. Use `--probe-ids RV-02,RV-03` to run single
-probes. Expected long runs: RV-02 and RV-08 (10 samples each, up to 1 hour for the
-longest idle times), RV-04 about 5 min, TO-02 and LM-01 about 5 min each (`--tx-bound-seconds` shortens TO-02 for a dry check,
-not for the real verdict). Results: one JSON file per run in `results/`.
+The operator's credentials must stay valid for at least 2 hours.
 
 ## Probes
 
 | Suite | Probes |
 | --- | --- |
 | setup / teardown | SETUP, TEARDOWN (`sql/setup_synthetic.sql`, `sql/teardown_synthetic.sql`, one DDL per `-- step`) |
-| revocation | RV-01 to RV-10, RV-12, RV-01M (manual). RV-01/RV-01M: a fresh token before every attempt (a token older than 600 s is INCONCLUSIVE), a role B control connect in the same iteration, PASS only for an authentication denial (SQLSTATE class 28, or the exact message that a calibration step captured with a deliberately invalid token; an OS "Permission denied" or a timeout never counts). RV-02/RV-08: round 1 pre-opens ten role A connections (ages 0 to 590 s) with role B controls, runs ONE full lock-down (O3 + O4, timer started before its first statement) and polls all of them in parallel; only 42501 counts as denied, 40001 is retried, a connection error is inconclusive; "H1" only if the first statement after the commit is refused; if the first poll still worked, H1 is refuted (FAIL for H1). Up to 9 quick rounds (120 s each) follow only if every connection was refused at once; the worst-case duration is printed first and must stay below 7,000 s. RV-06 retries 40001 in a new transaction with a role B control. RV-10: nine bypass paths plus a P7 second IAM mapping, each with its own schema, table, pre-opened connection and role B control; only 42501 (or an authentication denial with a working control) closes a path; an ended pre-opened connection is RECORDED. RV-12: the runtime baseline grants only UPDATE (guard_version) on the guard table, so clearing `locked` must give 42501 without a probe-local REVOKE (RECORDED "design decision needed" if column grants are refused) |
-| kms | RV-11 (operator runs the KMS commands by hand) |
+| revocation | RV-01 to RV-10, RV-12, RV-01M (manual, optional; RV-07 reduced, gated). RV-01/RV-01M: a fresh token before every attempt (a token older than 600 s is INCONCLUSIVE), a role B control connect in the same iteration, PASS only for an authentication denial (SQLSTATE class 28, or the exact message that a calibration step captured with a deliberately invalid token; an OS "Permission denied" or a timeout never counts). RV-02/RV-08: each round pre-opens four (RV-02) or one (RV-08) role A connections with role B controls, runs ONE full lock-down (O3 + O4, timer started before its first statement) and polls all of them in parallel; only 42501 counts as denied, 40001 is retried, a connection error is inconclusive; "H1" only if the first statement after the commit is refused; if the first poll still worked, H1 is refuted (FAIL for H1). Quick rounds (120 s each, at most 10 rounds) follow only if every connection was refused at once, until 10 valid samples exist; the worst-case duration is printed first and must stay below 7,000 s. RV-06 retries 40001 in a new transaction with a role B control. RV-10: nine bypass paths plus a P7 second IAM mapping, each with its own schema, table, pre-opened connection and role B control; only 42501 (or an authentication denial with a working control) closes a path; an ended pre-opened connection is RECORDED. RV-12: the runtime baseline grants only UPDATE (guard_version) on the guard table, so clearing `locked` must give 42501 without a probe-local REVOKE (RECORDED "design decision needed" if column grants are refused) |
+| calibration | CAL-01 (DPU calibration, at most 100 statements) |
 | definer | DF-01 to DF-09 (DF-09: note history through a definer function with its own owner role, control 30). Definer probes prove elevation: a table readable only by the owner, a 42501 on the direct read and data through the function |
 | privileges | PR-01 to PR-05 |
 | catalog | CT-01, CT-02 (with deliberate drift) |
@@ -142,7 +127,7 @@ not for the real verdict). Results: one JSON file per run in `results/`.
 | transport | TT-01, TLS-01 (control 2) |
 | timeouts | TO-01, TO-02 |
 | ddl | MG-01, MG-02 |
-| limits | LM-01 |
+| kms, limits | RV-11, LM-01: refused (billed or too heavy); the controls stay open |
 
 Not implemented: OC-03, OC-04, OC-05 (need agent A's final pair matrix, spec
 17.7), TT-02 and AU-01 (need the optional audit delivery to S3, a separate
@@ -151,15 +136,11 @@ exists), KMS and SCP reviews (controls 8, 37, 39, 41, AWS-side only).
 
 ## Cost and DPU risk notes
 
-- RV-02, RV-08, RV-09: ten parallel connections with one cheap read per second each for
-  up to the poll bound; the idle waits dominate the time, not the cost.
-- RV-07: a 3-way cross join of 300, 400 or 500 rows (27 to 125 million row
-  combinations) is the heaviest query; it is adaptive and stops at the first size
-  that is still running when the lock-down commits. Watch the DPU of that run.
-- DG-05: 1,000 rows and 100 lookups per predicate only.
-- LM-01: a burst of 49 connection attempts (plus the admin connection: 50 in total); the large-row and 11 MiB
-  statements are bounded as in spec 17.3.
-- OC-08: a flood of at most 150 small transactions.
+- Statement caps are estimates from the code; tighten them after CAL-01.
+- RV-02, RV-08: polls every second for 30 s, then every 5 s, after 300 s every 30 s.
+- RV-07 (only `--rv07-reduced`): 100 or 150 rows. OC-08: at most 60 flood
+  transactions. DG-05: 500 rows, 10 lookups per predicate.
+- The guard counts statements, not DPU: background jobs of the cluster are not counted.
 
 ## Interpreting the key results
 
@@ -186,16 +167,9 @@ exists), KMS and SCP reviews (controls 8, 37, 39, 41, AWS-side only).
   `dsql_probe_lib.open_connection` (the only connect), `dsql_probe_lib.resolve_host`
   (the only name lookup) and `dsql_probe_lib.cancel_connection`.
 
-## Manual cleanup (IAM deny policy, alias, key)
+## Manual cleanup (IAM deny policy)
 
-The tool never changes IAM or KMS. RV-01M (manual deny) and RV-11 (key disable) print
-these steps when interrupted with Ctrl-C (RV-11 also prints them after a normal run). Run them yourself after an
-interrupted or aborted run:
-
-1. Delete the inline policy `phase0-deny` on the IAM roles runtime-a and runtime-b if it
-   is present (`aws iam delete-role-policy --role-name runtime-a --policy-name phase0-deny`,
-   the same for runtime-b).
-2. Delete the KMS alias: `aws kms delete-alias --alias-name alias/dsql-phase0`.
-3. If RV-11 disabled the key, enable it again (`aws kms enable-key --key-id KEY_ID`)
-   BEFORE scheduling the key deletion (`aws kms schedule-key-deletion`).
-4. Run the `teardown` suite again if it was only partly done, then delete the cluster.
+The tool never changes IAM. RV-01M (manual deny) prints the step when interrupted:
+delete the inline policy `phase0-deny` on `runtime-a` and `runtime-b`
+(`aws iam delete-role-policy --role-name runtime-a --policy-name phase0-deny`), run the
+teardown, then delete the cluster (`P1-APPROVAL.md` section 8).

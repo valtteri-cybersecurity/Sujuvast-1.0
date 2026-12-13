@@ -74,6 +74,7 @@ from carelog.security.lifecycle_policy import MAX_PROCESS_LIFETIME
 from carelog.security.tokens import decode_token
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.lifecycle_attack_support import changed_tables
 from tests.lifecycle_attack_support import database_snapshot
 from tests.test_account_lifecycle_repositories import insert_inert_pending_row
@@ -236,7 +237,7 @@ def arrange_invitation(cursor, runtime_roles, app_database):
     owner, create_role = runtime_roles
     app_cursor, app_user, connect_as_app = app_database
     postgres_permissions.grant_app_permissions(cursor, app_user, get_table_owner(cursor))
-    role, connect_activation = create_role("activation")
+    role, connect_activation = create_role(LEGACY_ACTIVATION)
 
     organization_id, admin_id = new_organization(cursor)
     token = generate_token()

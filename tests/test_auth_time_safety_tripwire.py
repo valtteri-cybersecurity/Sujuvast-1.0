@@ -595,6 +595,9 @@ TIME_USES = {
     REPO + "archive_client.py": {
         "archive_client_record": [("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB)],
     },
+    REPO + "set_alias_client_archived.py": {
+        "set_alias_client_archived": [("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB)],
+    },
     REPO + "consume_one_time_token.py": {
         "consume_one_time_token": [("clock_timestamp", 1, "DECISION_DB_FRESH", R_FRESH)],
     },
@@ -612,6 +615,16 @@ TIME_USES = {
     },
     REPO + "count_recent_provisioning_requests.py": {
         "count_recent_provisioning_requests": [("current_timestamp", 1, "RATE_WINDOW", "quota window of provisioning requests, measured on the database clock")],
+    },
+    # F34: the operator writes users.updated_at in the deactivation and the
+    # reactivation (Aurora DSQL has no trigger). Only a stamp: no runtime
+    # role, the application or the definer role may even SELECT
+    # users.updated_at, and no repository, service or definer function reads it.
+    REPO + "deactivate_account.py": {
+        "deactivate_account": [("current_timestamp", 1, "STAMP", "users.updated_at " + R_STAMP_DB)],
+    },
+    REPO + "reactivate_account.py": {
+        "reactivate_account": [("current_timestamp", 1, "STAMP", "users.updated_at " + R_STAMP_DB)],
     },
     REPO + "delete_expired_auth_records.py": {
         "delete_expired_auth_records": [("current_timestamp", 2, "CLEANUP", "retention cut of the cleanup of expired sessions and one-time tokens")],
@@ -861,7 +874,9 @@ TIME_USES = {
     },
     SVC + "visits.py": {
         "validate_completed_times": [("datetime.now", 2, "BUSINESS", "business time checks of a visit")],
-        "complete_visit": [("datetime.now", 1, "BUSINESS", "default completion date")],
+        # N1: the default day is chosen inside the unit of work, so every
+        # attempt reads the clock again.
+        "complete_visit.work": [("datetime.now", 1, "BUSINESS", "default completion date")],
         "_search_dates": [("datetime.now", 1, "BUSINESS", "default month of a visit search; the access is authorized separately")],
     },
 }

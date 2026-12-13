@@ -22,6 +22,7 @@ TEARDOWN_FILE = os.path.join(HERE, "sql", "teardown_synthetic.sql")
 
 EXTRA_SCHEMAS = (
     "probe_attack",
+    "probe_cal",
     "probe_pr03s",
     "probe_rt_schema",
     "probe_rv10_p0",

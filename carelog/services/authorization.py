@@ -91,6 +91,7 @@ from typing import NoReturn
 import psycopg
 
 from carelog.config.errors import ConfigurationError
+from carelog.config.errors import DatabaseConnectionError
 from carelog.config.operation_budget import BUSINESS_STATEMENT_TIMEOUT_MS
 from carelog.config.operation_budget import DEFAULT_OPERATION_BUDGET_SECONDS
 from carelog.config.operation_budget import MINIMUM_ATTEMPT_MS
@@ -101,6 +102,8 @@ from carelog.config.operation_budget import install_budget
 from carelog.config.operation_budget import remove_budget
 from carelog.config.runtime_mode import MODE_DEVELOPMENT
 from carelog.config.runtime_mode import get_runtime_mode
+from carelog.database.database_settings import ENGINE_POSTGRES
+from carelog.database.postgres_connection import get_database_engine
 from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.database.repositories.lock_membership_fence import lock_membership_fence
 from carelog.database.repositories.select_authorization_state import (
@@ -254,6 +257,23 @@ def authorize_write(cursor: object, access: object) -> dict:
     return _authorize(cursor, access, True)
 
 
+# The fixed text of a protected write that the database engine does not allow.
+ENGINE_UNAVAILABLE_ERROR = "Database is unavailable"
+
+
+def _is_postgres_engine() -> bool:
+    # C6 (adapter security contract v1.1): the engine of the checked settings,
+    # read before any connection. Aurora DSQL has no approved compensation
+    # for C-09, C-12 and C-13 yet, and a setting that cannot be read is never
+    # taken as PostgreSQL: a missing settings file (OSError) or an invalid or
+    # missing setting (ValueError, also ConfigurationError) is refused.
+    try:
+        engine = get_database_engine()
+    except (ValueError, OSError):
+        return False
+    return engine == ENGINE_POSTGRES
+
+
 def run_protected_transaction(
     connect: object,
     work: object,
@@ -296,7 +316,14 @@ def run_protected_transaction(
     business statement timeout. The COMMIT is sent only while time is left;
     otherwise the transaction is rolled back and OperationBudgetExceededError
     is raised (a certain rollback, never CommitUnknownError).
+
+    A database engine other than PostgreSQL, or one that cannot be read,
+    raises DatabaseConnectionError(ENGINE_UNAVAILABLE_ERROR) before any
+    connection (C6).
     """
+    if not _is_postgres_engine():
+        raise DatabaseConnectionError(ENGINE_UNAVAILABLE_ERROR)
+
     budget_token = None
     if get_current_budget() is None:
         budget_token = install_budget(OperationBudget(DEFAULT_OPERATION_BUDGET_SECONDS))

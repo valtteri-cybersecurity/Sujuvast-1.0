@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { FileSpreadsheet } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { StatusBanner } from '../../components/StatusBanner';
+import { errorKindOf } from '../visits/visitGateway';
 import type { ReportGateway, ReportQuery } from './reportGateway';
 
 /** How long the made file stays readable for the browser to save it. */
@@ -55,8 +56,17 @@ export function ReportExport({ exportReport, query }: ReportExportProps) {
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), FILE_KEPT_MS);
       setMessage({ text: `Excel-tiedosto ${file.fileName} muodostettiin.`, variant: 'info' });
-    } catch {
-      setMessage({ text: 'Excel-tiedoston muodostaminen epäonnistui. Yritä uudelleen.', variant: 'error' });
+    } catch (error) {
+      // A limited report is refused: the backend exports only the whole organization.
+      const isLimited = query.clientId !== null || query.serviceId !== null;
+      if (errorKindOf(error) === 'invalid' && isLimited) {
+        setMessage({
+          text: 'Excel-vienti koskee koko organisaatiota. Poista asiakas- ja palvelurajaus ennen vientiä.',
+          variant: 'error',
+        });
+      } else {
+        setMessage({ text: 'Excel-tiedoston muodostaminen epäonnistui. Yritä uudelleen.', variant: 'error' });
+      }
     } finally {
       exporting.current = false;
       setIsExporting(false);

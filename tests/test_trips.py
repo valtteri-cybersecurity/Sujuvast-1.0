@@ -185,6 +185,10 @@ def test_add_trip_rejects_missing_client(
 
 def test_add_trip_does_not_hide_other_foreign_key_errors(monkeypatch):
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def close(self):
             pass
 
@@ -271,6 +275,10 @@ def test_add_trip_rolls_back_on_error(
 def test_add_trip_closes_connection_on_error(monkeypatch):
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -281,12 +289,13 @@ def test_add_trip_closes_connection_on_error(monkeypatch):
         def __init__(self):
             self.test_cursor = FakeCursor()
             self.closed = False
+            self.rolled_back = False
 
         def cursor(self):
             return self.test_cursor
 
         def rollback(self):
-            pass
+            self.rolled_back = True
 
         def close(self):
             self.closed = True
@@ -323,7 +332,8 @@ def test_add_trip_closes_connection_on_error(monkeypatch):
     with pytest.raises(RuntimeError, match="Simulated insert failure"):
         add_trip(make_access(1, 1), 1, "Koti", "Kauppa")
 
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
+    assert connection.rolled_back is True
     assert connection.closed is True
 
 
@@ -942,6 +952,10 @@ def test_update_trip_rolls_back_on_error(
 def test_update_trip_closes_connection_on_error(monkeypatch):
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -952,12 +966,13 @@ def test_update_trip_closes_connection_on_error(monkeypatch):
         def __init__(self):
             self.test_cursor = FakeCursor()
             self.closed = False
+            self.rolled_back = False
 
         def cursor(self):
             return self.test_cursor
 
         def rollback(self):
-            pass
+            self.rolled_back = True
 
         def close(self):
             self.closed = True
@@ -986,7 +1001,8 @@ def test_update_trip_closes_connection_on_error(monkeypatch):
     with pytest.raises(RuntimeError, match="Simulated update failure"):
         update_trip(make_access(1, 1), 1, {"destination": "Kauppa"})
 
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
+    assert connection.rolled_back is True
     assert connection.closed is True
 
 
@@ -1153,6 +1169,10 @@ def test_delete_trip_rolls_back_on_error(
 def test_delete_trip_closes_connection_on_error(monkeypatch):
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -1163,12 +1183,13 @@ def test_delete_trip_closes_connection_on_error(monkeypatch):
         def __init__(self):
             self.test_cursor = FakeCursor()
             self.closed = False
+            self.rolled_back = False
 
         def cursor(self):
             return self.test_cursor
 
         def rollback(self):
-            pass
+            self.rolled_back = True
 
         def close(self):
             self.closed = True
@@ -1197,7 +1218,8 @@ def test_delete_trip_closes_connection_on_error(monkeypatch):
     with pytest.raises(RuntimeError, match="Simulated delete failure"):
         delete_trip(make_access(1, 1), 1)
 
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
+    assert connection.rolled_back is True
     assert connection.closed is True
 
 

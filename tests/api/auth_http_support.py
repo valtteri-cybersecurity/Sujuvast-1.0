@@ -497,6 +497,7 @@ def with_standard_slots(base, standard_slots):
 # them get the application account (as in test_organization_isolation).
 APP_SERVICE_MODULES = SERVICE_MODULES + (
     "carelog.services.users",
+    "carelog.services.alias_clients",
     "carelog.services.organizations",
     "carelog.services.reports",
     "carelog.services.reporting_source",
@@ -975,6 +976,12 @@ def build_route_cases(ids):
             {"start_location": "A", "destination": "B"},
         ),
         ("GET", base + "/clients/{client_id}/notes", None, None),
+        ("GET", base + "/alias-clients", None, None),
+        ("POST", base + "/alias-clients", None, {"nickname": "New"}),
+        ("GET", base + "/alias-clients/{client_id}", None, None),
+        ("PATCH", base + "/alias-clients/{client_id}", None, {"nickname": "Changed"}),
+        ("POST", base + "/alias-clients/{client_id}/archive", None, None),
+        ("POST", base + "/alias-clients/{client_id}/restore", None, None),
         ("GET", base + "/services", None, None),
         ("POST", base + "/services", None, {"name": "New service"}),
         ("GET", base + "/services/{service_id}", None, None),

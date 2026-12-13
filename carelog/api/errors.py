@@ -48,6 +48,9 @@ from carelog.security.session_service import SessionCommitUnknownError
 from carelog.security.session_service import SessionUnavailableError
 from carelog.services.authorization import CommitUnknownError
 from carelog.services.exceptions import (
+    AliasNicknameTakenError,
+    AliasStorageUnavailableError,
+    CustomerProfileRefusedError,
     InactiveUserError,
     InvalidUserRoleError,
     UserNotFoundError,
@@ -276,6 +279,23 @@ async def invitation_not_found_handler(
     )
 
 
+# Matches the 409 body of a nickname that another client of the organization
+# already has.
+class NicknameInUseResponse(BaseModel):
+    detail: Literal["Nickname in use"]
+
+
+# The nickname is taken in the own organization. The body is fixed: it names
+# no client, id, nickname or digest.
+async def nickname_in_use_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.warning("Request rejected: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={"detail": "Nickname in use"},
+        headers=NO_STORE_HEADERS,
+    )
+
+
 # The request conflicts with the state of the data: a request key that was
 # used for another request, or the cap of open invitations.
 async def conflict_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -327,11 +347,13 @@ async def outcome_unknown_handler(request: Request, exc: Exception) -> JSONRespo
 
 
 # A driver error (psycopg.OperationalError or psycopg.InterfaceError) that a
-# service did not convert (SEC-V1-04D-R4B, H3). The business services commit
-# directly, and one request may commit more than once, so the error may have
-# come during or after a COMMIT: the result of an unsafe request is then not
-# known, whatever the SQLSTATE. A safe request changes nothing. Only the class
-# name is logged, never SQL, SQLSTATE or the message.
+# service did not convert (SEC-V1-04D-R4B, H3). The write services run in
+# run_protected_transaction (N1), which converts a certain rollback and an
+# unknown commit itself; what still arrives here (for example an
+# InterfaceError of a statement, or an error of a path that commits on its
+# own) may have come during or after a COMMIT, so the result of an unsafe
+# request is not known, whatever the SQLSTATE. A safe request changes nothing.
+# Only the class name is logged, never SQL, SQLSTATE or the message.
 async def database_error_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.error("Request failed: %s", type(exc).__name__)
     if request.method in SAFE_METHODS:
@@ -409,6 +431,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(UserNotFoundError, user_not_found_handler)
     app.add_exception_handler(AdminRequiredError, forbidden_handler)
     app.add_exception_handler(OrganizationAccessDeniedError, forbidden_handler)
+    # A profile that this deployment or organization may not use, and an alias
+    # storage that does not exist yet. Both bodies are the fixed ones.
+    app.add_exception_handler(CustomerProfileRefusedError, forbidden_handler)
+    app.add_exception_handler(AliasStorageUnavailableError, service_unavailable_handler)
+    app.add_exception_handler(AliasNicknameTakenError, nickname_in_use_handler)
     # PlatformAccessDeniedError is a subclass: the same 403, stated here so that a
     # change of the hierarchy cannot turn it into something else.
     app.add_exception_handler(PlatformAccessDeniedError, forbidden_handler)

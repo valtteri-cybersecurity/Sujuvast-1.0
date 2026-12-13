@@ -89,6 +89,24 @@ def check_computed_setting(conn, name):
     return "fail", "rows: " + ",".join(values)
 
 
+AUDIT_ADMIN_MEMBERSHIP_QUERY = (
+    "SELECT pg_has_role(current_user, r.oid, 'member') FROM pg_catalog.pg_roles AS r "
+    "WHERE r.rolname = 'pg_dsql_audit_admin'"
+)
+
+
+def check_audit_admin_membership(conn):
+    """The runtime role must not be a member of the audit admin role. Returns (verdict, detail)."""
+    outcome = lib.run_statement(conn, AUDIT_ADMIN_MEMBERSHIP_QUERY)
+    if not outcome.ok:
+        return "recorded", "query not readable: " + outcome.sqlstate
+    if len(outcome.rows) == 0:
+        return "pass", "the role does not exist"
+    if outcome.rows[0][0] is False:
+        return "pass", "not a member"
+    return "fail", "member or unclear answer"
+
+
 def judge_plain_setting(entry, current_value, effective, readable):
     """Per-setting verdict: the current value must be allowed, a guarded setting must resist change."""
     if not readable:
@@ -159,6 +177,13 @@ def probe_tt01(ctx, result):
                 failures.append(name)
             if verdict == "recorded":
                 recorded.append(name)
+        verdict, detail = check_audit_admin_membership(conn)
+        overview["pg_dsql_audit_admin_membership"] = {"expected": "not a member", "verdict": verdict, "detail": detail}
+        result.step("membership of pg_dsql_audit_admin", None, verdict + " " + detail)
+        if verdict == "fail":
+            failures.append("pg_dsql_audit_admin_membership")
+        if verdict == "recorded":
+            recorded.append("pg_dsql_audit_admin_membership")
     finally:
         lib.close_quietly(conn)
     audit = overview.get("dsql_audit.log_parameter", {})
@@ -189,6 +214,9 @@ def try_connect(ctx, db_role, root_cert, host, hostaddr, sslmode="verify-full", 
     if not dummy_password:
         token = ctx.get_token(db_role)
     conn = None
+    # This connection is opened outside the context (wrong TLS settings on purpose), so the
+    # load guard is told here. It is closed again before the function returns.
+    lib.note_connect()
     try:
         conn = lib.open_connection(
             host, root_cert, db_role, token, autocommit=True, hostaddr=hostaddr, sslmode=sslmode

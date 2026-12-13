@@ -127,6 +127,7 @@ from tests.postgres_helpers import (
     insert_user,
     utc_now,
 )
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.test_auth_runtime_roles import runtime_roles
 from tests.test_postgres_permissions import app_database, get_table_owner
 
@@ -403,7 +404,7 @@ def activation_setup(env, email="invited.person@example.com", kind="member"):
     process_text, process_token, process_digest = new_token("activation")
 
     activation_id = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, process_digest)
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, process_digest)
     )
     assert activation_id is not None
 
@@ -495,7 +496,7 @@ def completion_arguments(env, setup):
 
 def complete(env, setup):
     return env.call(
-        "activation", call_complete_account_activation, *completion_arguments(env, setup)
+        LEGACY_ACTIVATION, call_complete_account_activation, *completion_arguments(env, setup)
     )
 
 
@@ -643,7 +644,7 @@ def test_redeem_creates_the_identity_and_binds_the_process_to_its_state(env):
     # transaction clock): the decision of the call lies between the two
     clock_before = scalar(env.cursor, "SELECT clock_timestamp() AT TIME ZONE 'UTC'")
     activation_id = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, process_digest)
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, process_digest)
     )
     clock_after = scalar(env.cursor, "SELECT clock_timestamp() AT TIME ZONE 'UTC'")
 
@@ -701,11 +702,11 @@ def test_redemption_consumes_the_invitation_once(env):
     setup = redemption_setup(env.cursor)
 
     first = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
     counts = redemption_counts(env.cursor)
     second = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert first is not None
@@ -718,7 +719,7 @@ def test_redemption_of_a_bootstrap_invitation_needs_no_organization(env):
     setup = redemption_setup(env.cursor, "first.platform.user@example.com", kind="bootstrap")
 
     redeemed = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert redeemed is not None
@@ -736,7 +737,7 @@ def test_a_redemption_of_either_kind_writes_the_platform_guard_once(env, kind):
     before = guard_version(env.cursor)
 
     redeemed = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert redeemed is not None
@@ -813,7 +814,7 @@ def test_redemption_is_refused_and_writes_nothing(env, case):
         change_inviter(env.cursor, case, setup["organization_id"], setup["admin_id"])
     counts = redemption_counts(env.cursor)
 
-    assert env.call("activation", call_redeem_invitation, *arguments) is None
+    assert env.call(LEGACY_ACTIVATION, call_redeem_invitation, *arguments) is None
 
     assert redemption_counts(env.cursor) == counts
     assert scalar(env.cursor, "SELECT COUNT(*) FROM invitation_consumptions") == 0
@@ -835,7 +836,7 @@ def test_a_new_invitation_restarts_a_pending_identity(env):
     process_text, process_token, process_digest = new_token("activation")
 
     activation_id = env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_redeem_invitation,
         token,
         "Renamed Person",
@@ -867,7 +868,7 @@ def test_a_new_invitation_restarts_a_pending_identity(env):
         (first["user_id"],),
     ) == [("Renamed Person", "pending")]
     # The first process belongs to an older generation: it is not open any more
-    first_process = env.call("activation", select_account_activation, first["process_digest"])
+    first_process = env.call(LEGACY_ACTIVATION, select_account_activation, first["process_digest"])
     assert first_process["is_open"] is False
 
 
@@ -888,7 +889,7 @@ def test_an_inert_pending_row_is_adopted_and_reset_by_the_redemption(env):
     users = scalar(env.cursor, "SELECT COUNT(*) FROM users")
 
     activation_id = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert activation_id is not None
@@ -920,7 +921,7 @@ def test_a_bootstrap_redemption_also_adopts_an_inert_pending_row(env):
     users = scalar(env.cursor, "SELECT COUNT(*) FROM users")
 
     activation_id = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert activation_id is not None
@@ -986,7 +987,7 @@ def test_a_refused_redemption_adopts_no_inert_pending_row(env, case):
         change_inviter(env.cursor, case, setup["organization_id"], setup["admin_id"])
     counts = redemption_counts(env.cursor)
 
-    assert env.call("activation", call_redeem_invitation, *arguments) is None
+    assert env.call(LEGACY_ACTIVATION, call_redeem_invitation, *arguments) is None
 
     assert redemption_counts(env.cursor) == counts
     assert scalar(
@@ -1008,7 +1009,7 @@ def test_an_inert_pending_row_alone_activates_nothing(env):
     insert_session(env.cursor, owner_id, owner_digest, 1, "aal2", FUTURE)
 
     completed = env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         token_bytes(32),
         authenticator_id,
@@ -1017,7 +1018,7 @@ def test_an_inert_pending_row_alone_activates_nothing(env):
         [token_bytes(32)],
     )
     accepted = env.call(
-        "activation", call_accept_invitation, token_bytes(32), inert_id, owner_digest
+        LEGACY_ACTIVATION, call_accept_invitation, token_bytes(32), inert_id, owner_digest
     )
 
     assert completed is None
@@ -1039,7 +1040,7 @@ def test_two_concurrent_redemptions_consume_the_invitation_once(env):
     second_arguments = redeem_arguments(setup, new_token("activation")[2])
 
     results, errors = run_in_parallel(
-        env, "activation", call_redeem_invitation, [first_arguments, second_arguments]
+        env, LEGACY_ACTIVATION, call_redeem_invitation, [first_arguments, second_arguments]
     )
 
     assert errors == [None, None]
@@ -1056,7 +1057,7 @@ def test_two_concurrent_redemptions_consume_the_invitation_once(env):
     ) == 1
 
 
-@pytest.mark.parametrize("capability", ("activation", "operator"))
+@pytest.mark.parametrize("capability", (LEGACY_ACTIVATION, "operator"))
 def test_select_user_by_email_key_returns_only_the_id_and_the_state(env, capability):
     user_id = insert_user(env.cursor, "Found.Person@Example.com")
 
@@ -1069,7 +1070,7 @@ def test_select_user_by_email_key_returns_only_the_id_and_the_state(env, capabil
 def test_select_invitation_by_digest_never_returns_the_digest(env):
     setup = redemption_setup(env.cursor)
 
-    found = env.call("activation", select_invitation_by_digest, setup["digest"])
+    found = env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])
 
     assert found["id"] == setup["invitation_id"]
     assert found["kind"] == "member"
@@ -1078,23 +1079,23 @@ def test_select_invitation_by_digest_never_returns_the_digest(env):
     assert found["role"] == "worker"
     assert found["is_open"] is True
     assert "token_digest" not in found
-    assert env.call("activation", select_invitation_by_digest, token_bytes(32)) is None
+    assert env.call(LEGACY_ACTIVATION, select_invitation_by_digest, token_bytes(32)) is None
 
     env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
-    consumed = env.call("activation", select_invitation_by_digest, setup["digest"])
+    consumed = env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])
     assert consumed["is_open"] is False
 
 
 @pytest.mark.parametrize("case", INVITER_CASES)
 def test_an_invitation_is_not_open_when_its_inviter_can_no_longer_invite(env, case):
     setup = redemption_setup(env.cursor)
-    assert env.call("activation", select_invitation_by_digest, setup["digest"])["is_open"] is True
+    assert env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])["is_open"] is True
 
     change_inviter(env.cursor, case, setup["organization_id"], setup["admin_id"])
 
-    found = env.call("activation", select_invitation_by_digest, setup["digest"])
+    found = env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])
     assert found["is_open"] is False
     assert scalar(env.cursor, "SELECT COUNT(*) FROM invitation_consumptions") == 0
 
@@ -1102,7 +1103,7 @@ def test_an_invitation_is_not_open_when_its_inviter_can_no_longer_invite(env, ca
 def test_a_bootstrap_invitation_has_no_inviter_and_stays_open(env):
     setup = redemption_setup(env.cursor, "first.platform.user@example.com", kind="bootstrap")
 
-    found = env.call("activation", select_invitation_by_digest, setup["digest"])
+    found = env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])
 
     assert found["is_open"] is True
 
@@ -1115,7 +1116,7 @@ def test_another_admin_keeps_the_invitation_of_a_demoted_inviter_unusable(env):
     demote_member(env.cursor, setup["organization_id"], setup["admin_id"])
 
     result = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert result is None
@@ -1166,8 +1167,8 @@ def test_acceptance_consumes_the_invitation_once_and_adds_the_membership(env):
     setup = acceptance_setup(env.cursor)
     arguments = (setup["token"], setup["user_id"], setup["session_digest"])
 
-    first = env.call("activation", call_accept_invitation, *arguments)
-    second = env.call("activation", call_accept_invitation, *arguments)
+    first = env.call(LEGACY_ACTIVATION, call_accept_invitation, *arguments)
+    second = env.call(LEGACY_ACTIVATION, call_accept_invitation, *arguments)
 
     assert first == setup["organization_id"]
     assert second is None
@@ -1186,7 +1187,7 @@ def test_acceptance_reactivates_an_ended_membership_with_the_invited_role(env):
     before = membership_of(env.cursor, setup["organization_id"], setup["user_id"])
 
     result = env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_accept_invitation,
         setup["token"],
         setup["user_id"],
@@ -1207,7 +1208,7 @@ def test_an_acceptance_writes_the_platform_guard_once(env):
     before = guard_version(env.cursor)
 
     result = env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_accept_invitation,
         setup["token"],
         setup["user_id"],
@@ -1296,7 +1297,7 @@ def test_acceptance_is_refused_and_writes_nothing(env, case):
     )
 
     result = env.call(
-        "activation", call_accept_invitation, token, setup["user_id"], session_digest
+        LEGACY_ACTIVATION, call_accept_invitation, token, setup["user_id"], session_digest
     )
 
     assert result is None
@@ -1323,7 +1324,7 @@ def test_acceptance_refuses_a_bootstrap_invitation(env):
     guard_before = guard_version(env.cursor)
 
     result = env.call(
-        "activation", call_accept_invitation, token, identity["user_id"], session_digest
+        LEGACY_ACTIVATION, call_accept_invitation, token, identity["user_id"], session_digest
     )
 
     assert result is None
@@ -1362,7 +1363,7 @@ def activation_counts(cursor):
 def test_select_account_activation_tells_whether_the_process_is_open(env):
     setup = activation_setup(env)
 
-    found = env.call("activation", select_account_activation, setup["process_digest"])
+    found = env.call(LEGACY_ACTIVATION, select_account_activation, setup["process_digest"])
 
     assert found["id"] == setup["activation_id"]
     assert found["user_id"] == setup["user_id"]
@@ -1372,22 +1373,22 @@ def test_select_account_activation_tells_whether_the_process_is_open(env):
     assert found["role"] == "worker"
     assert found["is_open"] is True
     assert "process_digest" not in found
-    assert env.call("activation", select_account_activation, token_bytes(32)) is None
+    assert env.call(LEGACY_ACTIVATION, select_account_activation, token_bytes(32)) is None
 
     assert advance_auth_generation(env.cursor, setup["user_id"], 1) == 2
-    stale = env.call("activation", select_account_activation, setup["process_digest"])
+    stale = env.call(LEGACY_ACTIVATION, select_account_activation, setup["process_digest"])
     assert stale["is_open"] is False
 
 
 @pytest.mark.parametrize("case", INVITER_CASES)
 def test_an_activation_process_is_not_open_when_its_inviter_can_no_longer_invite(env, case):
     setup = activation_setup(env)
-    found = env.call("activation", select_account_activation, setup["process_digest"])
+    found = env.call(LEGACY_ACTIVATION, select_account_activation, setup["process_digest"])
     assert found["is_open"] is True
 
     change_inviter(env.cursor, case, setup["organization_id"], setup["admin_id"])
 
-    stale = env.call("activation", select_account_activation, setup["process_digest"])
+    stale = env.call(LEGACY_ACTIVATION, select_account_activation, setup["process_digest"])
     assert stale["is_open"] is False
 
 
@@ -1395,9 +1396,9 @@ def test_completing_an_activation_activates_the_identity_once(env):
     setup = completion_setup(env)
     arguments = completion_arguments(env, setup)
 
-    first = env.call("activation", call_complete_account_activation, *arguments)
+    first = env.call(LEGACY_ACTIVATION, call_complete_account_activation, *arguments)
     counts = activation_counts(env.cursor)
-    second = env.call("activation", call_complete_account_activation, *arguments)
+    second = env.call(LEGACY_ACTIVATION, call_complete_account_activation, *arguments)
 
     assert first == setup["user_id"]
     assert second is None
@@ -1582,7 +1583,7 @@ def test_completing_an_activation_is_refused_and_writes_nothing(env, case):
     counts = activation_counts(env.cursor)
     state = rows(env.cursor, "SELECT is_active, lifecycle_state FROM users WHERE id = %s", (user_id,))
 
-    result = env.call("activation", call_complete_account_activation, *arguments)
+    result = env.call(LEGACY_ACTIVATION, call_complete_account_activation, *arguments)
 
     assert result is None
     assert activation_counts(env.cursor) == counts
@@ -1596,7 +1597,7 @@ def test_two_concurrent_completions_consume_the_process_once(env):
     arguments = completion_arguments(env, setup)
 
     results, errors = run_in_parallel(
-        env, "activation", call_complete_account_activation, [arguments, arguments]
+        env, LEGACY_ACTIVATION, call_complete_account_activation, [arguments, arguments]
     )
 
     assert errors == [None, None]
@@ -1704,6 +1705,159 @@ def test_reactivation_is_refused_without_both_factors(env, case):
     assert rows(
         env.cursor, "SELECT is_active, lifecycle_state FROM users WHERE id = %s", (user_id,)
     ) == [(False, "deactivated")]
+
+
+# F34: the deactivation and the reactivation write updated_at from the
+# database clock in their own statement, because Aurora DSQL has no trigger.
+# With the trigger switched off (the DSQL case) the statement alone must move
+# it; with the trigger on (PostgreSQL) the result is the same.
+
+PAST_UPDATED_AT = datetime(2000, 1, 1)
+FUTURE_UPDATED_AT = datetime(2999, 1, 1)
+USERS_TRIGGER = "trg_users_updated_at"
+
+
+def database_clock(cursor):
+    # The UTC clock of the server in a transaction of its own (the owner
+    # cursor is in autocommit mode)
+    return scalar(cursor, "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC'")
+
+
+def updated_at_of(cursor, user_id):
+    return scalar(cursor, "SELECT updated_at FROM users WHERE id = %s", (user_id,))
+
+
+def set_trigger(cursor, enabled):
+    # The trigger of the disposable test database, switched by its owner
+    if enabled:
+        cursor.execute("ALTER TABLE users ENABLE TRIGGER " + USERS_TRIGGER)
+    else:
+        cursor.execute("ALTER TABLE users DISABLE TRIGGER " + USERS_TRIGGER)
+
+
+def put_updated_at(cursor, user_id, value):
+    # The owner puts a known old value in place. The trigger would overwrite
+    # it, so it is off for this one statement.
+    set_trigger(cursor, False)
+    try:
+        cursor.execute("UPDATE users SET updated_at = %s WHERE id = %s", (value, user_id))
+    finally:
+        set_trigger(cursor, True)
+    assert updated_at_of(cursor, user_id) == value
+
+
+def forge_updated_at(cursor, user_id, value):
+    # The operator sends its own value for updated_at
+    cursor.execute("UPDATE users SET updated_at = %s WHERE id = %s", (value, user_id))
+    return cursor.rowcount
+
+
+class RecordingCursor:
+    # Keeps the statement and its parameters, sends nothing
+    def __init__(self):
+        self.statements = []
+        self.rowcount = 1
+
+    def execute(self, query, parameters=()):
+        self.statements.append((query, parameters))
+
+
+@pytest.mark.parametrize("function", [deactivate_account, reactivate_account])
+def test_updated_at_is_written_in_the_statement_and_never_from_a_parameter(function):
+    cursor = RecordingCursor()
+
+    assert function(cursor, 42) is True
+
+    assert len(cursor.statements) == 1
+    query, parameters = cursor.statements[0]
+    assert "updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')" in query
+    assert query.count("updated_at") == 1
+    # The only parameter is the account id
+    assert parameters == (42,)
+
+
+@pytest.mark.parametrize("trigger", ["enabled", "disabled"])
+def test_deactivation_and_reactivation_write_updated_at_from_the_database_clock(env, trigger):
+    identity = insert_active_identity(env.cursor, "clock.person@example.com")
+    user_id = identity["user_id"]
+    put_updated_at(env.cursor, user_id, PAST_UPDATED_AT)
+    if trigger == "disabled":
+        set_trigger(env.cursor, False)
+
+    try:
+        before = database_clock(env.cursor)
+        assert env.call("operator", deactivate_account, user_id) is True
+        after = database_clock(env.cursor)
+        deactivated_at = updated_at_of(env.cursor, user_id)
+        assert before <= deactivated_at <= after
+
+        if trigger == "disabled":
+            set_trigger(env.cursor, True)
+        put_updated_at(env.cursor, user_id, PAST_UPDATED_AT)
+        if trigger == "disabled":
+            set_trigger(env.cursor, False)
+
+        before = database_clock(env.cursor)
+        assert env.call("operator", reactivate_account, user_id) is True
+        after = database_clock(env.cursor)
+        reactivated_at = updated_at_of(env.cursor, user_id)
+        assert before <= reactivated_at <= after
+    finally:
+        set_trigger(env.cursor, True)
+
+    assert rows(
+        env.cursor, "SELECT is_active, lifecycle_state FROM users WHERE id = %s", (user_id,)
+    ) == [(True, "active")]
+
+
+@pytest.mark.parametrize("trigger", ["enabled", "disabled"])
+def test_a_refused_deactivation_or_reactivation_leaves_updated_at_alone(env, trigger):
+    # A statement that changes no row writes no time either
+    identity = insert_active_identity(env.cursor, "unchanged.person@example.com")
+    user_id = identity["user_id"]
+    put_updated_at(env.cursor, user_id, PAST_UPDATED_AT)
+    if trigger == "disabled":
+        set_trigger(env.cursor, False)
+
+    try:
+        # Active: not reactivated
+        assert env.call("operator", reactivate_account, user_id) is False
+        assert updated_at_of(env.cursor, user_id) == PAST_UPDATED_AT
+        # The owner deactivates the row without the trigger, then a second
+        # deactivation changes nothing
+        set_trigger(env.cursor, False)
+        env.cursor.execute(
+            "UPDATE users SET lifecycle_state = 'deactivated', is_active = FALSE WHERE id = %s",
+            (user_id,),
+        )
+        if trigger == "enabled":
+            set_trigger(env.cursor, True)
+        assert updated_at_of(env.cursor, user_id) == PAST_UPDATED_AT
+        assert env.call("operator", deactivate_account, user_id) is False
+        assert updated_at_of(env.cursor, user_id) == PAST_UPDATED_AT
+    finally:
+        set_trigger(env.cursor, True)
+
+
+@pytest.mark.parametrize("forged", [PAST_UPDATED_AT, FUTURE_UPDATED_AT])
+def test_the_trigger_overrides_a_value_that_the_operator_forges(env, forged):
+    # PostgreSQL: the operator may write updated_at (F34), but the trigger
+    # replaces any value with the database clock. Aurora DSQL has no trigger;
+    # there the value is only a timestamp that no check relies on.
+    user_id = insert_user(env.cursor, "forged.clock@example.com")
+    put_updated_at(env.cursor, user_id, PAST_UPDATED_AT)
+
+    before = database_clock(env.cursor)
+    assert env.call("operator", forge_updated_at, user_id, forged) == 1
+    after = database_clock(env.cursor)
+
+    stored = updated_at_of(env.cursor, user_id)
+    assert stored != forged
+    assert before <= stored <= after
+    # Nothing else of the account changed
+    assert rows(
+        env.cursor, "SELECT is_active, lifecycle_state FROM users WHERE id = %s", (user_id,)
+    ) == [(True, "active")]
 
 
 # 6. PASSWORD RESET
@@ -2277,7 +2431,7 @@ def test_two_bootstrap_completions_grant_the_permission_once(env):
 
     results, errors = run_in_parallel(
         env,
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         [completion_arguments(env, first), completion_arguments(env, second)],
     )
@@ -2899,14 +3053,14 @@ def test_a_new_key_version_revokes_every_recovery_set_but_no_authenticator(env):
 
 
 def test_the_current_key_version_is_the_highest_version_and_nothing_else_is_read(env):
-    for capability in ("auth_state", "activation"):
+    for capability in ("auth_state", LEGACY_ACTIVATION):
         assert env.call(capability, select_current_recovery_key_version) is None
 
     insert_recovery_digest_key_row(env.cursor, 1)
     insert_recovery_digest_key_row(env.cursor, 3)
     insert_recovery_digest_key_row(env.cursor, 2)
 
-    for capability in ("auth_state", "activation", "recovery"):
+    for capability in ("auth_state", LEGACY_ACTIVATION, "recovery"):
         assert env.call(capability, select_current_recovery_key_version) == 3
 
 
@@ -3143,7 +3297,10 @@ def test_expired_sessions_are_removed_in_bounded_batches_and_live_ones_stay(env)
     assert rows(env.cursor, "SELECT id FROM sessions ORDER BY id") == [(live_id,)]
 
 
-def test_expired_auth_records_without_a_bound_are_all_removed(env):
+# CHANGED (F36): the unbounded run ("None means no limit") was removed, so
+# the former test test_expired_auth_records_without_a_bound_are_all_removed
+# now uses a bound above the number of expired rows.
+def test_a_bound_above_the_expired_rows_removes_them_all(env):
     identity = insert_active_identity(env.cursor, "cleanup.unbounded@example.com", False)
     for index in range(3):
         session_id = insert_session(
@@ -3151,9 +3308,44 @@ def test_expired_auth_records_without_a_bound_are_all_removed(env):
         )
         expire_session(env.cursor, session_id)
 
-    removed = env.call("auth_maintenance", delete_expired_auth_records)
+    removed = env.call("auth_maintenance", delete_expired_auth_records, 10)
 
     assert removed == {"sessions": 3, "one_time_tokens": 0}
+
+
+class NoStatementAuthCursor:
+    # Fails the test if any statement is sent
+    def execute(self, query, parameters=()):
+        raise AssertionError("no statement may be sent")
+
+
+@pytest.mark.parametrize(
+    "batch_size",
+    [None, 0, -1, True, False, 1.0, "10"],
+    ids=["none", "zero", "negative", "true", "false", "float", "text"],
+)
+def test_an_invalid_batch_size_is_refused_before_any_statement(batch_size):
+    with pytest.raises(ValueError) as raised:
+        delete_expired_auth_records(NoStatementAuthCursor(), batch_size)
+
+    assert str(raised.value) == "batch_size must be an int of at least 1"
+
+
+def test_the_batch_size_is_required():
+    with pytest.raises(TypeError):
+        delete_expired_auth_records(NoStatementAuthCursor())
+
+
+def test_a_valid_batch_size_is_sent_as_the_limit_of_both_statements():
+    # RecordingCursor (section 5) answers every statement with one row
+    cursor = RecordingCursor()
+
+    assert delete_expired_auth_records(cursor, 1) == {"sessions": 1, "one_time_tokens": 1}
+    parameters = []
+    for query, values in cursor.statements:
+        assert "LIMIT %s" in query
+        parameters.append(values)
+    assert parameters == [(1,), (1,)]
 
 
 # 9. THE STATUS OF THE SECOND FACTOR (SEC-V1-04, P4)

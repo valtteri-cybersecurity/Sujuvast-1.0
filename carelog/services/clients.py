@@ -10,10 +10,13 @@ from carelog.database.repositories.select_client import select_client
 from carelog.database.repositories.select_clients import select_clients
 from carelog.database.repositories.archive_client import archive_client_record
 from carelog.services.trips import validate_distance_km
+from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
 from carelog.services.user_validation import is_admin
 from carelog.services.text_validation import reject_null_character
 from carelog.services.exceptions import AdminRequiredError, InputValidationError
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.services.profile_gate import require_business_profile
 
 
 def validate_postal_code(postal_code: str | None) -> str | None:
@@ -169,13 +172,12 @@ def add_client(
 
     distance_from_home_km = validate_distance_km(distance_from_home_km)
 
-
-    connection = None
-    cursor = None
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         # Only an admin may add clients (API contract v1.1). The role is
         # read from the database, never taken from the caller. The
         # database itself cannot check the role, because the application
@@ -185,20 +187,12 @@ def add_client(
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can add clients")
 
+        require_business_profile(actor["organization_id"], CustomerOperation.CREATE)
+
         client_id = insert_client(cursor, actor["organization_id"], actor["id"], first_name, last_name, phone, email, street_address, postal_code, city, distance_from_home_km)
-        connection.commit()
         return client_id
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 
@@ -230,6 +224,7 @@ def get_client(access, client_id: int) -> dict | None:
         # Authorization, with the same cursor as the read below
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
 
         # Database operation
 
@@ -263,6 +258,7 @@ def get_clients(access) -> list[dict]:
         # Authorization, with the same cursor as the read below
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
 
         # Database operation
 
@@ -377,17 +373,18 @@ def update_client(access, client_id: int, changes: dict) -> bool:
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can update clients")
+
+        require_business_profile(actor["organization_id"], CustomerOperation.UPDATE)
 
         updated = update_client_record(
             cursor,
@@ -397,21 +394,9 @@ def update_client(access, client_id: int, changes: dict) -> bool:
             validated_changes
         )
 
-        connection.commit()
-
         return updated
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 
@@ -432,13 +417,12 @@ def archive_client(access, client_id: int) -> bool:
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         actor = authorize_write(cursor, access)
 
         if not is_admin(actor):
@@ -451,18 +435,6 @@ def archive_client(access, client_id: int) -> bool:
             client_id
         )
 
-        connection.commit()
-
         return archived
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)

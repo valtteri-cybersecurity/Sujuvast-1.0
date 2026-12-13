@@ -1026,6 +1026,111 @@ def test_activation_completion_needs_the_recovery_key_before_any_read():
         )
 
 
+def test_a_stale_recovery_key_ends_the_completion_before_the_code_is_judged(monkeypatch):
+    # SEC-V1-04 F3: the stored key version is compared first. A stale key is
+    # "unavailable" without telling whether the code was right, and the
+    # pending seed is never opened.
+    stored = {"user_id": 7, "version": 1, "material_version": 1}
+    judged = []
+
+    def read_stored(connect, work, attempts, arm_statement_timeout=True):
+        return stored
+
+    def judge(*arguments):
+        judged.append(arguments)
+        return 1
+
+    monkeypatch.setattr(account_activation, "_run_with_retries", read_stored)
+    monkeypatch.setattr(account_activation, "match_pending_seed", judge)
+
+    with pytest.raises(LifecycleUnavailableError):
+        account_activation._complete(
+            bytes(32),
+            7,
+            1,
+            "123456",
+            fail_connect,
+            None,
+            SCOPE_ID,
+            RecoveryCodeDigester(key=KEY, material_version=2),
+            DEVELOPMENT_POLICY,
+            10,
+            account_activation.system_clock,
+        )
+
+    assert judged == []
+
+
+class CountingConnect:
+    # A connection factory that only counts its calls and never connects
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        raise AssertionError("no connection may be opened")
+
+
+def start_enrollment(verifier, token_limiter):
+    return account_activation.begin_activation_enrollment(
+        tokens.generate_token(),
+        fail_connect,
+        fail_connect,
+        fail_connect,
+        None,
+        SCOPE_ID,
+        verifier_connect=verifier,
+        token_limiter=token_limiter,
+        source=None,
+    )
+
+
+def complete_enrollment(verifier, token_limiter):
+    return account_activation.complete_activation(
+        tokens.generate_token(),
+        1,
+        "123456",
+        None,
+        None,
+        fail_connect,
+        fail_connect,
+        None,
+        SCOPE_ID,
+        RecoveryCodeDigester(key=KEY),
+        verifier_connect=verifier,
+        token_limiter=token_limiter,
+    )
+
+
+@pytest.mark.parametrize("call", [start_enrollment, complete_enrollment])
+def test_the_activation_steps_need_the_token_limiter_before_any_read(call):
+    # F-R04 (R03D-R5, F9): without the lifecycle token limiter nothing is read
+    verifier = CountingConnect()
+
+    with pytest.raises(LifecycleUnavailableError) as raised:
+        call(verifier, None)
+
+    assert raised.value.code == "wiring"
+    assert verifier.calls == 0
+
+
+@pytest.mark.parametrize("call", [start_enrollment, complete_enrollment])
+def test_the_process_is_read_only_inside_the_token_limiter(monkeypatch, call):
+    # The limiter decides first: an attempt that it refuses reads no process
+    verifier = CountingConnect()
+    purposes = []
+
+    def refuse(limiter, purpose, account_key, source, pool, operation):
+        purposes.append(purpose)
+        return None
+
+    monkeypatch.setattr(account_activation, "run_rate_limited_with_key", refuse)
+
+    assert call(verifier, object()) is None
+    assert purposes == ["lifecycle_token"]
+    assert verifier.calls == 0
+
+
 def test_activation_completion_refuses_a_malformed_process_token():
     outcome = account_activation.complete_activation(
         "not a token",

@@ -498,7 +498,7 @@ def test_a_set_behind_a_rotation_that_commits_in_time_sees_the_new_key_and_refus
     assert check.sqlstates == []
 
 
-# C. THE COMMANDS THAT TAKE ACCOUNT FENCES ONLY
+# C. THE COMMANDS THAT TAKE THE ACCOUNT FENCE
 
 
 def run_fence_command(commands, name):
@@ -516,9 +516,11 @@ def test_a_fence_only_command_behind_a_fence_held_by_a_raw_definer_call_is_unava
     # A redeemed invitation leaves a pending identity with its account fence.
     # A second, refused call of the same (consumed) token still bumps that
     # fence (a lock counter), so the activation role holds the fence of the
-    # identity in an open transaction with a raw definer call. The commands
-    # below take the fence and not the platform guard, and each ends after one
-    # bounded wait with the result "unavailable" (exit code 4). Once the fence
+    # identity in an open transaction with a raw definer call. The revocation
+    # and the reactivation take the fence and not the platform guard; the
+    # grant takes the platform guard first (F-R04), which the redemption holds
+    # as well. Each ends after one bounded wait with the result "unavailable"
+    # (exit code 4). Once the fence
     # is free each runs to its own decision for a pending identity (it cannot
     # be granted, has nothing to revoke and is not deactivated).
     lab = definer_lab

@@ -68,6 +68,7 @@ FORBIDDEN = {"detail": "Forbidden"}
 INVALID_INPUT = {"detail": "Invalid input"}
 
 MISSING_ID = 9_999_999
+ALIAS_ROUTE_PREFIX = "/api/v1/alias-clients"
 UNKNOWN_ORGANIZATION = 2_000_000
 
 PATH_KIND_NAMES = (
@@ -861,7 +862,11 @@ def test_safe_methods_need_no_csrf_and_do_not_change_anything(world):
     results = run_cases(alice, get_cases, world.org["A"], csrf=False, origin=False)
 
     for case, response in results:
-        assert response.status_code in (200, 404), describe(case)
+        if case.template.startswith(ALIAS_ROUTE_PREFIX):
+            # The alias profile is not available yet: a member gets 403.
+            assert response.status_code == 403, describe(case)
+        else:
+            assert response.status_code in (200, 404), describe(case)
     assert take_snapshot(world.env.cursor) == before
 
 
@@ -1014,14 +1019,25 @@ def test_the_module_level_application_allows_no_origin_by_default():
 @pytest.fixture
 def application_with_origin(monkeypatch):
     # CORS is wired when the module is imported, so the module is imported
-    # again with the setting in place, and once more afterwards without it.
+    # again with the setting in place. Afterwards the module gets back the
+    # very objects of its first import, not a third import: other modules
+    # keep references to them (devtools/local_app.py reads
+    # main.app.router.lifespan_context when it is loaded, and other tests
+    # import main.app), so a new app object would make them stale and make
+    # later tests depend on the order of the run.
+    original_values = dict(vars(main_module))
     monkeypatch.setenv("CARELOG_ALLOWED_ORIGINS", ORIGIN)
     reloaded = importlib.reload(main_module)
     try:
         yield reloaded.app
     finally:
         monkeypatch.delenv("CARELOG_ALLOWED_ORIGINS", raising=False)
-        importlib.reload(main_module)
+        for name in list(vars(main_module)):
+            if name not in original_values:
+                delattr(main_module, name)
+        for name in original_values:
+            setattr(main_module, name, original_values[name])
+        assert main_module.app is original_values["app"]
 
 
 def test_an_allowed_origin_gets_an_exact_echo_and_credentials(application_with_origin):

@@ -1,5 +1,6 @@
 import { CalendarDays, CarFront, Coins, Route } from 'lucide-react';
 import { calculateFinancialResultCents, formatFinnishCurrency } from '../features/home/financialResult';
+import type { HomeGateway } from '../features/home/homeGateway';
 import type { SummaryCardData, UpcomingVisit, WeeklyMetric } from '../types/home';
 
 const weeklyIncomeCents = 78000;
@@ -64,3 +65,11 @@ export const weeklyMetrics: WeeklyMetric[] = [
   { id: 'work-time', label: 'Työaika', value: '6 h 45 min' },
   { id: 'financial-result', label: 'Tulos', value: weeklyFinancialResult, icon: Coins },
 ];
+
+/** The development preview of the home page: the synthetic examples above, never sent anywhere. */
+export const previewHomeGateway: HomeGateway = {
+  isPreview: true,
+  async load() {
+    return { summaryCards, upcomingVisits, weeklyMetrics };
+  },
+};

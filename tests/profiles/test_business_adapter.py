@@ -18,18 +18,18 @@ from carelog.database.repositories.update_client import ALLOWED_FIELDS
 from carelog.profiles.definitions import PERSON_OPERATIONS
 from carelog.profiles.definitions import ProfileDefinition
 from carelog.profiles.errors import ProfileFieldError
-from carelog.profiles.person_profile import CHANGE_ERROR
-from carelog.profiles.person_profile import DISPLAY_NAME_ERROR
-from carelog.profiles.person_profile import INVALID_FIELD_ERROR
-from carelog.profiles.person_profile import NO_FIELDS_ALLOWED_ERROR
-from carelog.profiles.person_profile import OPERATION_NOT_VALIDATED_ERROR
-from carelog.profiles.person_profile import OPERATION_TYPE_ERROR
-from carelog.profiles.person_profile import PERSON_FIELD_MAX_LENGTHS
-from carelog.profiles.person_profile import PERSON_FIELDS
-from carelog.profiles.person_profile import PersonProfileAdapter
-from carelog.profiles.person_profile import PersonValidationRules
-from carelog.profiles.person_profile import validate_distance_km
-from carelog.profiles.person_profile import validate_postal_code
+from carelog.profiles.business.business_adapter import CHANGE_ERROR
+from carelog.profiles.business.business_adapter import DISPLAY_NAME_ERROR
+from carelog.profiles.business.business_adapter import INVALID_FIELD_ERROR
+from carelog.profiles.business.business_adapter import NO_FIELDS_ALLOWED_ERROR
+from carelog.profiles.business.business_adapter import OPERATION_NOT_VALIDATED_ERROR
+from carelog.profiles.business.business_adapter import OPERATION_TYPE_ERROR
+from carelog.profiles.business.business_adapter import PERSON_FIELD_MAX_LENGTHS
+from carelog.profiles.business.business_adapter import PERSON_FIELDS
+from carelog.profiles.business.business_adapter import BusinessAdapter
+from carelog.profiles.business.business_adapter import BusinessValidationRules
+from carelog.profiles.business.business_adapter import validate_distance_km
+from carelog.profiles.business.business_adapter import validate_postal_code
 from carelog.profiles.profile_types import CustomerOperation
 from carelog.profiles.profile_types import ProfileAvailability
 from carelog.profiles.profile_types import ProfileType
@@ -44,8 +44,8 @@ WRITE_ROUTE_TEXT = CustomerOperation.WRITE_ROUTE_TEXT
 
 CANARY = "personcanary-5c81e0"
 
-RULES = PersonValidationRules()
-ADAPTER = PersonProfileAdapter()
+RULES = BusinessValidationRules()
+ADAPTER = BusinessAdapter()
 
 
 def refusal_message(operation: CustomerOperation, fields: object) -> str:
@@ -366,6 +366,11 @@ def test_distance_matches_the_trip_service(value: object) -> None:
 
 class FakeCursor:
     """Stands in for a database cursor. Nothing is executed."""
+
+    def execute(self, statement: object, parameters: object = None) -> None:
+        # The protected runner sets the statement timeout of every attempt.
+        # The service must send no other statement itself.
+        assert statement == "SELECT set_config('statement_timeout', %s, true)"
 
     def close(self) -> None:
         return None

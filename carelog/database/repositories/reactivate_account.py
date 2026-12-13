@@ -14,13 +14,17 @@ def reactivate_account(cursor: Cursor, user_id: int) -> bool:
     # the credential, never the verifier. The caller writes the fences first
     # and appends a generation in the same transaction, so the sessions and
     # proofs from before stay invalid.
+    # updated_at is set from the database clock in the statement, never from
+    # a parameter (F34): Aurora DSQL has no trigger. On PostgreSQL the
+    # trigger trg_users_updated_at writes the same clock value.
     # Returns False if any check failed, and nothing is changed.
     execute_auth_statement(
         cursor,
         """
         UPDATE users
         SET lifecycle_state = 'active',
-            is_active = TRUE
+            is_active = TRUE,
+            updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
         WHERE id = %s
           AND lifecycle_state = 'deactivated'
           AND EXISTS (

@@ -13,6 +13,7 @@ import run_probes
 import suite_kms
 from probe_test_fakes import FakeCtx
 from probe_test_fakes import admin_sql_starting_with
+from probe_test_fakes import write_approved_ledger
 
 
 def make_context():
@@ -233,7 +234,8 @@ def run_interrupted_main(monkeypatch, tmp_path, hook):
     def fake_marker_present(ctx):
         return True
 
-    monkeypatch.setitem(run_probes.SUITE_PROBES, "limits", (("X-01", interrupted_probe), ("X-02", later_probe)))
+    write_approved_ledger("abc", "P2")
+    monkeypatch.setitem(run_probes.SUITE_PROBES, "catalog", (("CT-01", interrupted_probe), ("CT-02", later_probe)))
     monkeypatch.setattr(fx, "restore_everything", hook)
     monkeypatch.setattr(lib, "run_aws", fake_run_aws)
     monkeypatch.setattr(lib, "marker_present", fake_marker_present)
@@ -242,8 +244,9 @@ def run_interrupted_main(monkeypatch, tmp_path, hook):
         "argv",
         [
             "run_probes.py", "--profile", "p", "--region", "eu-north-1",
+            "--confirm-cluster-id", "abc",
             "--endpoint", "abc.dsql.eu-north-1.on.aws", "--root-cert", cert,
-            "--confirm-account", "123456789012", "--i-have-approval", "--suite", "limits",
+            "--confirm-account", "123456789012", "--i-have-approval", "--phase", "P2", "--suite", "catalog",
             "--results-dir", run_dir,
         ],
     )
@@ -266,11 +269,11 @@ def test_main_writes_the_partial_result_runs_the_restore_and_exits_130(monkeypat
     out = capsys.readouterr().out
     assert code == 130
     assert "interrupted" in out
-    assert hook_calls == ["X-01"]
+    assert hook_calls == ["CT-01"]
     assert ran_after == []
     assert len(document["probes"]) == 1
     entry = document["probes"][0]
-    assert entry["probe_id"] == "X-01"
+    assert entry["probe_id"] == "CT-01"
     assert entry["suite"] == "interrupted"
     assert entry["outcome"] == "ERROR"
     assert entry["steps"][0]["name"] == "a step before the interrupt"

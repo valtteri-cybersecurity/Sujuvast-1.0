@@ -1400,7 +1400,7 @@ def test_maintenance_cleanup_keeps_revocations_of_unexpired_sessions(env, clock,
     connection = connect_as_maintenance()
     connection.autocommit = True
     with connection, connection.cursor() as cursor:
-        deleted = delete_expired_auth_records(cursor)
+        deleted = delete_expired_auth_records(cursor, 100)
 
     assert deleted["sessions"] == 1
     assert validate(env, revoked, clock).reason == service.REASON_REVOKED
@@ -1959,7 +1959,7 @@ def test_expired_session_deleted_during_revoke_all_does_not_raise(env, clock, ru
         connection.autocommit = True
         try:
             with connection.cursor() as cursor:
-                return delete_expired_auth_records(cursor)
+                return delete_expired_auth_records(cursor, 100)
         finally:
             connection.close()
 

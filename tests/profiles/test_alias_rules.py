@@ -1,6 +1,6 @@
 """Tests for the alias profile validation rules (PROFILE-03, P3-04).
 
-They cover carelog/profiles/alias_rules.py: the nickname input rules, the
+They cover carelog/profiles/alias/alias_rules.py: the nickname input rules, the
 refusal of every other field, and that the rules hold no state and repeat no
 input. The tests use no database, network or environment variable.
 """
@@ -9,31 +9,34 @@ import unicodedata
 
 import pytest
 
-from carelog.profiles.alias_rules import ALIAS_FIELDS
-from carelog.profiles.alias_rules import BLANK_CHARACTERS
-from carelog.profiles.alias_rules import CHANGE_ERROR
-from carelog.profiles.alias_rules import FIELDS_TYPE_ERROR
-from carelog.profiles.alias_rules import INVALID_FIELD_ERROR
-from carelog.profiles.alias_rules import NICKNAME_CHARACTER_ERROR
-from carelog.profiles.alias_rules import NICKNAME_DIGITS_ERROR
-from carelog.profiles.alias_rules import NICKNAME_EMPTY_ERROR
-from carelog.profiles.alias_rules import NICKNAME_FIELD
-from carelog.profiles.alias_rules import NICKNAME_LENGTH_ERROR
-from carelog.profiles.alias_rules import NICKNAME_MAX_LENGTH
-from carelog.profiles.alias_rules import NICKNAME_NORMALIZATION_FORM
-from carelog.profiles.alias_rules import NICKNAME_REQUIRED_ERROR
-from carelog.profiles.alias_rules import NICKNAME_RESERVED_ERROR
-from carelog.profiles.alias_rules import NICKNAME_TYPE_ERROR
-from carelog.profiles.alias_rules import NO_FIELDS_ALLOWED_ERROR
-from carelog.profiles.alias_rules import OPERATION_NOT_VALIDATED_ERROR
-from carelog.profiles.alias_rules import OPERATION_TYPE_ERROR
-from carelog.profiles.alias_rules import AliasValidationRules
-from carelog.profiles.alias_rules import comparison_key
-from carelog.profiles.alias_rules import validate_nickname
+from carelog.profiles.alias.alias_rules import ALIAS_FIELDS
+from carelog.profiles.alias.alias_rules import NICKNAME_UNIQUENESS_VERSION
+from carelog.profiles.alias.alias_rules import uniqueness_key
+from carelog.profiles.alias.alias_rules import BLANK_CHARACTERS
+from carelog.profiles.alias.alias_rules import CHANGE_ERROR
+from carelog.profiles.alias.alias_rules import FIELDS_TYPE_ERROR
+from carelog.profiles.alias.alias_rules import INVALID_FIELD_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_CHARACTER_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_DIGITS_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_EMPTY_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_FIELD
+from carelog.profiles.alias.alias_rules import NICKNAME_LENGTH_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_MAX_LENGTH
+from carelog.profiles.alias.alias_rules import NICKNAME_NORMALIZATION_FORM
+from carelog.profiles.alias.alias_rules import NICKNAME_REQUIRED_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_RESERVED_ERROR
+from carelog.profiles.alias.alias_rules import NICKNAME_TYPE_ERROR
+from carelog.profiles.alias.alias_rules import NO_FIELDS_ALLOWED_ERROR
+from carelog.profiles.alias.alias_rules import OPERATION_NOT_VALIDATED_ERROR
+from carelog.profiles.alias.alias_rules import OPERATION_TYPE_ERROR
+from carelog.profiles.alias.alias_rules import VARIATION_SELECTOR_RANGES
+from carelog.profiles.alias.alias_rules import AliasValidationRules
+from carelog.profiles.alias.alias_rules import comparison_key
+from carelog.profiles.alias.alias_rules import validate_nickname
 from carelog.profiles.definitions import ALIAS_OPERATIONS
 from carelog.profiles.definitions import NOT_IMPLEMENTED_ERROR
 from carelog.profiles.definitions import ProfileDefinition
-from carelog.profiles.person_profile import PERSON_FIELDS
+from carelog.profiles.business.business_adapter import PERSON_FIELDS
 from carelog.profiles.profile_types import CustomerOperation
 from carelog.profiles.profile_types import ProfileAvailability
 from carelog.profiles.profile_types import ProfileType
@@ -245,11 +248,69 @@ def test_blank_and_filler_characters_are_refused_anywhere(character: str) -> Non
         "\u0301\u0301",
         " \u0301 ",
         "\u20dd",  # a lone combining enclosing circle (Me)
-        "\ufe0f",  # a lone variation selector (Mn)
     ),
 )
 def test_a_value_without_a_visible_character_is_empty(value: str) -> None:
     assert nickname_refusal(value) == NICKNAME_EMPTY_ERROR
+
+
+# The first and the last code point of every variation selector range.
+VARIATION_SELECTOR_BOUNDARIES = (
+    "\u180b",
+    "\u180d",
+    "\u180f",
+    "\ufe00",
+    "\ufe0f",
+    "\U000e0100",
+    "\U000e01ef",
+)
+
+
+def test_the_variation_selector_ranges_are_exactly_as_documented() -> None:
+    assert VARIATION_SELECTOR_RANGES == (
+        (0x180B, 0x180D),
+        (0x180F, 0x180F),
+        (0xFE00, 0xFE0F),
+        (0xE0100, 0xE01EF),
+    )
+
+
+@pytest.mark.parametrize("character", VARIATION_SELECTOR_BOUNDARIES)
+def test_variation_selectors_are_refused_anywhere(character: str) -> None:
+    values = (
+        character,
+        " " + character + " ",
+        character + "Hilma",
+        "Hil" + character + "ma",
+        "Hilma" + character,
+        "  Hilma" + character + "  ",
+    )
+    for value in values:
+        assert nickname_refusal(value) == NICKNAME_CHARACTER_ERROR
+
+
+def test_a_lone_variation_selector_is_refused_not_empty() -> None:
+    # Before the selector check this was an empty value; it is refused
+    # earlier now, with the character error.
+    assert nickname_refusal("\ufe0f") == NICKNAME_CHARACTER_ERROR
+
+
+def test_a_trailing_variation_selector_never_makes_a_lookalike_nickname() -> None:
+    assert validate_nickname("Hilma") == "Hilma"
+    assert nickname_refusal("Hilma\ufe0f") == NICKNAME_CHARACTER_ERROR
+    assert nickname_refusal("Hilma\ufe0e") == NICKNAME_CHARACTER_ERROR
+
+
+def test_an_emoji_with_emoji_presentation_is_refused() -> None:
+    assert validate_nickname("Hilma \u2764") == "Hilma \u2764"
+    assert nickname_refusal("Hilma \u2764\ufe0f") == NICKNAME_CHARACTER_ERROR
+
+
+@pytest.mark.parametrize("character", ("\u180a", "\ufdff", "\ufe10"))
+def test_the_neighbours_of_the_variation_selectors_are_not_refused(
+    character: str,
+) -> None:
+    assert validate_nickname("Hilma" + character) == "Hilma" + character
 
 
 @pytest.mark.parametrize(
@@ -565,3 +626,89 @@ def test_the_rules_cannot_be_attached_to_an_unimplemented_alias() -> None:
             validation_rules=RULES,
         )
     assert str(caught.value) == NOT_IMPLEMENTED_ERROR
+
+
+# The uniqueness rule alias-unique-v1
+
+
+def test_uniqueness_rule_has_a_version() -> None:
+    assert NICKNAME_UNIQUENESS_VERSION == "alias-unique-v1"
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "Hilma",
+        "hilma",
+        "HILMA",
+        "  Hilma  ",
+        "\u00a0Hilma\u00a0",
+        "Ｈｉｌｍａ",
+    ],
+)
+def test_case_width_and_surrounding_space_give_the_same_key(variant: str) -> None:
+    assert uniqueness_key(variant) == uniqueness_key("Hilma")
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Hilma Esimerkki", "hilma   esimerkki"),
+        ("Sää", "sää"),
+        ("Äiti", "äiti"),
+        ("Straße", "STRASSE"),
+    ],
+)
+def test_equivalent_spellings_give_the_same_key(first: str, second: str) -> None:
+    assert uniqueness_key(first) == uniqueness_key(second)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Hilma", "Hilma 2"),
+        ("Sää", "Saa"),
+        ("Mäki", "Maki"),
+        ("Öljy", "Oljy"),
+        ("Åsa", "Asa"),
+    ],
+)
+def test_different_nicknames_give_different_keys(first: str, second: str) -> None:
+    assert uniqueness_key(first) != uniqueness_key(second)
+
+
+@pytest.mark.parametrize("value", ["", "   ", "a@b", "Koti", "x" * 61, None, b"Hilma"])
+def test_only_an_accepted_nickname_has_a_key(value: object) -> None:
+    with pytest.raises(ProfileFieldError):
+        uniqueness_key(value)
+
+
+def test_the_key_is_not_the_display_form() -> None:
+    assert uniqueness_key("  Hilma ") == "hilma"
+    assert validate_nickname("  Hilma ") == "Hilma"
+
+
+# The stored lookup digests depend on these exact keys. A failure here after
+# a Python upgrade means: reindex every alias client before deploying.
+UNIQUENESS_UNICODE_VERSION = "15.0.0"
+GOLDEN_KEYS = (
+    ("Hilma", "hilma"),
+    ("  HILMA  ", "hilma"),
+    ("Hilma   Esimerkki", "hilma esimerkki"),
+    ("\uff28\uff49\uff4c\uff4d\uff41", "hilma"),
+    ("S\u00e4\u00e4", "s\u00e4\u00e4"),
+    ("sa\u0308a\u0308", "s\u00e4\u00e4"),
+    ("\u00c5sa", "\u00e5sa"),
+    ("Stra\u00dfe", "strasse"),
+    ("\u0130lona", "i\u0307lona"),
+    ("\u2460 Hilma", "1 hilma"),
+)
+
+
+def test_the_unicode_version_of_the_uniqueness_rule_is_pinned() -> None:
+    assert unicodedata.unidata_version == UNIQUENESS_UNICODE_VERSION
+
+
+@pytest.mark.parametrize(("nickname", "key"), GOLDEN_KEYS)
+def test_golden_uniqueness_keys(nickname: str, key: str) -> None:
+    assert uniqueness_key(nickname) == key

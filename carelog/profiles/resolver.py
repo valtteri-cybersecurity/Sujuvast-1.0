@@ -94,6 +94,33 @@ class ProfileResolver:
         _check_operation(definition, CustomerOperation.CREATE)
         return definition
 
+    def resolve_profile_operation(
+        self,
+        *,
+        requested_profile: object,
+        operation: object,
+        organization_id: object,
+        organization_policy: object,
+    ) -> ProfileDefinition:
+        """Return the definition for an operation that names no single record.
+
+        For operations on a collection, such as a list, and for rows that
+        hold no profile type yet. CREATE is refused here: a new customer goes
+        through resolve_new_customer. When the profile of the row is known,
+        use resolve_existing_customer.
+        """
+        _check_trusted_arguments(organization_id, organization_policy)
+        if organization_policy.organization_id != organization_id:
+            _deny(ProfileDenialReason.ORGANIZATION_MISMATCH)
+
+        definition = self._resolve_usable_definition(
+            requested_profile, organization_policy
+        )
+        if operation is CustomerOperation.CREATE:
+            _deny(ProfileDenialReason.OPERATION_NOT_SUPPORTED)
+        _check_operation(definition, operation)
+        return definition
+
     def resolve_existing_customer(
         self,
         *,

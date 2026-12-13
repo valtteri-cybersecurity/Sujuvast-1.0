@@ -79,6 +79,7 @@ from tests.api.test_lifecycle_api import redeem_by_service
 from tests.api.test_lifecycle_api import seed_of
 from tests.api.test_lifecycle_api import setting
 from tests.api.test_lifecycle_api import sign_in
+from tests.security.test_rate_limiter_unit import make_source
 from tests.lifecycle_attack_support import OUTCOME_NULL
 from tests.lifecycle_attack_support import OUTCOME_VALUE
 from tests.lifecycle_attack_support import RoleSession
@@ -1013,9 +1014,6 @@ class CandidateEnv:
     def validate(self):
         activation_verifier_candidate.validate(self.cursor, **self.roles())
 
-    def upgrade(self):
-        activation_verifier_candidate.upgrade(self.cursor, **self.roles())
-
     def run(self, template, **identifiers):
         names = {}
         for key in identifiers:
@@ -1303,8 +1301,6 @@ def test_the_candidate_refuses_two_equal_roles(candidate, name, copied):
 
     with pytest.raises(ValueError):
         activation_verifier_candidate.validate(candidate.cursor, **roles)
-    with pytest.raises(ValueError):
-        activation_verifier_candidate.upgrade(candidate.cursor, **roles)
 
 
 def grants_of_the_boundary(cursor):
@@ -1326,11 +1322,19 @@ def grants_of_the_boundary(cursor):
     return (grants, cursor.fetchall())
 
 
-def test_a_second_upgrade_fails_and_leaves_the_grants_as_they_were(candidate):
+def test_a_second_install_run_leaves_the_grants_as_they_were(candidate):
+    # install.sh applies the registered matrix again: the same grants remain
     before = grants_of_the_boundary(candidate.cursor)
 
-    with pytest.raises(RuntimeError, match="Definer role must own exactly the definer functions"):
-        candidate.upgrade()
+    postgres_permissions.grant_definer_permissions(
+        candidate.cursor, candidate.definer_role, candidate.owner
+    )
+    postgres_permissions.grant_runtime_permissions(
+        candidate.cursor, candidate.activation_role, candidate.owner, "activation"
+    )
+    postgres_permissions.grant_runtime_permissions(
+        candidate.cursor, candidate.verifier_role, candidate.owner, "activation_verifier"
+    )
 
     assert grants_of_the_boundary(candidate.cursor) == before
     candidate.validate()
@@ -1395,7 +1399,9 @@ def test_a_legitimate_activation_through_the_verifier_leaves_one_binding_and_sig
     token = invite_by_owner(setting, email)
 
     process = redeem_by_service(env, token)
-    pending = env.runtime.lifecycle.begin_activation_enrollment(env.runtime, process.token)
+    pending = env.runtime.lifecycle.begin_activation_enrollment(
+        env.runtime, process.token, make_source()
+    )
     assert pending is not None
     seed = seed_of({"seed_text": pending.seed_text})
     code_set = complete_by_service(

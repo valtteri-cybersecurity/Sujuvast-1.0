@@ -188,11 +188,13 @@ COPY_ATTACKS = (
 )
 
 # The SECURITY DEFINER functions that the activation role may call (not
-# trigger functions, which no role can call)
+# trigger functions, which no role can call). Since v025 (F-R04, F-03) the
+# legacy accept_invitation and complete_account_activation are callable by no
+# runtime role, and redeem_invitation only by the activation verifier.
 ALLOWED_DEFINER_FUNCTIONS = [
-    "carelog_definer.accept_invitation",
-    "carelog_definer.complete_account_activation",
-    "carelog_definer.redeem_invitation",
+    "carelog_definer.accept_verified_invitation",
+    "carelog_definer.read_invitation_summary",
+    "carelog_definer.read_verified_acceptance",
 ]
 
 # The grants that an administrator could add again (the old grant and
@@ -245,7 +247,7 @@ def test_every_insert_into_users_by_the_activation_role_is_refused_and_writes_no
     users_before = users_count(cursor)
     before = database_snapshot(cursor)
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         sqlstate = run_refused(session, statement, values)
     finally:
@@ -265,7 +267,7 @@ def test_every_copy_into_users_by_the_activation_role_is_refused_and_writes_noth
     users_before = users_count(cursor)
     before = database_snapshot(cursor)
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         # The privilege is checked when the COPY starts, before any data
         with pytest.raises(psycopg.errors.InsufficientPrivilege) as error:
@@ -289,7 +291,7 @@ def test_the_refusal_is_the_same_for_a_free_and_for_an_existing_address(definer_
     insert_user(cursor, EXISTING_EMAIL)
     statement = "INSERT INTO users (email, display_name, role) VALUES (%s, 'Squatter', 'admin')"
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         existing = run_refused(session, statement, (EXISTING_EMAIL,))
         free = run_refused(session, statement, (RESERVED_EMAIL,))
@@ -484,7 +486,7 @@ def test_the_activation_role_cannot_lock_the_users_table(definer_lab, mode):
     lab = definer_lab
     statement = "LOCK TABLE users IN " + mode + " MODE"
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         sqlstate = run_refused(session, statement, ())
     finally:
@@ -497,8 +499,8 @@ def test_only_the_three_definer_functions_are_callable_security_definer_function
     definer_lab,
 ):
     # A function that is not SECURITY DEFINER runs with the privileges of its
-    # caller, so it can insert nothing. The role may call exactly the three
-    # functions of carelog_definer (trigger functions cannot be called).
+    # caller, so it can insert nothing. The role may call exactly its three
+    # v025 functions of carelog_definer (trigger functions cannot be called).
     lab = definer_lab
     cursor = lab.cursor
     role = lab.roles.name("activation")
@@ -571,7 +573,7 @@ def test_the_runtime_check_refuses_the_old_insert_grant_and_a_reapply_removes_it
     postgres_permissions.grant_runtime_permissions(cursor, role, lab.owner, "activation")
     assert can_insert_into_users(cursor, role) is False
     check_capability_permissions(cursor, lab.create_role, role, "activation")
-    session = lab.session()
+    session = lab.session("activation")
     try:
         sqlstate = run_refused(
             session,

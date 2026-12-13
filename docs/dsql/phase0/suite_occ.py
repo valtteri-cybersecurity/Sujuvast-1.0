@@ -25,8 +25,11 @@ import probe_fixtures as fx
 
 ROUNDS = 5
 CONTROL_ROUNDS = 10
-FLOOD_MAX_TRANSACTIONS = 150
-FLOOD_PAUSE_SECONDS = 0.05
+# Zero-cost bound (plan section 17.16): at most 60 flood transactions per variant. The pause
+# makes 60 transactions last at least 6 s, longer than the administrator's window, so the
+# flood cannot run out before the administrator has finished (run_flood_variant checks it).
+FLOOD_MAX_TRANSACTIONS = 60
+FLOOD_PAUSE_SECONDS = 0.1
 ADMIN_WINDOW_SECONDS = 0.3
 ADMIN_ATTEMPTS = 3
 OCC_LOSER_STATES = (lib.SQLSTATE_SERIALIZATION, lib.SQLSTATE_UNIQUE)
@@ -417,6 +420,9 @@ def flood_writer(ctx, stop_event, counters, marker_clock):
                 counters["conflicts"] = counters["conflicts"] + 1
                 lib.rollback_quietly(conn)
             time.sleep(FLOOD_PAUSE_SECONDS)
+        if not stop_event.is_set():
+            # The transaction bound ended the flood, not the administrator.
+            counters["exhausted"] = True
     finally:
         lib.close_quietly(conn)
 
@@ -452,29 +458,34 @@ def run_flood_variant(ctx, result, label, with_marker):
         "INSERT INTO probe.memberships (id, organization_id, user_id, role, active, fence_version) "
         "VALUES (1, 1, 5, 'member', true, 1)"
     )
-    counters = {"transactions": 0, "writes_before_marker": 0, "writes_after_marker": 0, "conflicts": 0}
+    counters = {"transactions": 0, "writes_before_marker": 0, "writes_after_marker": 0, "conflicts": 0, "exhausted": False}
     marker_clock = {"at": None}
     stop_event = threading.Event()
     thread = threading.Thread(target=flood_writer, args=(ctx, stop_event, counters, marker_clock))
     thread.start()
-    time.sleep(1.0)
     marker_committed = True
     marker_conn = None
-    if with_marker:
-        marker_conn = ctx.open_role(fx.ROLE_B)
-        marker = lib.run_statement(
-            marker_conn, "INSERT INTO probe.membership_markers (membership_id, marked_by) VALUES (1, 99)"
-        )
-        result.step(label + " marker commit (first, before the change)", marker)
-        marker_committed = marker.ok
-        if marker.ok:
-            marker_clock["at"] = time.monotonic()
-    succeeded_at = admin_attempts(ctx, result, label)
-    time.sleep(1.0)
-    stop_event.set()
-    thread.join(60)
-    if marker_conn is not None:
-        lib.close_quietly(marker_conn)
+    try:
+        time.sleep(1.0)
+        if with_marker:
+            marker_conn = ctx.open_role(fx.ROLE_B)
+            marker = lib.run_statement(
+                marker_conn, "INSERT INTO probe.membership_markers (membership_id, marked_by) VALUES (1, 99)"
+            )
+            result.step(label + " marker commit (first, before the change)", marker)
+            marker_committed = marker.ok
+            if marker.ok:
+                marker_clock["at"] = time.monotonic()
+        succeeded_at = admin_attempts(ctx, result, label)
+        time.sleep(1.0)
+    finally:
+        # The flood must never outlive the probe, also after a load stop or Ctrl-C.
+        stop_event.set()
+        thread.join(60)
+        if marker_conn is not None:
+            lib.close_quietly(marker_conn)
+    if counters["exhausted"]:
+        result.flag_problem(label + ": the flood ended before the administrator had finished, so it proves nothing")
     result.fact(label + "_admin_succeeded_at_attempt", succeeded_at)
     result.fact(label + "_flood", counters)
     return succeeded_at, counters, marker_committed

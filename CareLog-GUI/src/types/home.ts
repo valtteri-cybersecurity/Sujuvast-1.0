@@ -27,3 +27,10 @@ export interface WeeklyMetric {
   value: string;
   icon?: LucideIcon;
 }
+
+/** Everything the home page shows below the welcome and the actions. */
+export interface HomeData {
+  summaryCards: SummaryCardData[];
+  upcomingVisits: UpcomingVisit[];
+  weeklyMetrics: WeeklyMetric[];
+}

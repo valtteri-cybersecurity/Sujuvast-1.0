@@ -207,6 +207,8 @@ import psycopg
 
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
+from carelog.database.database_settings import ENGINE_POSTGRES
+from carelog.database.postgres_connection import get_database_engine
 from carelog.config.operation_budget import DEFAULT_OPERATION_BUDGET_SECONDS
 from carelog.config.operation_budget import MINIMUM_ATTEMPT_MS
 from carelog.config.operation_budget import OperationBudget
@@ -1126,6 +1128,19 @@ def _run_with_retries(
             remove_budget(budget_token)
 
 
+def _is_postgres_engine() -> bool:
+    # C6 (adapter security contract v1.1): the engine of the checked settings,
+    # read before any connection. Aurora DSQL has no approved compensation
+    # for C-09, C-12 and C-13 yet, and a setting that cannot be read is never
+    # taken as PostgreSQL: a missing settings file (OSError) or an invalid or
+    # missing setting (ValueError, also ConfigurationError) is refused.
+    try:
+        engine = get_database_engine()
+    except (ValueError, OSError):
+        return False
+    return engine == ENGINE_POSTGRES
+
+
 def _run_transaction(
     connect: Callable, work: Callable, arm_statement_timeout: bool = True
 ) -> tuple:
@@ -1139,7 +1154,14 @@ def _run_transaction(
     arms a transaction-local statement_timeout from the budget. The COMMIT is
     sent only while time is left; otherwise the transaction is rolled back
     (a certain rollback, never an unknown result).
+
+    A database engine other than PostgreSQL, or one that cannot be read,
+    raises SessionUnavailableError(UNAVAILABLE_DATABASE) before any
+    connection (C6).
     """
+    if not _is_postgres_engine():
+        raise SessionUnavailableError(UNAVAILABLE_DATABASE)
+
     failed = False
     budget_failed = False
     retry = False

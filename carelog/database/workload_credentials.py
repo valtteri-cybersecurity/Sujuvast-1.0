@@ -33,6 +33,10 @@ CREDENTIAL_EXPIRY_SKEW = timedelta(seconds=60)
 # short life limits the damage of a leaked token.
 MAX_CREDENTIAL_LIFETIME = timedelta(minutes=60)
 
+# The shorter limit of an Aurora DSQL token. The connection code passes it as
+# max_lifetime. A limit can only be shorter than MAX_CREDENTIAL_LIFETIME.
+DSQL_MAX_CREDENTIAL_LIFETIME = timedelta(minutes=15)
+
 MAX_TOKEN_LENGTH = 16384
 
 NO_PROVIDER_ERROR = "no database credential provider is configured"
@@ -46,6 +50,8 @@ EXPIRES_TYPE_ERROR = "expires_at must be datetime"
 EXPIRES_VALUE_ERROR = "expires_at must be timezone aware and in UTC"
 NOW_TYPE_ERROR = "now must be datetime"
 NOW_VALUE_ERROR = "now must be timezone aware and in UTC"
+MAX_LIFETIME_TYPE_ERROR = "max_lifetime must be timedelta"
+MAX_LIFETIME_VALUE_ERROR = "max_lifetime must be positive and within the general limit"
 SECRET_CHANGE_ERROR = "credentials cannot be changed"
 SECRET_COPY_ERROR = "credentials cannot be pickled or copied"
 
@@ -111,17 +117,21 @@ def utc_now() -> datetime:
 
 
 def get_checked_credential(
-    provider: DatabaseCredentialProvider | None, *, now: datetime
+    provider: DatabaseCredentialProvider | None,
+    *,
+    now: datetime,
+    max_lifetime: timedelta = MAX_CREDENTIAL_LIFETIME,
 ) -> WorkloadCredential:
     """Ask the provider for a credential and check the answer.
 
     This must be called again for every connection attempt. It never caches.
     Any failure raises CredentialError, and the caller must not try a weaker
-    way of connecting.
+    way of connecting. max_lifetime can only shorten the allowed lifetime.
     """
     if provider is None:
         raise CredentialError(NO_PROVIDER_ERROR)
     _check_utc_datetime(now, NOW_TYPE_ERROR, NOW_VALUE_ERROR)
+    _check_max_lifetime(max_lifetime)
 
     credential = None
     try:
@@ -133,18 +143,25 @@ def get_checked_credential(
     if credential is None:
         raise CredentialError(PROVIDER_FAILED_ERROR)
 
-    check_credential_validity(credential, now=now)
+    check_credential_validity(credential, now=now, max_lifetime=max_lifetime)
     return credential
 
 
-def check_credential_validity(credential: object, *, now: datetime) -> None:
+def check_credential_validity(
+    credential: object,
+    *,
+    now: datetime,
+    max_lifetime: timedelta = MAX_CREDENTIAL_LIFETIME,
+) -> None:
     """Raise CredentialError unless the credential is usable at "now".
 
     A credential must be a WorkloadCredential. It must stay valid for longer
-    than CREDENTIAL_EXPIRY_SKEW and for no longer than MAX_CREDENTIAL_LIFETIME
-    after "now".
+    than CREDENTIAL_EXPIRY_SKEW and for no longer than max_lifetime after
+    "now". max_lifetime is MAX_CREDENTIAL_LIFETIME when it is not given, and
+    it can never be longer than that.
     """
     _check_utc_datetime(now, NOW_TYPE_ERROR, NOW_VALUE_ERROR)
+    _check_max_lifetime(max_lifetime)
 
     if type(credential) is not WorkloadCredential:
         raise CredentialError(RESPONSE_ERROR)
@@ -168,8 +185,16 @@ def check_credential_validity(credential: object, *, now: datetime) -> None:
 
     if expires_at <= now + CREDENTIAL_EXPIRY_SKEW:
         raise CredentialError(EXPIRED_ERROR)
-    if expires_at > now + MAX_CREDENTIAL_LIFETIME:
+    if expires_at > now + max_lifetime:
         raise CredentialError(LIFETIME_ERROR)
+
+
+def _check_max_lifetime(max_lifetime: object) -> None:
+    """Raise an error unless the limit is positive and not above the general one."""
+    if type(max_lifetime) is not timedelta:
+        raise TypeError(MAX_LIFETIME_TYPE_ERROR)
+    if max_lifetime <= timedelta(0) or max_lifetime > MAX_CREDENTIAL_LIFETIME:
+        raise ValueError(MAX_LIFETIME_VALUE_ERROR)
 
 
 def _check_utc_datetime(value: object, type_error: str, value_error: str) -> None:

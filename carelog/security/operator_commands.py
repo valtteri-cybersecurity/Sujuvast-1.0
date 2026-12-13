@@ -660,8 +660,14 @@ def _bootstrap_in_transaction(
 def _grant_in_transaction(
     cursor: object, reference: str, address: str, permission: str
 ) -> tuple:
-    # Every lock wait is bounded (the fence below), like a guard command.
-    set_local_lock_timeout(cursor, OPERATOR_LOCK_TIMEOUT_MS)
+    # The platform guard first, then the account fence (the order of every
+    # guard writer). A bootstrap counts the unrevoked platform permissions
+    # under the guard, so a grant must write the same row: without it a
+    # bootstrap and a grant could both commit and leave a bootstrap open
+    # while a holder exists (on PostgreSQL by timing, on an optimistic
+    # database because the two transactions write no common row).
+    if not _lock_guard(cursor):
+        return _unavailable()
 
     account = select_user_by_email_key(cursor, address.lower())
     if account is None:

@@ -1,6 +1,7 @@
 from psycopg import sql
 
 from carelog.database import postgres_migrate
+from carelog.database.postgres_migrations import activation_verifier_contract
 from carelog.database.postgres_connection import get_postgres_connection
 
 
@@ -331,11 +332,12 @@ def check_app_table_columns(cursor, app_user, table):
     # table, so a table-wide grant is found as well.
     allowed_privileges = APP_COLUMN_PRIVILEGES[table]
 
+    # The system columns (xmin, ctid and the others, attnum < 0) are checked
+    # too: a column privilege can be granted on them, and none is allowed.
     cursor.execute("""
         SELECT a.attname
         FROM pg_attribute AS a
         WHERE a.attrelid = %s::regclass
-          AND a.attnum > 0
           AND NOT a.attisdropped
         ORDER BY a.attnum
     """, (table,))
@@ -382,6 +384,40 @@ def check_app_table_columns(cursor, app_user, table):
                 f"Application account has excessive privilege: "
                 f"{privilege} on {table}.{column}. Manual review required"
             )
+
+
+def check_app_system_columns(cursor, app_user, table, expected_privileges):
+    # A column privilege on a system column (xmin, ctid and the others,
+    # attnum < 0) is excessive unless the same privilege is allowed for the
+    # whole table. Used for the tables that are not checked column by column.
+    cursor.execute("""
+        SELECT a.attname
+        FROM pg_attribute AS a
+        WHERE a.attrelid = %s::regclass
+          AND a.attnum < 0
+        ORDER BY a.attnum
+    """, (table,))
+
+    columns = []
+
+    for row in cursor.fetchall():
+        columns.append(row[0])
+
+    for column in columns:
+        for privilege in COLUMN_PRIVILEGES:
+            if privilege in expected_privileges:
+                continue
+
+            cursor.execute(
+                "SELECT has_column_privilege(%s, %s, %s, %s)",
+                (app_user, table, column, privilege),
+            )
+
+            if cursor.fetchone()[0]:
+                raise RuntimeError(
+                    f"Application account has excessive privilege: "
+                    f"{privilege} on {table}.{column}. Manual review required"
+                )
 
 
 def check_app_users_columns(cursor, app_user):
@@ -578,11 +614,20 @@ def check_app_permissions(cursor, app_user):
         if table in tables:
             check_app_table_columns(cursor, app_user, table)
 
+    # has_any_column_privilege() above sees only the user columns. The
+    # system columns of the other tables are checked here.
+    for table in tables:
+        if table not in APP_COLUMN_PRIVILEGES:
+            check_app_system_columns(
+                cursor, app_user, table, APP_TABLE_PRIVILEGES.get(table, ())
+            )
+
     check_app_view_permissions(cursor, app_user)
 
     # The application never executes a definer function of the activation
     # boundary and cannot use their schema (v024).
     check_definer_function_access(cursor, app_user, (), "Application account")
+    check_other_definer_functions(cursor, app_user, "Application account")
     check_large_object_functions(cursor, app_user, "Application account")
 
     # Identity columns do not need sequence privileges. Changing a sequence
@@ -1342,87 +1387,21 @@ RUNTIME_CAPABILITIES = {
     },
     # The account lifecycle (SEC-V1-04, docs/security/account-lifecycle.md).
     #
-    # "activation": redeem an invitation, start and complete an activation, and
-    # accept an invitation with an existing account (design section 20). Every
-    # write of these steps is done by the SECURITY DEFINER functions of the
-    # schema carelog_definer (v024), which verify the raw token inside the
-    # database and decide in one statement. The account itself has only the
-    # non-authoritative reads below and EXECUTE on those functions
-    # (RUNTIME_FUNCTIONS). It writes no table directly: a new identity is
-    # created only by redeem_invitation (its new_user step), after the token
-    # was verified. The earlier INSERT of an inert users row was removed
-    # (SEC-V1-04D-R1B, finding F-04D-5): it had no production use and let a
-    # holder of the credential reserve any address without a token. An inert
-    # row left by an older installation is still adopted and reset by
-    # redeem_invitation and never counts as evidence. The account cannot
-    # insert or update any users column, write a fence, a generation, a
-    # credential, a marker, a process, a factor, a recovery code, a membership
-    # or a platform permission, read a verifier or a seed, or delete any row.
-    #
-    # The reads are exactly the columns of the five non-authoritative reads of
-    # carelog/security/account_activation.py (SEC-V1-04F, F-05). The definer
-    # functions run as their owner and need none of them. The account cannot
-    # read fences, sessions or session revocations (no session digest), MFA
-    # factors, recovery sets, the platform guard or platform permissions.
-    # Residual (SEC-V1-05): the remaining reads are not limited to one
-    # organization (addresses, organization names, invitation metadata).
-    "activation": {
-        "users": {
-            "SELECT": ("id", "email", "is_active", "lifecycle_state"),
-        },
-        "account_auth_state": {
-            "SELECT": ("user_id", "auth_generation"),
-        },
-        "password_credentials": {
-            "SELECT": ("id", "user_id", "version"),
-        },
-        "organizations": {
-            "SELECT": ("id", "name", "is_active"),
-        },
-        "organization_memberships": {
-            "SELECT": ("organization_id", "user_id", "role", "is_active"),
-        },
-        "invitations": {
-            "SELECT": (
-                "id",
-                "kind",
-                "organization_id",
-                "email_key",
-                "role",
-                "invited_by_user_id",
-                "operator_reference",
-                "token_digest",
-                "expires_at",
-            ),
-        },
-        "invitation_consumptions": {
-            "SELECT": ("invitation_id", "user_id", "mode"),
-        },
-        "invitation_revocations": {
-            "SELECT": ("invitation_id",),
-        },
-        "account_activations": {
-            "SELECT": (
-                "id",
-                "user_id",
-                "invitation_id",
-                "process_digest",
-                "auth_generation",
-                "credential_id",
-                "credential_version",
-                "expires_at",
-            ),
-        },
-        "account_activation_completions": {
-            "SELECT": ("activation_id",),
-        },
-        # The service reads the current key version before the call, so a
-        # stale runtime key is a 503 before the token is sent. The decision
-        # is made again inside complete_account_activation.
-        "recovery_digest_keys": {
-            "SELECT": RECOVERY_DIGEST_KEY_VERSION_COLUMNS,
-        },
-    },
+    # "activation": accept an invitation with an existing account and read
+    # the bounded invitation summary (migration v025, SEC-V1-04F). Every step
+    # is a SECURITY DEFINER function of the schema carelog_definer, which
+    # verifies the raw tokens inside the database and decides in one
+    # statement (RUNTIME_FUNCTIONS). Finding F-05: the account holds no
+    # privilege on any table, view or sequence, so it cannot read addresses,
+    # invitation metadata or process rows. Finding F-03: it cannot execute
+    # the legacy accept_invitation (the stored digest as session proof) or
+    # complete_account_activation of v024.
+    "activation": {},
+    # "activation_verifier": the separate login that redeems an invitation,
+    # enrolls and completes the bound MFA of an activation and reads the
+    # bounded process summary, only through the definer functions of v025.
+    # It holds no table privilege either.
+    "activation_verifier": {},
     # "recovery": request and complete a password reset. A reset needs the
     # token and a second factor in one transaction, and it ends every session
     # of the account. It cannot read a verifier or a seed, create an account,
@@ -1514,7 +1493,14 @@ RUNTIME_CAPABILITIES = {
     "operator": {
         "users": {
             "SELECT": ("id", "email", "is_active", "lifecycle_state"),
-            "UPDATE": ("lifecycle_state", "is_active"),
+            # F34: updated_at is written by the deactivation and the
+            # reactivation from the database clock (Aurora DSQL has no
+            # trigger). On PostgreSQL the trigger overrides any value. On
+            # Aurora DSQL the operator can store any value, so updated_at is
+            # never a trusted audit time and no security decision reads it:
+            # no runtime role, the application and the definer role cannot
+            # even SELECT it (tests/security/test_users_updated_at_untrusted.py).
+            "UPDATE": ("lifecycle_state", "is_active", "updated_at"),
         },
         "account_fences": {
             "SELECT": ACCOUNT_FENCES_COLUMNS,
@@ -1621,18 +1607,33 @@ RUNTIME_CAPABILITIES = {
 # (SEC-V1-04C).
 DEFINER_ROLE = postgres_migrate.DEFINER_ROLE
 DEFINER_SCHEMA = postgres_migrate.DEFINER_SCHEMA
-DEFINER_FUNCTIONS = (
+V024_DEFINER_FUNCTIONS = (
     ("redeem_invitation", "bytea, text, text, bytea, integer"),
     ("complete_account_activation", "bytea, bigint, bigint, integer, bytea[]"),
     ("accept_invitation", "bytea, integer, bytea"),
 )
+# Since v025 (F-R04) the schema also holds the verifier functions. The two
+# lists of v024 and v025 are both kept: the schema check of a database whose
+# history ends at version 24 expects only the first.
+DEFINER_FUNCTIONS = V024_DEFINER_FUNCTIONS + activation_verifier_contract.FUNCTIONS
 
 # The runtime capabilities that may execute definer functions, and which
 # ones. Every other capability, the application account and PUBLIC have no
 # EXECUTE and no USAGE on the schema.
 RUNTIME_FUNCTIONS = {
-    "activation": DEFINER_FUNCTIONS,
+    "activation": activation_verifier_contract.ACTIVATION_FUNCTIONS,
+    "activation_verifier": activation_verifier_contract.VERIFIER_FUNCTIONS,
 }
+
+# F-R04: the capabilities whose login must be NOINHERIT. In PostgreSQL 16 the
+# role attribute is the default of the INHERIT option of every membership
+# granted to the login later, so a membership granted without options gives
+# it no privilege. check_runtime_role refuses every membership anyway; this
+# is the second layer. The administrator creates the login so (LOGIN
+# NOINHERIT): the checks only read the attribute and never change a role.
+# Other capabilities are not required to be NOINHERIT, so that existing
+# installations keep working.
+NOINHERIT_CAPABILITIES = ("activation_verifier",)
 
 # The raw token is a bind parameter of a definer function call. PostgreSQL can
 # log bind parameters, so a role that executes a definer function must have
@@ -1734,7 +1735,7 @@ LARGE_OBJECT_ADMIN_STEP = build_large_object_admin_step()
 # resets every field of an inert row (left by an older installation, whose
 # activation account could still insert one) to the invited values (the
 # email becomes the invited email key).
-DEFINER_PRIVILEGES = {
+V024_DEFINER_PRIVILEGES = {
     "users": {
         "SELECT": ("id", "email", "is_active", "lifecycle_state"),
         "INSERT": ("email", "display_name", "role"),
@@ -1875,6 +1876,27 @@ DEFINER_PRIVILEGES = {
         "SELECT": ("session_id",),
     },
 }
+# Since v025 the definer role also has the column privileges of the verifier
+# functions (one combined contract).
+DEFINER_PRIVILEGES = activation_verifier_contract.definer_privileges(V024_DEFINER_PRIVILEGES)
+
+
+def get_definer_functions(version):
+    # The definer functions of a database whose history ends at version
+    # (24 or 25). Every other value is refused.
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        return DEFINER_FUNCTIONS
+    if version == postgres_migrate.DEFINER_FUNCTIONS_VERSION:
+        return V024_DEFINER_FUNCTIONS
+    raise ValueError("Unknown definer functions version")
+
+
+def get_definer_privileges(version):
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        return DEFINER_PRIVILEGES
+    if version == postgres_migrate.DEFINER_FUNCTIONS_VERSION:
+        return V024_DEFINER_PRIVILEGES
+    raise ValueError("Unknown definer functions version")
 
 
 def get_runtime_privileges(capability):
@@ -2006,9 +2028,11 @@ def check_definer_role_attributes(cursor, definer_role, owner_user):
         )
 
 
-def check_definer_role(cursor, definer_role, owner_user, *, verifier_mfa=False):
+def check_definer_role(
+    cursor, definer_role, owner_user, *, version=postgres_migrate.ACTIVATION_VERIFIER_VERSION
+):
     # The full check of the owner role after the grant: the attributes, it
-    # owns exactly the three definer functions and nothing else, it can
+    # owns exactly the definer functions of its version and nothing else, it can
     # create nothing, it can use the public schema, and no default privilege
     # names it.
     check_definer_role_attributes(cursor, definer_role, owner_user)
@@ -2042,13 +2066,8 @@ def check_definer_role(cursor, definer_role, owner_user, *, verifier_mfa=False):
     owned = cursor.fetchall()
     expected = []
 
-    for name, argument_types in DEFINER_FUNCTIONS:
+    for name, argument_types in get_definer_functions(version):
         expected.append((DEFINER_SCHEMA, name, argument_types))
-    if verifier_mfa:
-        from carelog.database.postgres_migrations import activation_verifier_contract
-
-        for name, argument_types in activation_verifier_contract.FUNCTIONS:
-            expected.append((DEFINER_SCHEMA, name, argument_types))
 
     if len(owned) != len(expected):
         raise RuntimeError(
@@ -2185,8 +2204,76 @@ def grant_definer_permissions(cursor, definer_role, owner_user):
         )
 
 
+def check_activation_bindings(cursor, owner, definer_role):
+    # The binding table of v025: a plain table of the owner, no RLS, no
+    # trigger, and no privilege of anyone but the owner, except the column
+    # privileges of the definer role.
+    cursor.execute("""
+        SELECT c.relkind = 'r' AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+               AND c.relowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = %s)
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_catalog.aclexplode(c.relacl) AS acl
+                   WHERE acl.grantee <> c.relowner
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_catalog.pg_trigger AS t
+                   WHERE t.tgrelid = c.oid AND NOT t.tgisinternal
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_catalog.pg_attribute AS a
+                   CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) AS acl
+                   WHERE a.attrelid = c.oid AND acl.grantee <> c.relowner
+                     AND acl.grantee <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = %s)
+               )
+        FROM pg_catalog.pg_class AS c
+        WHERE c.oid = 'public.activation_authenticator_bindings'::regclass
+    """, (owner, definer_role))
+    if cursor.fetchone() != (True,):
+        raise RuntimeError("Invalid activation authenticator binding relation")
+
+    cursor.execute("""
+        SELECT attname, atttypid = 'pg_catalog.int8'::regtype, attnotnull
+        FROM pg_catalog.pg_attribute
+        WHERE attrelid = 'public.activation_authenticator_bindings'::regclass
+          AND attnum > 0 AND NOT attisdropped
+        ORDER BY attname
+    """)
+    if cursor.fetchall() != [("activation_id", True, True), ("authenticator_id", True, True)]:
+        raise RuntimeError("Invalid activation authenticator binding columns")
+
+    cursor.execute("""
+        SELECT c.contype, a.attname,
+               c.confrelid = 'public.account_activations'::regclass,
+               c.confrelid = 'public.mfa_authenticators'::regclass,
+               x.attname,
+               CASE WHEN c.contype = 'f' THEN
+                   c.confdeltype = 'c' AND c.confupdtype = 'a' AND c.confmatchtype = 's'
+               END,
+               c.convalidated AND NOT c.condeferrable
+        FROM pg_catalog.pg_constraint AS c
+        LEFT JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.conrelid
+          AND c.conkey = ARRAY[a.attnum]
+        LEFT JOIN pg_catalog.pg_attribute AS x ON x.attrelid = c.confrelid
+          AND c.confkey = ARRAY[x.attnum]
+        WHERE c.conrelid = 'public.activation_authenticator_bindings'::regclass
+        ORDER BY c.contype, a.attname
+    """)
+    expected = [
+        ("f", "activation_id", True, False, "id", True, True),
+        ("f", "authenticator_id", False, True, "id", True, True),
+        ("p", "authenticator_id", False, False, None, None, True),
+    ]
+    if cursor.fetchall() != expected:
+        raise RuntimeError("Invalid activation authenticator binding constraints")
+
+
 def check_definer_permissions(
-    cursor, definer_role, owner_user, allowed_executors=(), *, verifier_mfa=False
+    cursor,
+    definer_role,
+    owner_user,
+    allowed_executors=(),
+    *,
+    version=postgres_migrate.ACTIVATION_VERIFIER_VERSION,
 ):
     # The owner role, its exact table privileges, and the definer functions:
     # their attributes and bodies (postgres_migrate), their owner (the role),
@@ -2199,9 +2286,9 @@ def check_definer_permissions(
     # table owner) and check_exact_table_privileges (DEFINER_PRIVILEGES). The
     # loop below refuses any other owner, so the exact privileges are always
     # checked once here, never skipped.
-    check_definer_role(cursor, definer_role, owner_user, verifier_mfa=verifier_mfa)
+    check_definer_role(cursor, definer_role, owner_user, version=version)
     postgres_migrate.validate_definer_functions(
-        cursor, definer_role=definer_role, verifier_mfa=verifier_mfa
+        cursor, definer_role=definer_role, version=version
     )
 
     allowed = [definer_role]
@@ -2209,12 +2296,10 @@ def check_definer_permissions(
     for executor in allowed_executors:
         allowed.append(executor)
 
-    functions = DEFINER_FUNCTIONS
-    if verifier_mfa:
-        from carelog.database.postgres_migrations import activation_verifier_contract
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        check_activation_bindings(cursor, owner_user, definer_role)
 
-        functions += activation_verifier_contract.FUNCTIONS
-    for name, argument_types in functions:
+    for name, argument_types in get_definer_functions(version):
         if get_definer_function_owner(cursor, name, argument_types) != definer_role:
             raise RuntimeError(
                 f"Definer function is not owned by the definer role: {name}"
@@ -2279,6 +2364,32 @@ def apply_definer_permissions(
 
         if connection is not None:
             connection.close()
+
+
+def check_other_definer_functions(cursor, role_user, label):
+    # A SECURITY DEFINER function outside the definer schema runs with the
+    # rights of its owner. The accounts never execute one: the trigger
+    # functions of the note history are revoked from PUBLIC, and a new
+    # function would get EXECUTE for PUBLIC by default. has_function_privilege()
+    # includes grants to PUBLIC and inherited grants (F-R04, R03D-R3).
+    cursor.execute("""
+        SELECT n.nspname, p.proname
+        FROM pg_proc AS p
+        JOIN pg_namespace AS n
+          ON n.oid = p.pronamespace
+        WHERE p.prosecdef
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema', %s)
+          AND has_function_privilege(%s, p.oid, 'EXECUTE')
+        ORDER BY n.nspname, p.proname, p.oid
+    """, (DEFINER_SCHEMA, role_user))
+
+    row = cursor.fetchone()
+
+    if row is not None:
+        raise RuntimeError(
+            f"{label} has excessive privilege: EXECUTE on security definer "
+            f"function {row[0]}.{row[1]}. Manual review required"
+        )
 
 
 def check_definer_function_access(cursor, role_user, allowed_functions, label):
@@ -2573,6 +2684,10 @@ def grant_runtime_permissions(cursor, role_user, owner_user, capability):
     if role_user == MIGRATION_USER or role_user == owner_user:
         raise ValueError("A runtime account cannot be the migration or owner account")
 
+    # F-R04: an inheriting verifier login gets nothing, not even the revokes
+    # below. apply_runtime_permissions rolls the transaction back.
+    check_runtime_inheritance(cursor, role_user, capability)
+
     # sql.Identifier quotes the account, table and column names safely.
     # The privilege, table and column names come only from the fixed
     # definitions above.
@@ -2786,6 +2901,29 @@ def check_runtime_role(cursor, role_user):
             )
 
 
+def check_runtime_inheritance(cursor, role_user, capability):
+    # F-R04: the login of a capability in NOINHERIT_CAPABILITIES must be
+    # NOINHERIT. The attribute is only read, never changed.
+    if capability not in NOINHERIT_CAPABILITIES:
+        return
+
+    cursor.execute("""
+        SELECT rolinherit
+        FROM pg_roles
+        WHERE rolname = %s
+    """, (role_user,))
+
+    result = cursor.fetchone()
+
+    if result is None:
+        raise RuntimeError("Runtime account is missing")
+
+    if result[0] is not False:
+        raise RuntimeError(
+            "Runtime account must be a NOINHERIT login. Manual review required"
+        )
+
+
 def check_runtime_default_privileges(cursor, role_user):
     # Default privileges of any account must not give the runtime account
     # (or PUBLIC, grantee 0) privileges on tables (r) or sequences (S)
@@ -2896,12 +3034,13 @@ def check_runtime_view_permissions(cursor, role_user):
 def check_runtime_table_columns(cursor, role_user, table, allowed_columns_by_privilege):
     # Every column of the table must have exactly the listed column
     # privileges. has_column_privilege() is also true when the privilege is
-    # held for the whole table, so a table-wide grant is found as well.
+    # held for the whole table, so a table-wide grant is found as well. The
+    # system columns (xmin, ctid and the others, attnum < 0) are checked too:
+    # a column privilege can be granted on them, and none is allowed.
     cursor.execute("""
         SELECT a.attname
         FROM pg_attribute AS a
         WHERE a.attrelid = %s::regclass
-          AND a.attnum > 0
           AND NOT a.attisdropped
         ORDER BY a.attnum
     """, (table,))
@@ -2943,10 +3082,12 @@ def check_runtime_permissions(cursor, role_user, capability, *, definer_role=DEF
     functions = get_runtime_functions(capability)
 
     check_runtime_role(cursor, role_user)
+    check_runtime_inheritance(cursor, role_user, capability)
     check_large_object_functions(cursor, role_user, "Runtime account")
     check_runtime_default_privileges(cursor, role_user)
     check_exact_table_privileges(cursor, role_user, privileges_by_table)
     check_definer_function_access(cursor, role_user, functions, "Runtime account")
+    check_other_definer_functions(cursor, role_user, "Runtime account")
 
     # A capability that executes a definer function sends a raw token as a
     # bind parameter: the functions must be the reviewed ones (attributes,

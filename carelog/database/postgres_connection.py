@@ -5,14 +5,25 @@ from dotenv import dotenv_values
 import psycopg
 
 from carelog.config.errors import ConfigurationError
+from carelog.config.errors import CredentialError
 from carelog.config.errors import DatabaseConnectionError
 from carelog.config.operation_budget import get_current_budget
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.config.runtime_mode import is_production_mode
 from carelog.database.database_settings import AUTH_MODE_IAM_TOKEN
 from carelog.database.database_settings import AUTH_MODE_SETTING
+from carelog.database.database_settings import DSQL_AUTH_MODE_ERROR
+from carelog.database.database_settings import DSQL_TLS_ERROR
+from carelog.database.database_settings import ENGINE_DSQL
+from carelog.database.database_settings import ENGINE_SETTING
+from carelog.database.database_settings import ENGINES
+from carelog.database.database_settings import INVALID_SETTING_ERROR
+from carelog.database.database_settings import PRODUCTION_SSLMODE
 from carelog.database.database_settings import build_development_settings
 from carelog.database.database_settings import load_production_database_settings
+from carelog.database.workload_credentials import DSQL_MAX_CREDENTIAL_LIFETIME
+from carelog.database.workload_credentials import MAX_CREDENTIAL_LIFETIME
+from carelog.database.workload_credentials import PROVIDER_FAILED_ERROR
 from carelog.database.workload_credentials import get_checked_credential
 from carelog.database.workload_credentials import utc_now
 
@@ -22,6 +33,10 @@ ENV_FILE = PROJECT_DIR / ".env"
 
 OVERRIDE_NOT_ALLOWED_ERROR = "connection overrides are not allowed in production"
 PASSWORD_OVERRIDE_ERROR = "a password override is not allowed with iam-token"
+DSQL_OVERRIDE_ERROR = "connection overrides are not allowed with the dsql engine"
+TOKEN_TLS_ERROR = (
+    "the auth mode iam-token needs sslmode verify-full and a root certificate file"
+)
 CONNECTION_FAILED_ERROR = "the database connection failed"
 
 # TCP keepalive and user timeout of every connection (SEC-V1-04D-R4B, H2). A
@@ -34,6 +49,18 @@ KEEPALIVES_IDLE_SECONDS = 2
 KEEPALIVES_INTERVAL_SECONDS = 1
 KEEPALIVES_COUNT = 2
 TCP_USER_TIMEOUT_MS = 4000
+
+# The runtime uses the Aurora DSQL token provider of its own accord only when
+# this is True. It is trusted code and never comes from the environment. While
+# it is False, a caller that gives no credential provider cannot connect to
+# Aurora DSQL (CredentialError), so no request path of the application runs
+# there. It is set only after the security layer has approved its protection
+# of the transaction runners on Aurora DSQL.
+DSQL_RUNTIME_PROVIDER_ENABLED = False
+
+# One provider for each cluster endpoint host. A provider keeps its signing
+# client, which is slow to build. It never keeps a token.
+_DSQL_PROVIDERS = {}
 
 
 def load_postgres_config():
@@ -83,6 +110,20 @@ def load_database_settings(environ=None, approved_root_fingerprints=None):
     return build_development_settings(config, environ, runtime_mode)
 
 
+def get_database_engine():
+    """Return the database engine of the injected settings.
+
+    The value is ENGINE_POSTGRES or ENGINE_DSQL of database_settings. It comes
+    from the checked settings and never from an answer of the server. Only the
+    database layer and the transaction runners of the security layer call
+    this; services, repositories and the API do not read the engine.
+    """
+    settings = load_database_settings()
+    if settings.engine not in ENGINES:
+        raise ConfigurationError(INVALID_SETTING_ERROR + ENGINE_SETTING)
+    return settings.engine
+
+
 def get_postgres_connection(
     database=None, user=None, password=None, *, credential_provider=None
 ):
@@ -92,11 +133,40 @@ def get_postgres_connection(
     They are refused in production, where only the runtime settings are used.
     credential_provider is needed only when the auth mode is iam-token. A new
     credential is fetched for every call and is never kept.
+
+    With the dsql engine (Aurora DSQL) the rules of production apply in every
+    runtime mode: no override, a token for every connection, no Kerberos
+    encryption, TLS 1.2 or newer and a fixed error text. The engine is read
+    from the settings here and is not checked by the callers.
     """
     settings = load_database_settings()
 
     production = is_production_mode(settings.runtime_mode)
     uses_token = settings.auth_mode == AUTH_MODE_IAM_TOKEN
+
+    # An engine that is not known is refused, so that a wrong value can never
+    # select the PostgreSQL rules for an Aurora DSQL cluster.
+    if settings.engine not in ENGINES:
+        raise ConfigurationError(INVALID_SETTING_ERROR + ENGINE_SETTING)
+    uses_dsql = settings.engine == ENGINE_DSQL
+
+    if uses_dsql:
+        # The settings loader already refuses these. The token, the verified
+        # TLS mode and the overrides are checked again here, whatever built
+        # the settings. The host and the root certificate file are checked by
+        # the settings loader only.
+        if not uses_token:
+            raise ConfigurationError(DSQL_AUTH_MODE_ERROR)
+        if settings.sslmode != PRODUCTION_SSLMODE or settings.sslrootcert is None:
+            raise ConfigurationError(DSQL_TLS_ERROR)
+        if database is not None or user is not None or password is not None:
+            raise ConfigurationError(DSQL_OVERRIDE_ERROR)
+
+    if uses_token:
+        # A token is sent only over a verified TLS connection, in every
+        # runtime mode and with every engine.
+        if settings.sslmode != PRODUCTION_SSLMODE or settings.sslrootcert is None:
+            raise ConfigurationError(TOKEN_TLS_ERROR)
 
     if production:
         if database is not None or user is not None or password is not None:
@@ -112,8 +182,16 @@ def get_postgres_connection(
 
     if password is None:
         if uses_token:
-            # There is no fallback to a password if this fails.
-            credential = get_checked_credential(credential_provider, now=utc_now())
+            if uses_dsql and credential_provider is None:
+                credential_provider = _get_dsql_runtime_provider(settings.host)
+            # There is no fallback to a password if this fails. An Aurora
+            # DSQL token has a shorter allowed lifetime.
+            max_lifetime = MAX_CREDENTIAL_LIFETIME
+            if uses_dsql:
+                max_lifetime = DSQL_MAX_CREDENTIAL_LIFETIME
+            credential = get_checked_credential(
+                credential_provider, now=utc_now(), max_lifetime=max_lifetime
+            )
             password = credential.token
         else:
             password = settings.secret.reveal()
@@ -147,9 +225,9 @@ def get_postgres_connection(
     if settings.sslrootcert is not None:
         arguments["sslrootcert"] = settings.sslrootcert
 
-    # Production never tries Kerberos encryption and never accepts an old TLS
-    # version.
-    if production:
+    # Production and every connection with a token (so also Aurora DSQL)
+    # never try Kerberos encryption and never accept an old TLS version.
+    if production or uses_token:
         arguments["gssencmode"] = "disable"
         arguments["ssl_min_protocol_version"] = "TLSv1.2"
 
@@ -164,6 +242,37 @@ def get_postgres_connection(
     connection = psycopg.connect(**arguments)
 
     return connection
+
+
+def _get_dsql_runtime_provider(host):
+    """Return the token provider of the runtime, or None while it is off.
+
+    None makes the caller fail closed with CredentialError, because there is
+    then no provider at all.
+    """
+    if not DSQL_RUNTIME_PROVIDER_ENABLED:
+        return None
+
+    provider = _DSQL_PROVIDERS.get(host)
+    if provider is None:
+        # botocore is imported only when Aurora DSQL is used, so the
+        # PostgreSQL path does not load it. A missing module is reported with
+        # the fixed credential error, raised outside the except block.
+        create_provider = None
+        try:
+            from carelog.database.dsql_credentials import (
+                create_dsql_credential_provider,
+            )
+
+            create_provider = create_dsql_credential_provider
+        except ImportError:
+            create_provider = None
+        if create_provider is None:
+            raise CredentialError(PROVIDER_FAILED_ERROR)
+
+        provider = create_provider(host)
+        _DSQL_PROVIDERS[host] = provider
+    return provider
 
 
 def _connect_with_fixed_error(arguments):

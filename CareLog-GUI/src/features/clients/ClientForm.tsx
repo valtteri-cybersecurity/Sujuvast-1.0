@@ -9,7 +9,6 @@ import { StatusBanner } from '../../components/StatusBanner';
 import type { ClientCreateRequest, ClientDraft, ClientErrors, ClientRecord } from '../../types/client';
 import type { ServiceRecord } from '../../types/service';
 import { DetailHeader } from '../directory/DetailHeader';
-import { SAVE_ERROR_MESSAGE } from '../directory/directoryRules';
 import { TextField } from '../directory/TextField';
 import { CheckboxField } from '../visits/components/CheckboxField';
 import { DisclosureButton } from '../visits/components/DisclosureButton';
@@ -22,9 +21,12 @@ interface ClientFormProps {
   /** Null for a new client. */
   client: ClientRecord | null;
   services: ServiceRecord[];
+  /** False while the data source cannot link services to a client. */
+  canLinkServices: boolean;
   back: { to: string; label: string } | null;
   isSaving: boolean;
-  saveFailed: boolean;
+  /** The message of the last failed save, or null. */
+  saveError: string | null;
   onSave: (request: ClientCreateRequest, serviceIds: number[]) => void;
   onCancel: () => void;
 }
@@ -44,7 +46,16 @@ function linkableServices(services: ServiceRecord[], linkedIds: number[]): Servi
  * Adds or edits a client. The name, the phone and the address are on the first screen; the
  * email and the linked services are in the additional options.
  */
-export function ClientForm({ client, services, back, isSaving, saveFailed, onSave, onCancel }: ClientFormProps) {
+export function ClientForm({
+  client,
+  services,
+  canLinkServices,
+  back,
+  isSaving,
+  saveError,
+  onSave,
+  onCancel,
+}: ClientFormProps) {
   const [draft, setDraft] = useState<ClientDraft>(() => createClientDraft(client));
   const [errors, setErrors] = useState<ClientErrors>({});
   const [isMoreOpen, setIsMoreOpen] = useState(false);
@@ -127,9 +138,19 @@ export function ClientForm({ client, services, back, isSaving, saveFailed, onSav
     );
   }
 
-  let saveError = null;
-  if (saveFailed) {
-    saveError = <StatusBanner variant="error" message={SAVE_ERROR_MESSAGE} />;
+  let serviceGroup = null;
+  if (canLinkServices) {
+    serviceGroup = (
+      <fieldset className="directory-form__group">
+        <legend className="form-field__label">Palvelut</legend>
+        {serviceChoices}
+      </fieldset>
+    );
+  }
+
+  let saveBanner = null;
+  if (saveError) {
+    saveBanner = <StatusBanner variant="error" message={saveError} />;
   }
 
   let saveLabel = 'Tallenna';
@@ -224,15 +245,12 @@ export function ClientForm({ client, services, back, isSaving, saveFailed, onSav
               error={errors.email}
               onChange={(email) => change({ email })}
             />
-            <fieldset className="directory-form__group">
-              <legend className="form-field__label">Palvelut</legend>
-              {serviceChoices}
-            </fieldset>
+            {serviceGroup}
           </div>
         </div>
       </fieldset>
 
-      {saveError}
+      {saveBanner}
       <ActionBar>
         <Button variant="secondary" icon={X} onClick={onCancel} disabled={isSaving}>
           Peruuta

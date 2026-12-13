@@ -15,6 +15,8 @@ export default defineConfig({
     command: 'npm run dev -- --host 127.0.0.1 --port 4173',
     url: 'http://127.0.0.1:4173/kirjaudu',
     reuseExistingServer: !process.env.CI,
+    // The end-to-end tests cover the business client views, which are packaged for 2.0.
+    env: { VITE_BUSINESS_PREVIEW: 'true' },
     timeout: 120000,
   },
 });

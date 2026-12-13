@@ -1141,18 +1141,32 @@ def test_the_new_failure_answers_show_no_sql_sqlstate_token_or_digest(setting, m
 
 # 8. A DRIVER ERROR OF A BUSINESS ROUTE [fault injection on a real connection]
 #
-# Review finding M1. The business services commit directly, and one request
-# may commit more than once, so a driver error (psycopg.OperationalError or
-# psycopg.InterfaceError, whatever its SQLSTATE) of an unsafe request may have
-# come during or after a COMMIT: its result is not known. The answer is
-# "Outcome unknown". A safe request changes nothing: "Service unavailable".
-# Only the class name is logged, never the message, a SQL text or a SQLSTATE.
+# Review finding M1, contract updated to run_protected_transaction (N1,
+# security A approved option B). The business services run every write as one
+# unit of work in run_protected_transaction, which commits once:
+#
+# - a driver error at a statement (OperationalError and its subclasses) is a
+#   certain rollback: nothing was committed, the answer is "Service
+#   unavailable" also for an unsafe method;
+# - a definite conflict (40001, 40P01) at a statement or at the COMMIT runs the
+#   whole unit again on a new connection; the answer of the second attempt is
+#   the answer, and the effect is written once; when the attempts are used up
+#   the answer is "Service unavailable" and nothing is written;
+# - any other failure at the COMMIT (also an InterfaceError, which is a
+#   psycopg.Error) is "Outcome unknown", never retried, logged as
+#   CommitUnknownError;
+# - an InterfaceError at a statement is not a certain rollback for the runner
+#   and comes through unchanged: an unsafe request answers "Outcome unknown"
+#   (the same contrast as in section 9).
+# A safe request changes nothing: "Service unavailable". Only the class name is
+# logged, never the message, a SQL text or a SQLSTATE.
 #
 # The tests use the REAL application and a real business route. The connection
 # of the business service is a real connection of the application account that
 # a wrapper makes fail on purpose: a statement that raises the error before it
 # runs, a COMMIT that is made for real and then raises, or a COMMIT that raises
-# before anything is committed.
+# before anything is committed. A definite conflict is never reported for a
+# COMMIT that was applied, so it is injected only before the COMMIT.
 
 # The service module of the visit notes: its get_postgres_connection is the
 # connection of the notes routes
@@ -1169,14 +1183,35 @@ DRIVER_DETAIL = (
 COMMIT_FAILS_AFTER = "after"
 COMMIT_FAILS_BEFORE = "before"
 
-# The driver errors of the unsafe case: the two classes that the handler is
-# registered for, and three with a SQLSTATE (they are subclasses of
-# OperationalError). All of them are answered alike.
+NOTE_INSERT_FRAGMENT = "INSERT INTO visit_notes"
+
+# The driver errors of a read (a safe request): every class is answered alike.
 DRIVER_ERRORS = [
     pytest.param(psycopg.OperationalError, id="OperationalError"),
     pytest.param(psycopg.InterfaceError, id="InterfaceError"),
     pytest.param(psycopg.errors.SerializationFailure, id="SerializationFailure"),
     pytest.param(psycopg.errors.DeadlockDetected, id="DeadlockDetected"),
+    pytest.param(psycopg.errors.QueryCanceled, id="QueryCanceled"),
+]
+
+# The statement errors of a business write that end in a certain rollback. The
+# second value says whether the runner retries them.
+BUSINESS_ROLLBACK_ERRORS = [
+    pytest.param(psycopg.OperationalError, False, id="OperationalError"),
+    pytest.param(psycopg.errors.QueryCanceled, False, id="QueryCanceled"),
+    pytest.param(psycopg.errors.SerializationFailure, True, id="SerializationFailure"),
+    pytest.param(psycopg.errors.DeadlockDetected, True, id="DeadlockDetected"),
+]
+
+BUSINESS_CONFLICT_ERRORS = [
+    pytest.param(psycopg.errors.SerializationFailure, id="SerializationFailure"),
+    pytest.param(psycopg.errors.DeadlockDetected, id="DeadlockDetected"),
+]
+
+# The failures of a COMMIT whose result the server cannot know.
+UNKNOWN_COMMIT_ERRORS = [
+    pytest.param(psycopg.OperationalError, id="OperationalError"),
+    pytest.param(psycopg.InterfaceError, id="InterfaceError"),
     pytest.param(psycopg.errors.QueryCanceled, id="QueryCanceled"),
 ]
 
@@ -1206,7 +1241,8 @@ class DriverFaultCursor:
 
 class DriverFaultConnection:
     # Delegates to a real connection. commit() follows the commit mode of the
-    # fault: without a mode it is a plain commit.
+    # fault: without a mode, or when the fault may fail no more, it is a plain
+    # commit.
     def __init__(self, connection, fault):
         self._connection = connection
         self._fault = fault
@@ -1218,6 +1254,8 @@ class DriverFaultConnection:
 
     def commit(self):
         mode = self._fault.commit_mode
+        if not self._fault.may_fail():
+            mode = None
         if mode == COMMIT_FAILS_BEFORE:
             # The error comes before the COMMIT is applied: nothing is saved
             raise self._fault.make_error()
@@ -1234,13 +1272,17 @@ class DriverFaultConnection:
 class DriverFault:
     # A connection factory of the application account. commits counts the
     # COMMITs that were applied, connections the connections that were opened
-    # (a retry would open a second one) and failures the errors that were
-    # raised.
-    def __init__(self, connect, error_type, statement_fragment=None, commit_mode=None):
+    # (a retry opens a new one) and failures the errors that were raised.
+    # fail_limit is the number of errors the fault raises at most; None means
+    # every time.
+    def __init__(
+        self, connect, error_type, statement_fragment=None, commit_mode=None, fail_limit=None
+    ):
         self.connect = connect
         self.error_type = error_type
         self.statement_fragment = statement_fragment
         self.commit_mode = commit_mode
+        self.fail_limit = fail_limit
         self.commits = 0
         self.connections = 0
         self.failures = 0
@@ -1249,10 +1291,17 @@ class DriverFault:
         self.connections += 1
         return DriverFaultConnection(self.connect(), self)
 
+    def may_fail(self):
+        if self.fail_limit is None:
+            return True
+        return self.failures < self.fail_limit
+
     def statement_fails(self, text):
         if self.statement_fragment is None:
             return False
-        return self.statement_fragment in text
+        if self.statement_fragment not in text:
+            return False
+        return self.may_fail()
 
     def make_error(self):
         self.failures += 1
@@ -1305,7 +1354,29 @@ def assert_only_the_class_name_is_logged(caplog, error_type):
             assert fragment not in text
 
 
-@pytest.mark.parametrize("error_type", DRIVER_ERRORS)
+def assert_nothing_is_logged_by_the_handlers(caplog):
+    # A request that succeeded after a retry logs no failure, and no log
+    # record holds the driver detail, the note, SQL text or a SQLSTATE.
+    lines = []
+    for record in caplog.records:
+        if record.name == "carelog.api.errors":
+            lines.append(record.getMessage())
+    assert lines == []
+    secrets = {"driver detail": DRIVER_DETAIL, "note": NOTE_CONTENT}
+    assert log_hits(caplog, secrets) == []
+    for record in caplog.records:
+        text = record.getMessage()
+        for fragment in FORBIDDEN_LOG_FRAGMENTS:
+            assert fragment not in text
+
+
+def get_business_attempts(retried):
+    if retried:
+        return authorization.DEFAULT_ATTEMPTS
+    return 1
+
+
+@pytest.mark.parametrize("error_type", UNKNOWN_COMMIT_ERRORS)
 def test_an_unsafe_business_route_whose_commit_was_made_and_then_failed_is_outcome_unknown(
     world, monkeypatch, caplog, error_type
 ):
@@ -1327,7 +1398,7 @@ def test_an_unsafe_business_route_whose_commit_was_made_and_then_failed_is_outco
     assert fault.connections == 1
     assert fault.failures == 1
     assert scene.count_notes() == 1
-    assert_only_the_class_name_is_logged(caplog, error_type)
+    assert_only_the_class_name_is_logged(caplog, authorization.CommitUnknownError)
 
     # The documented resolution: the client reads before it repeats, and finds
     # the note once
@@ -1340,18 +1411,51 @@ def test_an_unsafe_business_route_whose_commit_was_made_and_then_failed_is_outco
     assert contents.count(NOTE_CONTENT) == 1
 
 
-@pytest.mark.parametrize("error_type", DRIVER_ERRORS)
-def test_an_unsafe_business_route_with_a_statement_error_is_outcome_unknown_and_saves_nothing(
-    world, monkeypatch, caplog, error_type
+@pytest.mark.parametrize("error_type, retried", BUSINESS_ROLLBACK_ERRORS)
+def test_an_unsafe_business_route_with_a_statement_error_is_service_unavailable_and_saves_nothing(
+    world, monkeypatch, caplog, error_type, retried
 ):
-    # [fault injection] The INSERT of the note fails with the driver error,
-    # after the fence of the membership was written. Everything is rolled back.
-    # The server still answers "Outcome unknown": it does not tell a driver
-    # error before a COMMIT from one during or after it.
+    # [fault injection] The INSERT of the note fails with the driver error in
+    # every attempt, after the fence of the membership was written. Everything
+    # is rolled back: a certain rollback, so "Service unavailable". A definite
+    # conflict is retried until the attempts are used up.
+    scene = NoteScene(world)
+    cursor = scene.env.cursor
+    attempts = get_business_attempts(retried)
+    fault = DriverFault(scene.env.connect_app, error_type, statement_fragment=NOTE_INSERT_FRAGMENT)
+    scene.install_fault(monkeypatch, fault)
+    caplog.set_level("INFO")
+    before = database_snapshot(cursor)
+    caplog.clear()
+
+    response = scene.post_note()
+
+    assert_generic_unavailable(response, secrets=(NOTE_CONTENT, DRIVER_DETAIL))
+    assert_no_store(response)
+    assert fault.failures == attempts
+    assert fault.connections == attempts
+    assert fault.commits == 0
+    assert scene.count_notes() == 0
+    assert changed_tables(before, database_snapshot(cursor)) == []
+    assert_only_the_class_name_is_logged(caplog, TransactionRolledBackError)
+
+    # The same request without the fault is the normal answer: one note
+    scene.remove_fault(monkeypatch)
+    assert scene.post_note().status_code == 201
+    assert scene.count_notes() == 1
+
+
+def test_an_interface_error_of_an_unsafe_business_route_is_still_outcome_unknown(
+    world, monkeypatch, caplog
+):
+    # [fault injection] The contrast: an InterfaceError (a broken connection
+    # object) at a statement is not a certain rollback for the runner and comes
+    # through unchanged, so an unsafe request answers "Outcome unknown". Nothing
+    # was committed.
     scene = NoteScene(world)
     cursor = scene.env.cursor
     fault = DriverFault(
-        scene.env.connect_app, error_type, statement_fragment="INSERT INTO visit_notes"
+        scene.env.connect_app, psycopg.InterfaceError, statement_fragment=NOTE_INSERT_FRAGMENT
     )
     scene.install_fault(monkeypatch, fault)
     caplog.set_level("INFO")
@@ -1363,29 +1467,113 @@ def test_an_unsafe_business_route_with_a_statement_error_is_outcome_unknown_and_
     assert_outcome_unknown(response, secrets=(NOTE_CONTENT, DRIVER_DETAIL))
     assert_no_store(response)
     assert fault.failures == 1
-    assert fault.commits == 0
     assert fault.connections == 1
+    assert fault.commits == 0
     assert scene.count_notes() == 0
     assert changed_tables(before, database_snapshot(cursor)) == []
-    assert_only_the_class_name_is_logged(caplog, error_type)
+    assert_only_the_class_name_is_logged(caplog, psycopg.InterfaceError)
 
-    # The same request without the fault is the normal answer: one note
-    scene.remove_fault(monkeypatch)
-    assert scene.post_note().status_code == 201
+
+@pytest.mark.parametrize("error_type", BUSINESS_CONFLICT_ERRORS)
+def test_a_definite_conflict_of_a_business_statement_is_retried_and_saved_once(
+    world, monkeypatch, caplog, error_type
+):
+    # [fault injection] The INSERT of the note fails once with a definite
+    # conflict. The runner runs the whole unit again on a new connection: the
+    # answer of the second attempt is the answer, and the note is saved once.
+    scene = NoteScene(world)
+    fault = DriverFault(
+        scene.env.connect_app,
+        error_type,
+        statement_fragment=NOTE_INSERT_FRAGMENT,
+        fail_limit=1,
+    )
+    scene.install_fault(monkeypatch, fault)
+    caplog.set_level("INFO")
+    assert scene.count_notes() == 0
+    caplog.clear()
+
+    response = scene.post_note()
+
+    assert response.status_code == 201
+    assert DRIVER_DETAIL not in response.text
+    assert fault.failures == 1
+    assert fault.connections == 2
+    assert fault.commits == 1
     assert scene.count_notes() == 1
+    assert_nothing_is_logged_by_the_handlers(caplog)
 
 
+@pytest.mark.parametrize("error_type", BUSINESS_CONFLICT_ERRORS)
+def test_a_definite_conflict_at_the_commit_of_a_business_route_is_retried_and_saved_once(
+    world, monkeypatch, caplog, error_type
+):
+    # [fault injection] The first COMMIT is refused with a definite conflict
+    # before anything is applied. The unit runs again and its COMMIT succeeds:
+    # one note, one applied COMMIT, two connections.
+    scene = NoteScene(world)
+    fault = DriverFault(
+        scene.env.connect_app, error_type, commit_mode=COMMIT_FAILS_BEFORE, fail_limit=1
+    )
+    scene.install_fault(monkeypatch, fault)
+    caplog.set_level("INFO")
+    assert scene.count_notes() == 0
+    caplog.clear()
+
+    response = scene.post_note()
+
+    assert response.status_code == 201
+    assert DRIVER_DETAIL not in response.text
+    assert fault.failures == 1
+    assert fault.connections == 2
+    assert fault.commits == 1
+    assert scene.count_notes() == 1
+    assert_nothing_is_logged_by_the_handlers(caplog)
+
+
+@pytest.mark.parametrize("error_type", BUSINESS_CONFLICT_ERRORS)
+def test_an_unsafe_business_route_whose_commit_conflicts_on_every_attempt_is_service_unavailable(
+    world, monkeypatch, caplog, error_type
+):
+    # [fault injection] Every COMMIT is refused with a definite conflict before
+    # anything is applied. When the attempts are used up the answer is the
+    # fixed "Service unavailable", and nothing of any attempt stays.
+    scene = NoteScene(world)
+    cursor = scene.env.cursor
+    fault = DriverFault(scene.env.connect_app, error_type, commit_mode=COMMIT_FAILS_BEFORE)
+    scene.install_fault(monkeypatch, fault)
+    caplog.set_level("INFO")
+    before = database_snapshot(cursor)
+    caplog.clear()
+
+    response = scene.post_note()
+
+    assert_generic_unavailable(response, secrets=(NOTE_CONTENT, DRIVER_DETAIL))
+    assert_no_store(response)
+    assert fault.connections == authorization.DEFAULT_ATTEMPTS
+    assert fault.failures == authorization.DEFAULT_ATTEMPTS
+    assert fault.commits == 0
+    assert scene.count_notes() == 0
+    assert changed_tables(before, database_snapshot(cursor)) == []
+    assert_only_the_class_name_is_logged(caplog, TransactionRolledBackError)
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        pytest.param(psycopg.OperationalError, id="OperationalError"),
+        pytest.param(psycopg.InterfaceError, id="InterfaceError"),
+    ],
+)
 def test_an_unsafe_business_route_whose_commit_fails_before_it_is_applied_is_also_outcome_unknown(
-    world, monkeypatch, caplog
+    world, monkeypatch, caplog, error_type
 ):
     # [fault injection] The driver raises at the COMMIT and nothing was
     # applied. The answer is the same as for a COMMIT that was applied: the
-    # caller of the server cannot tell the two apart, so the client resolves.
+    # server cannot tell the two apart, so the client resolves. No retry.
     scene = NoteScene(world)
     cursor = scene.env.cursor
-    fault = DriverFault(
-        scene.env.connect_app, psycopg.OperationalError, commit_mode=COMMIT_FAILS_BEFORE
-    )
+    fault = DriverFault(scene.env.connect_app, error_type, commit_mode=COMMIT_FAILS_BEFORE)
     scene.install_fault(monkeypatch, fault)
     caplog.set_level("INFO")
     before = database_snapshot(cursor)
@@ -1397,9 +1585,10 @@ def test_an_unsafe_business_route_whose_commit_fails_before_it_is_applied_is_als
     assert_no_store(response)
     assert fault.commits == 0
     assert fault.connections == 1
+    assert fault.failures == 1
     assert scene.count_notes() == 0
     assert changed_tables(before, database_snapshot(cursor)) == []
-    assert_only_the_class_name_is_logged(caplog, psycopg.OperationalError)
+    assert_only_the_class_name_is_logged(caplog, authorization.CommitUnknownError)
 
 
 @pytest.mark.parametrize("error_type", DRIVER_ERRORS)
@@ -1450,12 +1639,13 @@ def find_route_case(world, method, template):
 
 
 @pytest.mark.parametrize("method, template", UNSAFE_BUSINESS_ROUTES)
-def test_every_unsafe_method_of_a_business_route_answers_outcome_unknown_for_a_driver_error(
+def test_every_unsafe_method_of_a_business_route_answers_service_unavailable_for_a_driver_error(
     world, monkeypatch, caplog, method, template
 ):
-    # [fault injection] The first statement of every business transaction fails
-    # with a driver error, in every service module. The answer depends on the
-    # method of the request only, so each unsafe method is "Outcome unknown".
+    # [fault injection] The first statement of every business transaction (the
+    # statement timeout that the runner sets) fails with a driver error, in
+    # every service module. Nothing was committed, so each unsafe method is a
+    # certain rollback: "Service unavailable".
     env = world.env
     cursor = env.cursor
     case = find_route_case(world, method, template)
@@ -1473,12 +1663,13 @@ def test_every_unsafe_method_of_a_business_route_answers_outcome_unknown_for_a_d
 
     response = send_case(world.browser("worker_a"), case, world.org["A"])
 
-    assert_outcome_unknown(response, secrets=(DRIVER_DETAIL,))
+    assert_generic_unavailable(response, secrets=(DRIVER_DETAIL,))
     assert_no_store(response)
     assert fault.failures == 1
+    assert fault.connections == 1
     assert fault.commits == 0
     assert changed_tables(before, database_snapshot(cursor)) == []
-    assert_only_the_class_name_is_logged(caplog, psycopg.OperationalError)
+    assert_only_the_class_name_is_logged(caplog, TransactionRolledBackError)
 
 
 # 9. A CERTAIN ROLLBACK OF A PROTECTED ROUTE [fault injection and real DB]

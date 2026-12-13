@@ -40,6 +40,8 @@ interface ClientDetailProps {
   onToggleMore: () => void;
   onArchive: () => void;
   onRestore: () => void;
+  /** False while the record cannot be archived and restored: no archive actions are shown. */
+  canArchive?: boolean;
 }
 
 /** A phone number as a link, so that a phone can call it. */
@@ -146,6 +148,7 @@ export function ClientDetail({
   onToggleMore,
   onArchive,
   onRestore,
+  canArchive = true,
 }: ClientDetailProps) {
   function selectTab(id: string) {
     if (id === 'services') {
@@ -156,7 +159,7 @@ export function ClientDetail({
   }
 
   let panel = null;
-  if (isMoreOpen) {
+  if (isMoreOpen && canArchive) {
     panel = (
       <ArchivePanel
         id={MORE_PANEL_ID}
@@ -169,12 +172,16 @@ export function ClientDetail({
     );
   }
 
+  let moreButton = null;
+  if (canArchive) {
+    moreButton = <MoreButton controls={MORE_PANEL_ID} isExpanded={isMoreOpen} onToggle={onToggleMore} />;
+  }
   const actions = (
     <>
       <Button variant="brand" icon={Pencil} onClick={onEdit}>
         Muokkaa
       </Button>
-      <MoreButton controls={MORE_PANEL_ID} isExpanded={isMoreOpen} onToggle={onToggleMore} />
+      {moreButton}
     </>
   );
 

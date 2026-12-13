@@ -61,6 +61,10 @@ const demoMarkers = [
   'Arkistoi palvelu',
   'Tallennetut reitit',
   'Palauta aktiiviseksi',
+  // The client views of both profiles and the alias preview data.
+  'Kutsumanimi',
+  'Sukunimi',
+  'Pikku Pihlaja',
   // GUI-07B: the route register and its preview routes and places.
   'Reittien välilehdet',
   'Uusi asiakasreitti',

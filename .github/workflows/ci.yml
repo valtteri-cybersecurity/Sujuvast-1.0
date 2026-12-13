@@ -18,7 +18,9 @@ jobs:
   pytest:
     name: Python 3.12 / PostgreSQL 16
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    # Temporary limit until the four-worker run time is measured. The pytest
+    # step stops itself earlier, so a slow run still prints its failures.
+    timeout-minutes: 300
 
     # Fresh, disposable database: never connects to a user's own database server.
     services:
@@ -26,6 +28,9 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_PASSWORD: carelog-ci-only-password
+          # Each of the four workers may open about 24 connections; the default
+          # limit of 100 would leave one spare.
+          POSTGRES_INITDB_ARGS: "-c max_connections=200"
         ports:
           - 5432:5432
         options: >-
@@ -43,12 +48,12 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -69,5 +74,12 @@ jobs:
           psql -U postgres -c "COMMENT ON DATABASE postgres IS 'carelog-disposable-test-server'"
 
       - name: Run pytest
-        run: python -m pytest -v -rs
+        id: pytest
+        run: timeout --signal=INT --kill-after=120 280m python -m pytest -n 4 -v -rfEs --durations=50
+
+      # The leftover audit must run alone, so it follows the parallel run,
+      # also when tests failed.
+      - name: Audit the test server for leftovers
+        if: ${{ !cancelled() && steps.pytest.outcome != 'skipped' }}
+        run: python -m pytest tests/test_parallel_isolation.py -v --audit-test-server-leftovers
 

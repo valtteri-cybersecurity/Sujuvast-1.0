@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import datetime
 from secrets import token_bytes, token_hex
 
@@ -37,6 +38,8 @@ from carelog.database.repositories.revoke_user_sessions import revoke_user_sessi
 from carelog.database.repositories.update_password_credential import (
     update_password_credential,
 )
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
+from tests.legacy_activation_matrix import legacy_activation_registered
 from tests.postgres_helpers import (
     assert_postgres_error,
     create_definer_role,
@@ -105,39 +108,52 @@ def runtime_roles(migrated_cursor, connect_to_test_postgres):
         role = f"carelog_test_{capability.replace('_', '')}_{token_hex(6)}"
         password = token_hex(16)
 
+        # F-R04: as in production, the verifier login is NOINHERIT (the
+        # check refuses an inheriting one); every other login keeps the
+        # default INHERIT.
+        attributes = "LOGIN"
+        if capability == "activation_verifier":
+            attributes = "LOGIN NOINHERIT"
+
         admin_connection.execute(
-            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+            sql.SQL("CREATE ROLE {} " + attributes + " PASSWORD {}").format(
                 sql.Identifier(role), sql.Literal(password)
             )
         )
 
         created.append(role)
-        executes_functions = len(postgres_permissions.get_runtime_functions(capability)) > 0
+        # The test-only v024 activation matrix exists only for this grant
+        # and check (tests/legacy_activation_matrix.py).
+        registration = nullcontext()
+        if capability == LEGACY_ACTIVATION:
+            registration = legacy_activation_registered()
+        with registration:
+            executes_functions = len(postgres_permissions.get_runtime_functions(capability)) > 0
 
-        if executes_functions:
-            # As in an installation: the definer role owns the functions
-            # before EXECUTE is granted, and the role settings keep the raw
-            # token out of the server log.
-            if len(definer_roles) == 0:
-                definer_roles.append(
-                    create_definer_role(admin_connection, migrated_cursor, owner)
+            if executes_functions:
+                # As in an installation: the definer role owns the functions
+                # before EXECUTE is granted, and the role settings keep the raw
+                # token out of the server log.
+                if len(definer_roles) == 0:
+                    definer_roles.append(
+                        create_definer_role(admin_connection, migrated_cursor, owner)
+                    )
+                set_token_logging_settings(admin_connection, role)
+                executors.append(role)
+
+            postgres_permissions.grant_runtime_permissions(migrated_cursor, role, owner, capability)
+
+            if executes_functions:
+                # SEC-V1-04C: the check accepts only the definer role that this
+                # fixture created, never the production default name
+                postgres_permissions.check_runtime_permissions(
+                    migrated_cursor, role, capability, definer_role=definer_roles[0]
                 )
-            set_token_logging_settings(admin_connection, role)
-            executors.append(role)
-
-        postgres_permissions.grant_runtime_permissions(migrated_cursor, role, owner, capability)
-
-        if executes_functions:
-            # SEC-V1-04C: the check accepts only the definer role that this
-            # fixture created, never the production default name
-            postgres_permissions.check_runtime_permissions(
-                migrated_cursor, role, capability, definer_role=definer_roles[0]
-            )
-            postgres_permissions.check_definer_permissions(
-                migrated_cursor, definer_roles[0], owner, tuple(executors)
-            )
-        else:
-            postgres_permissions.check_runtime_permissions(migrated_cursor, role, capability)
+                postgres_permissions.check_definer_permissions(
+                    migrated_cursor, definer_roles[0], owner, tuple(executors)
+                )
+            else:
+                postgres_permissions.check_runtime_permissions(migrated_cursor, role, capability)
 
         def connect_as_role():
             return connect_to_test_postgres(database=database, user=role, password=password)
@@ -155,14 +171,18 @@ def runtime_roles(migrated_cursor, connect_to_test_postgres):
                     sql.Identifier(role), sql.Literal(password)
                 )
             )
-        activation_verifier_candidate.upgrade(
+        # The registered matrix of v025, as install.sh applies it
+        postgres_permissions.grant_runtime_permissions(
+            migrated_cursor, role, owner, "activation_verifier"
+        )
+        executors.append(role)
+        activation_verifier_candidate.validate(
             migrated_cursor,
             activation_role=activation_role,
             verifier_role=role,
             owner=owner,
             definer_role=definer_roles[0],
         )
-        executors.append(role)
 
         def connect_as_verifier():
             return connect_to_test_postgres(database=database, user=role, password=password)
@@ -717,7 +737,7 @@ def test_auth_maintenance_role_removes_expired_rows(migrated_cursor, runtime_rol
     connection.autocommit = True
 
     with connection, connection.cursor() as cursor:
-        deleted = delete_expired_auth_records(cursor)
+        deleted = delete_expired_auth_records(cursor, 100)
         cursor.execute("SELECT id, expires_at FROM sessions")
         remaining = cursor.fetchall()
 

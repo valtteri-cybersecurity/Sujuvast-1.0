@@ -10,7 +10,7 @@ import pytest
 from psycopg import sql
 
 from carelog.database import postgres_migrate, postgres_permissions
-from carelog.database.postgres_migrations import v025_customer_profile_type
+from carelog.database.postgres_migrations import v026_customer_profile_type
 from carelog.database.repositories.insert_client import (
     insert_client as repository_insert_client,
 )
@@ -31,7 +31,7 @@ PROFILE_TYPE_COLUMN_ROW = ("profile_type", "text", "NO", "'person'::text")
 
 
 def apply_profile_migration(cursor):
-    v025_customer_profile_type.upgrade(cursor)
+    v026_customer_profile_type.upgrade(cursor)
 
 
 def get_column_names(cursor, table):
@@ -100,7 +100,7 @@ def test_upgrade_on_empty_migrated_schema(migrated_cursor):
     constraints_before = get_constraints(cursor)
 
     apply_profile_migration(cursor)
-    v025_customer_profile_type.validate(cursor)
+    v026_customer_profile_type.validate(cursor)
 
     client_columns = get_columns(cursor, "clients")
     assert PROFILE_TYPE_COLUMN_ROW in client_columns
@@ -163,7 +163,7 @@ def test_upgrade_preserves_existing_clients_visits_and_trips(migrated_cursor):
     assert len(trips_before) == 1
 
     apply_profile_migration(cursor)
-    v025_customer_profile_type.validate(cursor)
+    v026_customer_profile_type.validate(cursor)
 
     # Every old value is unchanged, updated_at included
     assert select_rows(cursor, "clients", client_columns) == clients_before
@@ -199,31 +199,32 @@ def test_upgrade_from_older_schema_built_step_by_step(postgres_cursor):
             postgres_migrate.record_migration(cursor, version)
 
     with pytest.raises(RuntimeError):
-        v025_customer_profile_type.validate(cursor)
+        v026_customer_profile_type.validate(cursor)
 
     with cursor.connection.transaction():
         apply_profile_migration(cursor)
-    v025_customer_profile_type.validate(cursor)
+    v026_customer_profile_type.validate(cursor)
 
     # The migration does not record a version of its own
-    assert 25 not in postgres_migrate.get_applied_versions(cursor)
+    assert 26 not in postgres_migrate.get_applied_versions(cursor)
 
 
 def test_migration_is_not_registered():
-    # Temporary guard: v023 and v024 of SEC-V1-04 are registered, v025 is
-    # not. Remove or rewrite this test when v025 is registered in
-    # postgres_migrate.py.
+    # Temporary guard: v023, v024 and v025 (F-R04) of SEC-V1-04 are
+    # registered, the PROFILE migration v026 is not. Remove or rewrite this
+    # test when v026 is registered in postgres_migrate.py.
     versions = []
     upgrades = []
     for version, table, upgrade in postgres_migrate.MIGRATIONS:
         versions.append(version)
         upgrades.append(upgrade)
 
-    assert 25 not in versions
+    assert 26 not in versions
     assert 23 in versions
     assert 24 in versions
-    assert v025_customer_profile_type.upgrade not in upgrades
-    assert max(versions) == 24
+    assert 25 in versions
+    assert v026_customer_profile_type.upgrade not in upgrades
+    assert max(versions) == 25
 
 
 def test_registered_schema_has_no_profile_type(migrated_cursor):
@@ -374,7 +375,7 @@ def test_cross_organization_visit_is_still_refused(migrated_cursor):
 
 def test_validate_raises_before_upgrade(migrated_cursor):
     with pytest.raises(RuntimeError):
-        v025_customer_profile_type.validate(migrated_cursor)
+        v026_customer_profile_type.validate(migrated_cursor)
 
 
 @pytest.mark.parametrize(
@@ -391,12 +392,12 @@ def test_validate_raises_before_upgrade(migrated_cursor):
 def test_validate_raises_when_column_or_constraint_is_changed(migrated_cursor, statement):
     cursor = migrated_cursor
     apply_profile_migration(cursor)
-    v025_customer_profile_type.validate(cursor)
+    v026_customer_profile_type.validate(cursor)
 
     cursor.execute(statement)
 
     with pytest.raises(RuntimeError):
-        v025_customer_profile_type.validate(cursor)
+        v026_customer_profile_type.validate(cursor)
 
 
 @pytest.mark.parametrize(
@@ -419,7 +420,7 @@ def test_validate_raises_when_check_is_widened(migrated_cursor, check_condition)
     )
 
     with pytest.raises(RuntimeError):
-        v025_customer_profile_type.validate(cursor)
+        v026_customer_profile_type.validate(cursor)
 
 
 def test_validate_raises_when_check_is_not_validated(migrated_cursor):
@@ -433,7 +434,7 @@ def test_validate_raises_when_check_is_not_validated(migrated_cursor):
     )
 
     with pytest.raises(RuntimeError):
-        v025_customer_profile_type.validate(cursor)
+        v026_customer_profile_type.validate(cursor)
 
 
 def test_validate_raises_when_check_has_another_name(migrated_cursor):
@@ -446,7 +447,7 @@ def test_validate_raises_when_check_has_another_name(migrated_cursor):
     )
 
     with pytest.raises(RuntimeError):
-        v025_customer_profile_type.validate(cursor)
+        v026_customer_profile_type.validate(cursor)
 
 
 # The application account
@@ -600,6 +601,6 @@ def test_app_account_can_insert_person_but_not_alias(profile_app_database):
             )
 
     # Nothing of the schema changed and no alias row exists
-    v025_customer_profile_type.validate(cursor)
+    v026_customer_profile_type.validate(cursor)
     cursor.execute("SELECT profile_type, COUNT(*) FROM clients GROUP BY profile_type")
     assert cursor.fetchall() == [("person", 2)]
