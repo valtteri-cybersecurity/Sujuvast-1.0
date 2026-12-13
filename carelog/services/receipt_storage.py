@@ -28,17 +28,16 @@ from pathlib import Path
 
 from carelog.config.errors import ConfigurationError
 from carelog.config.runtime_mode import NON_PRODUCTION_MODES, get_runtime_mode
-from carelog.security import chunked_aead
 
 
 STORAGE_KEY_BYTES = 32
 STORAGE_KEY_LENGTH = 2 * STORAGE_KEY_BYTES
 STORAGE_KEY_CHARACTERS = "0123456789abcdef"
 
-# Largest stored object: a 10 MiB file in chunks of 65,535 bytes
-MAX_OBJECT_BYTES = chunked_aead.object_size(
-    chunked_aead.MAX_FILE_BYTE_LENGTH, chunked_aead.MAX_CHUNK_BYTE_LENGTH
-)
+# Largest stored object: a 10 MiB file in 161 chunks of at most 65,535
+# bytes, with the 8-byte header and a 16-byte tag per chunk (payload format 2
+# of the Security Layer, which only the security package may import).
+MAX_OBJECT_BYTES = 8 + 10485760 + 16 * 161
 
 MAX_LIST_LIMIT = 1000
 

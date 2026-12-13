@@ -148,7 +148,11 @@ def test_object_size_limits(storage, storage_root):
 
 
 def test_largest_object_size():
-    assert receipt_storage.MAX_OBJECT_BYTES == 8 + 10485760 + 16 * 161
+    from carelog.security import chunked_aead
+
+    assert receipt_storage.MAX_OBJECT_BYTES == chunked_aead.object_size(
+        chunked_aead.MAX_FILE_BYTE_LENGTH, chunked_aead.MAX_CHUNK_BYTE_LENGTH
+    )
 
 
 def test_symbolic_links_are_not_followed(storage, storage_root, tmp_path):
