@@ -743,6 +743,18 @@ for now, repeat I1. P1: the owner also moves every other A-only allowance out
 of the main tree file; P2: A's session later runs from its own worktree (or a
 session `--settings` file proven by I1), reviewed by C.
 
+**Joint merge review (2026-12-14):** `dsql-ci/run` 163c817 (B d99ab14, C
+baea26f = 9e4ceab, A b13fc2a = 0c1ab37, then 1c94f96, 17452b8, 163c817): GO
+for `pg_joint_run.sh --expect 163c817e…` in B's worktree (live-b, 5437). All
+J1 commits are ancestors; C's security files are byte-identical to 9e4ceab;
+`ENVIRONMENTS` keeps live-b and dsql-live-c; the cloud host guard of
+`database_safety.py` stays; the stale `reporting_source` exception is gone,
+the `lock_user_administration` one stays until the owner removes the dead
+file; smoke `--ci` (credentials only in a subshell that `exec`s the tool,
+output only to the scanned `results/`, identity `gh-dsql-<run_id>`) accepted.
+Operator account deactivation ignores the organization's last-admin rule by
+design (platform override, reversible): INFO.
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
