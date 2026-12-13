@@ -743,11 +743,15 @@ def test_default_acl_reconciler_revoke_from_public_first_step():
 
 
 class PrivilegeCursor:
-    def __init__(self, allowed):
+    def __init__(self, allowed, probe_memberships=0):
         self.allowed = allowed
+        self.probe_memberships = probe_memberships
         self.result = None
 
     def execute(self, query, parameters=()):
+        if query == dsql_baseline.PROBE_MEMBERSHIP_QUERY:
+            self.result = [(self.probe_memberships,)]
+            return
         self.result = [(parameters[0] in self.allowed,)]
 
     def fetchall(self):
@@ -759,6 +763,7 @@ def test_function_privilege_reconciler_checks_every_role_and_public():
     reconcile = make_function_privilege_reconciler(
         "carelog_definer.redeem_invitation(bytea)",
         roles,
+        "carelog_public_probe",
         frozenset(),
         frozenset(["carelog_activation"]),
     )
@@ -767,6 +772,8 @@ def test_function_privilege_reconciler_checks_every_role_and_public():
     assert reconcile(PrivilegeCursor({"carelog_activation"})) == RECONCILE_PRESENT
     # PUBLIC still holds EXECUTE: every role can run it
     assert reconcile(PrivilegeCursor(set(roles))) == RECONCILE_DIFFERENT
+    # A probe role with a membership could inherit EXECUTE: never trusted
+    assert reconcile(PrivilegeCursor({"carelog_activation"}, 1)) == RECONCILE_DIFFERENT
 
 
 @pytest.mark.parametrize(
@@ -784,11 +791,18 @@ def test_acl_reconciler_refuses_invalid_arguments(arguments):
         make_acl_reconciler(*arguments)
 
 
-def test_function_privilege_reconciler_needs_every_named_role_in_roles():
+@pytest.mark.parametrize(
+    "roles, probe, after",
+    [
+        (("carelog_app", "probe"), "probe", frozenset(["carelog_activation"])),
+        (("carelog_app",), "probe", frozenset(["carelog_app"])),
+        (("carelog_app", "probe"), "probe", frozenset(["probe"])),
+    ],
+)
+def test_function_privilege_reconciler_refuses_invalid_roles(roles, probe, after):
+    # Every named role must be checked, and the probe role is never allowed
     with pytest.raises(DsqlBaselineError, match="ACL reconcile"):
-        make_function_privilege_reconciler(
-            "f(bigint)", ("carelog_app",), frozenset(), frozenset(["carelog_activation"])
-        )
+        make_function_privilege_reconciler("f(bigint)", roles, probe, frozenset(), after)
 
 
 # The runner grants nothing (security layer condition B4)

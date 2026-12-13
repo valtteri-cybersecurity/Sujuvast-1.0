@@ -19,14 +19,17 @@ Rules (DSQL Security Contract v2 of the security layer):
       into the password argument and is never kept, logged or returned.
     - The connection arguments come from the same builder as the runtime
       connection: verify-full, a checked root certificate file, TLS 1.2 or
-      newer, no Kerberos encryption, no fallback.
+      newer, no Kerberos encryption, no fallback. The root file must be the
+      pinned Amazon Root CA 1, and the identity must be in the approved account.
     - The connection has autocommit off. The caller uses one connection per
       run and closes it in a finally block.
 
 Error texts are fixed and hold no credential, token or driver detail.
 """
 
+import hashlib
 import os
+import ssl
 
 import botocore.session
 
@@ -57,6 +60,15 @@ STS_SERVICE_NAME = "sts"
 
 APPROVED_CLUSTER_VARIABLE = "CARELOG_DSQL_ADMIN_APPROVED_CLUSTER"
 APPROVED_ROLE_VARIABLE = "CARELOG_DSQL_ADMIN_APPROVED_ROLE"
+APPROVED_ACCOUNT_VARIABLE = "CARELOG_DSQL_ADMIN_APPROVED_ACCOUNT"
+ACCOUNT_ID_LENGTH = 12
+# SHA-256 of the DER form of Amazon Root CA 1, the same pin as the operator
+# script (docs/dsql/live/dsql_dev.sh). The root file must hold exactly this
+# one certificate.
+AMAZON_ROOT_CA_1_SHA256 = (
+    "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
+)
+CERTIFICATE_MARKER = b"-----BEGIN CERTIFICATE-----"
 PYTEST_VARIABLE = "PYTEST_CURRENT_TEST"
 # An operator role whose name holds one of these is never accepted, so a
 # runtime or migration role cannot be approved by mistake.
@@ -73,6 +85,7 @@ CLUSTER_APPROVAL_ERROR = (
 LIBPQ_ERROR = "refused: PG environment variables are not allowed"
 ROOT_ERROR = "refused: the root certificate file is not usable"
 ROLE_APPROVAL_ERROR = "refused: no valid approved operator role is set"
+ACCOUNT_APPROVAL_ERROR = "refused: no valid approved AWS account is set"
 IDENTITY_ERROR = "refused: the AWS identity is not the approved operator role"
 IDENTITY_READ_ERROR = "refused: the AWS identity could not be read"
 SIGNING_ERROR = "refused: the administrator token could not be signed"
@@ -134,24 +147,61 @@ def check_approved_role_name(role_name):
             raise DsqlAdminRefusedError(ROLE_APPROVAL_ERROR)
 
 
-def check_operator_identity(caller_arn, approved_role):
-    """Accept only a session of the approved operator role.
+def check_approved_account(account_id):
+    """Raise unless the owner's approved AWS account id is 12 digits."""
+    if type(account_id) is not str or len(account_id) != ACCOUNT_ID_LENGTH:
+        raise DsqlAdminRefusedError(ACCOUNT_APPROVAL_ERROR)
+    for character in account_id:
+        if character not in "0123456789":
+            raise DsqlAdminRefusedError(ACCOUNT_APPROVAL_ERROR)
+
+
+def check_operator_identity(caller_arn, approved_role, approved_account):
+    """Accept only a session of the approved operator role in the approved account.
 
     The ARN of a role session is arn:aws:sts::<account>:assumed-role/<role>/<session>.
-    The account root, an IAM user and every other role are refused.
+    The account root, an IAM user, every other role and every other account
+    are refused.
     """
     check_approved_role_name(approved_role)
+    check_approved_account(approved_account)
     if type(caller_arn) is not str:
         raise DsqlAdminRefusedError(IDENTITY_ERROR)
 
     parts = caller_arn.split(":")
     if len(parts) != 6 or parts[0] != "arn" or parts[2] != "sts":
         raise DsqlAdminRefusedError(IDENTITY_ERROR)
+    if parts[4] != approved_account:
+        raise DsqlAdminRefusedError(IDENTITY_ERROR)
     resource = parts[5].split("/")
     if len(resource) != 3 or resource[0] != "assumed-role":
         raise DsqlAdminRefusedError(IDENTITY_ERROR)
     if resource[1] != approved_role or len(resource[2]) == 0:
         raise DsqlAdminRefusedError(IDENTITY_ERROR)
+
+
+def check_pinned_root_certificate(path):
+    """Raise unless the file is exactly the pinned Amazon Root CA 1.
+
+    The file checks of the settings loader come first; then the single
+    certificate is decoded to DER and its SHA-256 compared with the pin.
+    """
+    content = None
+    try:
+        content = check_root_certificate_file(path)
+    except (ConfigurationError, TypeError):
+        content = None
+    if content is None or content.count(CERTIFICATE_MARKER) != 1:
+        raise DsqlAdminRefusedError(ROOT_ERROR)
+
+    fingerprint = None
+    try:
+        der = ssl.PEM_cert_to_DER_cert(content.decode("ascii"))
+        fingerprint = hashlib.sha256(der).hexdigest()
+    except (ValueError, UnicodeDecodeError):
+        fingerprint = None
+    if fingerprint != AMAZON_ROOT_CA_1_SHA256:
+        raise DsqlAdminRefusedError(ROOT_ERROR)
 
 
 def read_caller_arn(region, access_key_id, secret_key, session_token):
@@ -211,20 +261,16 @@ def open_dsql_admin_connection(
         cluster_id=cluster_id, approval=approval, environ=environ, region=region
     )
 
-    root_refused = False
-    try:
-        check_root_certificate_file(root_certificate)
-    except (ConfigurationError, TypeError):
-        root_refused = True
-    if root_refused:
-        raise DsqlAdminRefusedError(ROOT_ERROR)
+    check_pinned_root_certificate(root_certificate)
 
     approved_role = environ.get(APPROVED_ROLE_VARIABLE)
     check_approved_role_name(approved_role)
+    approved_account = environ.get(APPROVED_ACCOUNT_VARIABLE)
+    check_approved_account(approved_account)
 
     access_key_id, secret_key, session_token = _read_temporary_credentials(environ)
     caller_arn = identity_reader(region, access_key_id, secret_key, session_token)
-    check_operator_identity(caller_arn, approved_role)
+    check_operator_identity(caller_arn, approved_role, approved_account)
 
     client = client_factory(region, access_key_id, secret_key, session_token)
     access_key_id = None
@@ -258,9 +304,13 @@ def open_dsql_admin_connection(
     )
     token = None
 
-    connection = connector(arguments)
-    # The token must not stay in memory longer than the connect needs it.
-    arguments.clear()
+    connection = None
+    try:
+        connection = connector(arguments)
+    finally:
+        # The token must not stay in memory longer than the connect needs
+        # it, also when the connect fails.
+        arguments.clear()
     connection.autocommit = False
     return connection, caller_arn
 

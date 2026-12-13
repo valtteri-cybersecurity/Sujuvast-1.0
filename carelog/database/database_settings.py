@@ -709,14 +709,15 @@ def _check_production_password(password: str, user: str) -> None:
         raise ConfigurationError(PRODUCTION_PASSWORD_ERROR)
 
 
-def check_root_certificate_file(path: str) -> None:
-    """Raise ConfigurationError unless the path passes the root file checks.
+def check_root_certificate_file(path: str) -> bytes:
+    """Return the bytes of a root file that passes the root file checks.
 
     The same checks as the settings loader (path, type, owner, permissions,
-    size, certificate markers), without the production fingerprint. Used by
-    the Aurora DSQL administrator connection, which has no settings object.
+    size, certificate markers), without the production fingerprint; the
+    Aurora DSQL administrator connection, which has no settings object,
+    checks its own pin on the returned bytes. Raises ConfigurationError.
     """
-    _read_checked_root_certificate(path)
+    return _read_checked_root_certificate(path)
 
 
 def _check_root_certificate(

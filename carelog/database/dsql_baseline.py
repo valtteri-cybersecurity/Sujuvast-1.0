@@ -567,6 +567,10 @@ DEFAULT_ACL_QUERY = (
     "WHERE r.rolname = %s AND d.defaclnamespace = 0 AND d.defaclobjtype = %s"
 )
 FUNCTION_PRIVILEGE_QUERY = "SELECT has_function_privilege(%s, %s, 'EXECUTE')"
+PROBE_MEMBERSHIP_QUERY = (
+    "SELECT count(*) FROM pg_auth_members AS m "
+    "JOIN pg_roles AS r ON r.oid = m.member WHERE r.rolname = %s"
+)
 DEFAULT_ACL_OBJECT_TYPES = ("r", "S", "f", "T", "n")
 ACL_ARGUMENT_ERROR = "invalid ACL reconcile arguments"
 
@@ -617,17 +621,23 @@ def make_default_acl_reconciler(role, object_type, before, after):
     return reconcile
 
 
-def make_function_privilege_reconciler(signature, roles, before, after):
+def make_function_privilege_reconciler(signature, roles, public_probe_role, before, after):
     """Return a reconcile function for a GRANT or REVOKE EXECUTE step.
 
     Aurora DSQL has no pg_proc, so the function ACL is read through
-    has_function_privilege for every role of roles (which must include a
-    role without grants that stands for PUBLIC). before and after are the
+    has_function_privilege for every role of roles. public_probe_role is one
+    of them: a role without grants that stands for PUBLIC. has_function_privilege
+    counts inherited privileges, so the probe role must be a member of no
+    role; a membership makes the result different. before and after are the
     frozensets of the roles that may execute before and after the step.
     """
     if type(signature) is not str or len(signature) == 0:
         raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
     if type(roles) is not tuple or len(roles) == 0:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    if public_probe_role not in roles:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    if public_probe_role in before or public_probe_role in after:
         raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
     for role in roles:
         if type(role) is not str or len(role) == 0:
@@ -638,6 +648,10 @@ def make_function_privilege_reconciler(signature, roles, before, after):
             raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
 
     def reconcile(cursor):
+        cursor.execute(PROBE_MEMBERSHIP_QUERY, (public_probe_role,))
+        rows = cursor.fetchall()
+        if len(rows) != 1 or rows[0][0] != 0:
+            return RECONCILE_DIFFERENT
         allowed = set()
         for role in roles:
             cursor.execute(FUNCTION_PRIVILEGE_QUERY, (role, signature))

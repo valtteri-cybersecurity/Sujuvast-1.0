@@ -5,6 +5,9 @@ connect function are replaced. The conditions are those of the security
 layer (DSQL Security Contract v2, administrator connection decision).
 """
 
+import hashlib
+import ssl
+
 import pytest
 
 from carelog.config.errors import CredentialError
@@ -62,12 +65,24 @@ class Recorder:
         return FakeConnection()
 
 
-@pytest.fixture
-def root_certificate(tmp_path):
-    path = tmp_path / "AmazonRootCA1.pem"
-    path.write_bytes(b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+TEST_CERTIFICATE = "-----BEGIN CERTIFICATE-----\nMIIBAAAA\n-----END CERTIFICATE-----\n"
+OTHER_CERTIFICATE = "-----BEGIN CERTIFICATE-----\nMIIBBBBB\n-----END CERTIFICATE-----\n"
+
+
+def write_certificate(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_text(text)
     path.chmod(0o600)
     return str(path)
+
+
+@pytest.fixture
+def root_certificate(tmp_path, monkeypatch):
+    # The real pin is the Amazon Root CA 1; these tests pin the stand-in
+    # certificate in the same way (SHA-256 of the DER form).
+    pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(TEST_CERTIFICATE)).hexdigest()
+    monkeypatch.setattr(dsql_admin_connection, "AMAZON_ROOT_CA_1_SHA256", pin)
+    return write_certificate(tmp_path, "AmazonRootCA1.pem", TEST_CERTIFICATE)
 
 
 @pytest.fixture
@@ -83,6 +98,7 @@ def operator_environ():
         "CARELOG_ENV": "development",
         dsql_admin_connection.APPROVED_CLUSTER_VARIABLE: CLUSTER_ID,
         dsql_admin_connection.APPROVED_ROLE_VARIABLE: OPERATOR_ROLE,
+        dsql_admin_connection.APPROVED_ACCOUNT_VARIABLE: "123456789012",
         "AWS_ACCESS_KEY_ID": ACCESS_KEY,
         "AWS_SECRET_ACCESS_KEY": SECRET_KEY,
         "AWS_SESSION_TOKEN": SESSION_TOKEN,
@@ -228,6 +244,7 @@ def test_an_unusable_root_certificate_is_refused(outside_pytest, path):
         "arn:aws:iam::123456789012:user/operator",
         "arn:aws:sts::123456789012:assumed-role/other-admin/session",
         "arn:aws:sts::123456789012:assumed-role/" + OPERATOR_ROLE + "/",
+        "arn:aws:sts::210987654321:assumed-role/" + OPERATOR_ROLE + "/operator-session",
         "not-an-arn",
     ],
 )
@@ -309,4 +326,56 @@ def test_the_connect_arguments_are_cleared_after_the_connect(root_certificate, o
     open_with(KeepingRecorder(), root_certificate)
 
     # The dictionary that held the token is empty after the call
+    assert kept == [{}]
+
+
+def test_the_real_pin_is_the_amazon_root_ca_1_fingerprint():
+    assert dsql_admin_connection.AMAZON_ROOT_CA_1_SHA256 == (
+        "8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e"
+    )
+
+
+def test_another_certificate_than_the_pinned_root_is_refused(
+    root_certificate, tmp_path, outside_pytest
+):
+    recorder = Recorder()
+    other = write_certificate(tmp_path, "other.pem", OTHER_CERTIFICATE)
+    both = write_certificate(tmp_path, "both.pem", TEST_CERTIFICATE + OTHER_CERTIFICATE)
+
+    for path in (other, both):
+        with pytest.raises(DsqlAdminRefusedError, match="root certificate"):
+            open_with(recorder, path)
+
+    assert recorder.identity_calls == []
+    assert recorder.connected == []
+
+
+@pytest.mark.parametrize("account", [None, "", "12345678901", "1234567890123", "12345678901a"])
+def test_an_invalid_approved_account_is_refused(root_certificate, outside_pytest, account):
+    recorder = Recorder()
+    environ = operator_environ()
+    if account is None:
+        del environ[dsql_admin_connection.APPROVED_ACCOUNT_VARIABLE]
+    else:
+        environ[dsql_admin_connection.APPROVED_ACCOUNT_VARIABLE] = account
+
+    with pytest.raises(DsqlAdminRefusedError, match="approved AWS account"):
+        open_with(recorder, root_certificate, environ=environ)
+
+    assert recorder.identity_calls == []
+    assert recorder.connected == []
+
+
+def test_the_arguments_are_cleared_when_the_connect_fails(root_certificate, outside_pytest):
+    kept = []
+
+    class FailingRecorder(Recorder):
+        def connector(self, arguments):
+            kept.append(arguments)
+            raise RuntimeError("connection failed")
+
+    with pytest.raises(RuntimeError):
+        open_with(FailingRecorder(), root_certificate)
+
+    # The token is gone from the dictionary although the connect failed
     assert kept == [{}]
