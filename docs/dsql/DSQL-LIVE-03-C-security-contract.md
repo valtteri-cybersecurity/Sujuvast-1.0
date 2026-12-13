@@ -562,6 +562,12 @@ on 769ac26.
 GO for production, one more round with a connection at least 45 minutes old
 (owner present against the CloudShell idle limit) is required.
 
+A's c7b6145 (phase 0 profileless CloudShell mode): GO for P1C once B's test
+run of `docs/dsql/phase0/tests` passes. An empty profile only with
+`--cloudshell` and `AWS_EXECUTION_ENV=CloudShell`; role credentials only in
+the child's environment; admin tokens 300 s, cached at most 240 s in memory;
+`--confirm-account` and the `/dsql-phase0/` ARN gate unchanged.
+
 ### 7.5.3 Digest constraints (security requirements for B's parity migration)
 
 | Requirement | Rule |
