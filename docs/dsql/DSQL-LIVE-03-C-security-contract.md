@@ -1,0 +1,257 @@
+# DSQL-LIVE-03 – Security layer: DSQL compatibility status and contract (agent C)
+
+Date 2026-12-13. Branch `feature/dsql-live-security`, base `development`
+`9053102`. Roles in this round: **A** = AWS, IAM, TLS, network, cost
+(`feature/dsql-live-integration`); **B** = database layer, migration driver,
+adapter, integration (`feature/dsql-live-database`); **C** = security layer.
+Earlier documents use A for the security agent: their "A" decisions are now C's.
+Nothing here was run against AWS. No migration, grant or AWS resource was
+changed. All gates stay closed.
+
+Evidence marks: **[IMPL]** in the code, **[PG]** shown on PostgreSQL by tests
+(CI or owner's host; not re-run in this sandbox), **[OFF]** offline tests in
+this sandbox, **[DSQL]** must be shown on the Aurora DSQL development cluster.
+
+## 1. Status of the security controls on DSQL
+
+| Control | Implemented | PostgreSQL | DSQL | Real DSQL blocker? |
+| --- | --- | --- | --- | --- |
+| C6 engine guard: protected writes, session transactions, rate-limit store refuse `dsql` before a connection | yes | [OFF] `test_engine_guard.py` | n/a (refusal) | no: it is the fail-closed gate |
+| C6 login read (`password_authentication._read_step`) | **this work** (aa901fb) | [OFF] | n/a | no |
+| C-09/C-12/C-13 timeout compensation (`set_config` of `statement_timeout`/`lock_timeout`) | no: refused on DSQL | [PG] | TO-01, TO-02 | **yes**: until a compensation is approved every authentication write, session and rate-limit call is 503 on DSQL |
+| F32 / C-17 capacity slot without `SKIP LOCKED` | **this work** (3f9b7a9) | race tests need a run | T-CON-04 | no longer in code; DSQL behaviour to verify |
+| F34 `users.updated_at` by column privilege | yes (3e58c38) | [PG] | T-PRIV-01 (column privileges) | yes if column privileges are absent (no table-wide UPDATE fallback) |
+| F36 bounded cleanup | batch size required (d943f5f) | [PG] | T-LIM-01 (do cascades count to 3,000?) | **yes** for MFA purge and session cleanup (fan-out); DSQL path refused by C6 today |
+| Activation verifier, SECURITY DEFINER, v025 matrix | yes (af97ed9) | [PG] | DF-01…DF-09, CT-01/02 | **yes**: validators read `pg_proc` etc., unavailable on DSQL |
+| NOINHERIT verifier login | yes (80bb1c7) | [PG] | PR-* (is NOINHERIT accepted and readable?) | unknown; every runtime membership is refused anyway (second layer) |
+| Column privileges (verifier, `created_by_user_id`, F34) | yes | [PG] | T-PRIV-01 | yes if absent |
+| Organization isolation (authorization, fences, AAD binding) | yes | [PG] | OC-03…OC-05, OC-08…OC-12 | no new mechanism; relies on "two writers that must not both commit write one common row" |
+| User and organization fences under OCC | yes | [PG] | OC-* | verification only |
+| Optimistic concurrency, retry, commit unknown (C5) | yes | [PG] | OC-01/02 (40001 incl. OC000/OC001) | no |
+| Session revocation (application sessions) | yes | [PG] | snapshot read, OC-* | no |
+| C-15 lock-down of an open compromised DB connection | runbook only | [PG] NOLOGIN + terminate | RV-01…RV-10, RV-12 | **BLOCKER** (production) |
+| Token transport (C-10, raw tokens to definer functions) | PG settings only | [PG] | TT-01 | yes: refused on DSQL (settings differ); needs the DSQL profile (L5) |
+| Digest lookups and UNIQUE (`bytea` not indexable) | PG only | [PG] | DG-01…DG-06 | yes: parity migration of B (hex columns) |
+| Email key (C-08) | PG expression index | [PG] | DG-04/05 | yes: B's parity migration |
+| Note history, `created_by` immutability (triggers) | PG triggers | [PG] | T-AUD-01 | yes: definer `edit_visit_note` and column grants (B parity migration, C body review) |
+| Last-admin advisory lock | dead code (`lock_user_administration.py`, no caller) | — | — | no |
+| Runtime roles vs IAM identities (C9, C4) | C4 static import test | [OFF] | T-ROLE-03 | mapping is A's work |
+| Key management, AAD v2, KMS context | yes, v2 write gate closed | [OFF] | real KMS (costs money, approval) | no: DB-independent |
+
+## 2. Changes in this work
+
+1. **3f9b7a9 F32.** `acquire_capacity_slot` reads the free slots (at most
+   `max_slots`) and tries them in an order from `secrets`, each with one
+   conditional `UPDATE … WHERE pool, slot_number, slot_number <= max_slots,
+   (lease_id IS NULL OR expires_at <= now) RETURNING`. No `FOR UPDATE`,
+   `SKIP LOCKED` or `NOWAIT`. At most `max_slots + 1` statements. PostgreSQL:
+   a concurrent taker waits within the store's lock timeout (2 s) and then
+   matches no row; DSQL: the second committer gets 40001 (certain rollback,
+   `StoreConflictError`). Behaviour change on PostgreSQL: a reservation during
+   an open release waits at most its lock timeout and is refused as
+   unavailable (was: capacity full). Both refuse and write nothing.
+   `test_reservation_during_an_open_release…` asserts the new refusal; all
+   other race tests are unchanged.
+2. **aa901fb C6.** The login read opened its own connection and armed
+   `statement_timeout` outside the three guarded runners. It now refuses a
+   non-PostgreSQL or unreadable engine before any connection. All four
+   runners are covered by `tests/test_engine_guard.py`.
+
+Direct reads of the business services (`get_postgres_connection()` +
+`authorize_read`) arm no timeout and are not gated; they are snapshot reads and
+safe on DSQL once the schema exists. `local_runtime`, the operator CLI and
+lifecycle maintenance connect with a password user override, which
+`get_postgres_connection` refuses on DSQL (fail closed).
+
+## 3. DSQL Security Contract v2 (C → B)
+
+Supersedes contract v1.1 where they differ. Each item has an acceptance test
+that B adds or keeps green.
+
+### 3.1 Connection
+
+| # | Requirement | Acceptance |
+| --- | --- | --- |
+| S1 | `get_postgres_connection()` stays the only runtime way to connect. `open_database_connection(settings, …)` (61181e7) may be called only by `postgres_connection` and `devtools/dsql_live_smoke.py`. | static test: no other module under `carelog/` or `devtools/` calls it |
+| S2 | C2 unchanged: `verify-full`, pinned root file, TLS ≥ 1.2, `gssencmode=disable`, no fallback; `open_database_connection` re-checks host form and root file for a hand-built settings object, or S1 holds. | existing TLS tests + a hand-built settings test |
+| S3 | C3 unchanged: one token per connection, ≤ 15 min, password keyword only, never logged. A long-running process renews **credentials** (role session) but never caches a **token**; the renewing source must be the runtime role and nothing else (STS identity check as in the smoke tool). | provider tests; no token in repr/log |
+| S4 | Connection lifetime ≤ the DSQL limit (60 min); no pool reuses a connection across organizations or capabilities. Lambda: one connection per unit of work, as today. | design review |
+| S5 | `-c timezone=UTC`: if DSQL refuses it the connection fails closed; never drop it silently. | P1 connect result |
+
+### 3.2 Transactions, retry and commit
+
+| # | Requirement | Acceptance |
+| --- | --- | --- |
+| S6 | One unit of work per transaction, non-autocommit, `authorize_write`/`authorize_read` first in every attempt (N1 kept). | existing N1 tests |
+| S7 | Retry only a certain rollback (40001 incl. OC000/OC001, 40P01; XX000 only before COMMIT) from BEGIN on a new connection; bounded attempts within the operation budget. | 40001 injected at a statement and at COMMIT |
+| S8 | Any other COMMIT failure (also class 08, missing SQLSTATE) is "outcome unknown": never retried, no secret returned, no side effect. | existing outcome tests |
+| S9 | 54000 (3,000 rows / 10 MiB / 300 s) is deterministic: fail, never retry. | unit test of the classifier |
+| S10 | Invariant rule under OCC: two transactions that must not both commit write at least one common row (guard, organization, account or membership fence). Any new writer of evidence rows names its common row in review. | OC-03…OC-05, OC-08…OC-12 |
+| S11 | No `SKIP LOCKED`, `NOWAIT`, advisory lock or `SET TRANSACTION` in runtime SQL (F8 via psycopg attributes). | static scan test (C will add it with B's F8) |
+
+### 3.3 Timeouts (C-09, C-12, C-13) – decision tree, after TO-01/TO-02
+
+The C6 guard stays until one of these is approved by C and the owner:
+
+| TO-01 result for `set_config(…, true)` | Compensation | Gate |
+| --- | --- | --- |
+| accepted **with** effect (a 57014 is raised) | helpers unchanged on both engines | C opens C6 for `dsql` in development only |
+| refused (error) | on `dsql` the helpers send nothing and raise nothing; the runner keeps the budget checks before every statement and COMMIT, and closes the connection at the deadline (client-side bound); DSQL 300 s transaction limit as the server bound; `lock_timeout` not needed (no waits) | needs T-LIM-02 (disconnect aborts the transaction) |
+| accepted **without** effect | treated as "refused": the helper must not send it, so no false assurance | same as above |
+
+Never: a helper that silently turns into a no-op without this decision; a
+guard that relies on the server refusing `set_config`.
+
+### 3.4 IAM and database roles
+
+| # | Requirement |
+| --- | --- |
+| S12 | One database role per capability, mapped 1:1 to one IAM role used by one workload; no `SET ROLE`, no membership of any runtime role; `admin` only for bootstrap and break-glass. |
+| S13 | Definer and table owner roles have **no** IAM mapping (cannot connect); proven from `sys.iam_pg_role_mappings` (DF-03). |
+| S14 | No runtime role is a member of `pg_dsql_audit_admin`; `dsql_audit.log_parameter` off and not changeable by runtime (TT-01). |
+| S15 | Runtime roles stay **unmapped** until the DSQL validator has passed on that cluster (no PUBLIC EXECUTE window, ARCH-01 5.3 item 3). |
+| S16 | The development smoke roles (`carelog_app`, `carelog_migrator` on `live_smoke`) must be removed, or `live_smoke` dropped, before the business baseline is applied to the same cluster; otherwise the exact privilege check fails (fail closed, but noisy). Preferred: name them `carelog_smoke_*`. |
+
+### 3.5 Migrations and baseline
+
+| # | Requirement |
+| --- | --- |
+| S17 | PostgreSQL migrations never run on DSQL. The DSQL baseline is generated from the PostgreSQL head after the parity migration, one DDL per transaction, grants last. |
+| S18 | v026 (profile type) and v027 (alias storage) stay unregistered; AAD v2 write gate and alias activation stay closed. Any registration, grant or body change of a definer function needs C's review and the owner's approval. |
+| S19 | Parity migration: hex digest columns with plain UNIQUE; `users.email_key`; `bigint` definer signatures; `edit_visit_note` definer with the business UPDATE revoked in the same migration; column grants without `created_by_user_id`; no table-wide UPDATE on `users` as a fallback for column privileges. |
+| S20 | Every new sequence privilege is an explicit matrix entry (USAGE only, one sequence, one login); never UPDATE or ALL SEQUENCES. |
+
+### 3.6 Fail-closed gates (must stay closed until the named evidence)
+
+| Gate | Opens only after |
+| --- | --- |
+| `DSQL_PRODUCTION_ENABLED = False` | release gate; C-15 decision |
+| `DSQL_RUNTIME_PROVIDER_ENABLED = False` | C6 compensation (3.3) approved |
+| C6 engine guard (4 runners) | TO-01/TO-02 + 3.3 decision |
+| Token transport on DSQL | TT-01 + C's DSQL profile (L5) |
+| Startup validators on DSQL | CT-01/02, DF-* + C's DSQL validator (L6) |
+| `envelope.ORGANIZATION_SEALING_ENABLED = False` | DR v2 and the conditions of the AAD v2 decision |
+| `PRODUCTION_APPROVED_ROOT_FINGERPRINTS = frozenset()` | release gate |
+
+### 3.7 Testable invariants (B keeps them green; C reviews)
+
+1. No protected write, session transaction, rate-limit call or login read
+   opens a connection on `dsql` while C6 is closed.
+2. No runtime role holds a privilege outside its matrix; exact checks refuse
+   additions.
+3. Two concurrent capacity reservations never hold one slot (F32), on both
+   engines.
+4. A retried unit reruns authorization; an unknown commit is never retried.
+5. A consumed single-use token can never be consumed again (UNIQUE marker),
+   with 23505 or 40001 both meaning "refused, nothing written".
+6. No token, SQL text, parameter or driver message in logs or API errors.
+7. No transaction of cleanup changes more than 3,000 rows including
+   cascades (F36), once T-LIM-01 is known.
+
+## 4. Requirements for A (IAM and AWS)
+
+1. Runtime and migrator IAM roles: permissions boundary allowing only
+   `dsql:DbConnect` on the one cluster ARN, explicit deny of
+   `dsql:DbConnectAdmin` (as in `docs/dsql/live/iam/boundary.json`). Keep it.
+2. `DbConnectAdmin` only for the owner's bootstrap/break-glass identity; never
+   for a workload. No access keys; role sessions ≤ 1 h.
+3. One IAM role per database capability before any business capability is
+   mapped (C9); `AWS IAM GRANT` mappings only after the validator passes (S15).
+4. Revocation runbook for C-15 (in this order): IAM explicit deny on the role,
+   `AWS IAM REVOKE`, `REVOKE` of all privileges and memberships, `REVOKE USAGE`
+   on the schema, application kill switch (once implemented). Record the time of
+   each step for the RV probes.
+5. No customer managed KMS key, CloudTrail data events, paid log delivery or
+   second cluster without the owner's approval (zero-cost rule 17.16 / A's
+   15 USD limit).
+6. Network: fix outbound TCP 5432 only; never open inbound ports or disable a
+   firewall.
+7. KMS (DSQL-COST-01): see section 7.
+
+## 5. Phase 0 probes on the persistent development cluster
+
+The phase 0 tools (`docs/dsql/phase0`) were written for a cluster that exists
+only for the tests. On the persistent cluster `sujuvast-dev`:
+
+| Item | Finding | Required |
+| --- | --- | --- |
+| P7 teardown | `probe_teardown` removes probe objects only, but the ledger and the plan end with "the operator deletes the cluster" | **never delete `sujuvast-dev`** (deletion protection on); P7 = probe objects and probe IAM mappings only |
+| Cluster-wide DDL | some probes change `ALTER DEFAULT PRIVILEGES` (`allow_cluster_wide_ddl`) | run with it off, or only before any non-probe schema exists; record and undo |
+| Cost gate | T = whole cluster use assumes a probe-only cluster | no smoke runs or other use during a probe phase, else T is overstated (safe direction) |
+| IAM roles | probes expect `/dsql-phase0/` roles (runtime-a, runtime-b, owner-probe) | A creates them under the same boundary, or the probe config maps them to `/sujuvast-dev/` roles; never to `carelog_app` |
+| Data | synthetic only | unchanged |
+
+Minimum coordinated cloud set for the security decisions (not the full suite;
+each phase approved separately): TT-01, TO-01, TO-02, PR-01…05, CT-01/02,
+DF-01…09, DG-01/02/04/05/06, OC-01/02/08…12, T-CON-04 (F32),
+T-LIM-01 (cascade count, reduced size), RV-01…06, RV-08…10, RV-12.
+Precondition today: outbound 5432 from the owner's network (A section 5).
+
+## 6. Preliminary review of A's commits (61181e7, eb592bf)
+
+| Sev. | Finding | Fix |
+| --- | --- | --- |
+| MEDIUM | `open_database_connection(settings)` is a new public entry that accepts a hand-built settings object; the host and root file are not re-checked for such an object | S1 static test, or re-check in the function |
+| LOW | smoke DB roles reuse the capability name `carelog_app` with privileges on `live_smoke` | S16 |
+| LOW | long-running backend: env credentials are not renewed | S3 renewing source, runtime role only |
+| INFO | gates (approval flag, development mode, approved cluster id, runtime identity, not under pytest), tests refuse `*.on.aws` hosts, no token on a command line | good |
+
+Full review of B's integration follows when B reports it ready.
+
+## 7. DSQL-COST-01: security review of key cost optimizations
+
+KEK count (one KMS key per purpose, purposes never merged for cost):
+
+| Purpose | KEK | When |
+| --- | --- | --- |
+| `business-field` | 1 | 1.0 |
+| `authenticator-seed` | 1 | 1.0 |
+| `recovery-code-digest` (HMAC key, wrapped) | 1 | 1.0 |
+| `alias-lookup-digest` | 1 | only when alias encryption is activated (owner approval) |
+
+Minimum safe in production: **3**, later 4. Development and staging use their
+own registries; never production keys.
+
+| Optimization | Verdict | Conditions / reason |
+| --- | --- | --- |
+| Decrypt only the fields a view needs; pagination; numeric reports (OPT-02/04/05) | allowed | less plaintext in memory |
+| Open one envelope once per request (OPT-03) | allowed with conditions | lifetime = the request; keyed by the full AAD identity (organization, purpose, field, record, revision, version); never across organizations or requests; same fail-closed result as KMS |
+| Batch decrypt within a request | allowed with conditions | KMS has no batch Decrypt: it means fewer calls through OPT-02/03/05; parallelism bounded (Denial of Wallet, OPT-10) |
+| Grouped envelope for fields always read together (OPT-11) | allowed with conditions | one DEK still seals one message; new AAD field ids; ADR and owner approval |
+| DEK cache across requests (OPT-08) | **forbidden** in 1.0 | keys of many organizations in one process, revocation delay, no reliable wipe in Python |
+| Per-organization branch key, hierarchical keyring (OPT-07) | allowed with conditions, 2.0 | ADR first; organization-specific; business purposes only (never authenticator-seed or recovery-code-digest); TTL ≤ 5 min, ≤ 1,000 uses per entry, ≤ 64 entries per process; invalidated on key state change, rotation and process restart; KMS unavailable = refuse |
+| One DEK for many values or records | **forbidden** | one DEK, one message (`aead.py`) |
+| One DEK or KEK shared by organizations | **forbidden** | removes the organization binding |
+| Merging purposes into fewer KEKs | **forbidden** | purpose separation |
+| Local DEK generation + KMS Encrypt instead of GenerateDataKey | allowed, no saving | CSPRNG (`secrets`); still one KMS call |
+| Application epoch rotation instead of KMS automatic rotation (OPT-12) | allowed with conditions | rotation requirement unchanged; rewrap verified by an independent Decrypt |
+| Alias in plaintext to save calls | not a cost decision | privacy decision only |
+| Recalculating the blind index on read | not done (1.0 decision) | offline consistency check instead |
+
+Cache model approved for 1.0: **no cross-request cache** (TTL 0); reuse only
+inside one request under the OPT-03 conditions.
+
+## 8. Findings
+
+| Sev. | Id | Finding | State |
+| --- | --- | --- | --- |
+| CRITICAL | C-15 | an open compromised DB connection cannot be terminated; IAM revoke affects new connections; window ≤ 60 min (connection and propagation limit) | BLOCKER for production; RV probes + kill switch (F31, migration, approval) |
+| HIGH | C-12/13 | no timeout compensation on DSQL; C6 refuses all authentication writes there | open; decision tree 3.3 after TO-01/02 |
+| HIGH | L6 | startup validators read `pg_proc`, `pg_trigger`, `pg_sequences`; no DSQL validator | open; CT-01/02, DF-* |
+| HIGH | F36 | MFA purge and session cleanup can exceed 3,000 rows through cascades; child-first deletion needs DELETE on child tables for maintenance logins (approval) | open; refused on DSQL by C6 today |
+| HIGH | DG | `bytea` UNIQUE digests not indexable on DSQL | B parity migration |
+| MEDIUM | C-10 | token transport has no DSQL profile | refused on DSQL; TT-01 |
+| MEDIUM | F34/C-16 | column privileges on DSQL unverified | T-PRIV-01 |
+| MEDIUM | S1 | `open_database_connection` public entry | B/A |
+| MEDIUM | — | `visits.client_id`/`trips.client_id` table-wide UPDATE (AAD v2 note) | restricting needs approval |
+| LOW | F32 | PostgreSQL: reservation waits ≤ lock timeout for a locked slot | accepted (bounded, fail closed) |
+| LOW | S16 | smoke roles named like capabilities | A/B |
+| LOW | — | `lock_user_administration.py` (advisory lock) is dead code | remove later |
+
+## 9. Verdict
+
+- **DSQL development use: CONDITIONAL GO** for the smoke tool and the approved
+  phase 0 probes with synthetic data on `sujuvast-dev`. **NO-GO** for running the
+  application's authentication, session, rate-limit or protected-write paths on
+  DSQL: they fail closed (C6) until section 3.3 is decided.
+- **DSQL production readiness: NO-GO** (C-15, C-12/13, L6, F36, DG, C-10).
