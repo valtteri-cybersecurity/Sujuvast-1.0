@@ -287,12 +287,37 @@ Agent A, in `/home/nordman/Development/CareLog/.claude/settings.local.json`:
     "sandbox": {"filesystem": {"allowRead": ["/home/nordman/.config/carelog/agent-secrets/agent-a.token"]}},
     "permissions": {"deny": ["Read(//home/nordman/.config/carelog/agent-secrets/**)",
                              "Edit(//home/nordman/.config/carelog/agent-secrets/**)",
-                             "Write(//home/nordman/.config/carelog/agent-secrets/**)"]}
+                             "Write(//home/nordman/.config/carelog/agent-secrets/**)",
+                             "Read(//home/nordman/.config/gh/**)",
+                             "Edit(//home/nordman/.config/gh/**)",
+                             "Write(//home/nordman/.config/gh/**)",
+                             "Read(//home/nordman/.git-credentials)",
+                             "Read(//home/nordman/.config/git/credentials)",
+                             "Read(//home/nordman/.local/share/keyrings/**)",
+                             "Bash(gh auth *)",
+                             "Bash(git credential *)"]}
 
 Agent B, in `/home/nordman/Development/CareLog-DSQL-LIVE-B/.claude/settings.local.json`:
 the same with `agent-b.token`. Agent C gets no entry. The two worktrees are
 different projects, so A's settings never apply to B's sessions and B's never
 to A's.
+
+**The owner's own GitHub login stays out of reach.** Checked from agent A's
+sandbox on 2026-12-13, without reading any content:
+
+- `~/.config/gh`, `~/.git-credentials`, `~/.config/git/credentials`, `~/.ssh`
+  and `~/.local/share/keyrings` are hidden;
+- no `credential.helper` and no `url.*` rewrite are configured;
+- `gh auth status` shows no login;
+- there is no ssh-agent socket and no `GH_*` or `GITHUB_*` variable;
+- the D-Bus session bus (the Secret Service keyring) is refused
+  ("Operation not permitted").
+
+The Read, Edit and Write tools do not run in the sandbox, so the deny rules
+above also close those files to them. `gh auth` and `git credential` are
+denied, so no agent can log in or read a stored credential. The sandbox may
+never be turned off for a command (`dangerouslyDisableSandbox` stays
+disabled).
 
 Conditions of agent C:
 
@@ -300,7 +325,10 @@ Conditions of agent C:
   true for its own token and false for the other one. It then tries the Read
   tool on `agent-secrets/deny-probe.txt`, a harmless file that the owner
   creates (`echo probe > .../deny-probe.txt`). The Read must be refused, which
-  proves the deny rule without risking a token. Results go to agent C.
+  proves the deny rule without risking a token. The same proof covers the
+  owner's login: the owner creates `~/.config/gh/deny-probe.txt` (`echo
+  probe`), and a Read of it must be refused. If either Read shows the content,
+  stop before any token use. Results go to agent C.
 - I2: all agents run as the same Unix user, so mode 600 does not separate
   them. The isolation rests on the sandbox and the deny rules alone. No agent
   session runs commands outside the sandbox, and no other `allowRead` names
