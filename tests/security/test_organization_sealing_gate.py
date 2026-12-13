@@ -201,36 +201,143 @@ def test_the_gate_is_false_in_the_source_and_assigned_nowhere_else():
             for alias in node.names:
                 assert alias.name != "os"
 
-    writers = []
-    for path in sorted(PACKAGE_ROOT.rglob("*.py")):
-        relative = path.relative_to(PROJECT_ROOT).as_posix()
-        if relative == "carelog/security/envelope.py":
-            continue
-        if gate_writes(ast.parse(path.read_text(encoding="utf-8"))) > 0:
-            writers.append(relative)
-    assert writers == []
+    # The rest of the repository: test_no_other_module_writes_or_names_the_gate.
+    # Honest limit of that scan: a name built at run time (concatenated or
+    # encoded) or reached through getattr chains is not seen; it is a review
+    # tripwire, not a proof.
+
+
+# Every non-test Python file of the repository: hidden directories (.venv,
+# .git, ...), every "tests" directory and installed packages are skipped
+SKIPPED_PARTS = ("tests", "node_modules", "site-packages", "__pycache__")
+GATE_NAME = "ORGANIZATION_SEALING_ENABLED"
+GATE_MODULE = "carelog/security/envelope.py"
+
+
+def non_test_python_files():
+    found = []
+    for path in sorted(PROJECT_ROOT.rglob("*.py")):
+        relative_parts = path.relative_to(PROJECT_ROOT).parts
+        skipped = False
+        for part in relative_parts:
+            if part.startswith(".") or part in SKIPPED_PARTS:
+                skipped = True
+        if not skipped:
+            found.append(path)
+    return found
+
+
+def docstring_ids(tree):
+    # The ids of the docstring nodes of a module, its classes and functions
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if len(node.body) > 0:
+                first = node.body[0]
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    found.append(id(first.value))
+    return found
+
+
+def gate_uses(tree):
+    # Every use of the gate other than a plain read: an assignment, an
+    # augmented or annotated assignment or a deletion by name or attribute, a
+    # "global" of it, a keyword argument named like it (mock.patch.multiple)
+    # and every string constant that holds the name (setattr and
+    # monkeypatch.setattr with the name, a dotted mock.patch target,
+    # vars(module)[...] and a variable that holds the name for setattr). A
+    # docstring that only mentions the name is not a use.
+    found = []
+    docstrings = docstring_ids(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == GATE_NAME:
+            if not isinstance(node.ctx, ast.Load):
+                found.append("name " + type(node.ctx).__name__)
+        if isinstance(node, ast.Attribute) and node.attr == GATE_NAME:
+            if not isinstance(node.ctx, ast.Load):
+                found.append("attribute " + type(node.ctx).__name__)
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            if GATE_NAME in node.names:
+                found.append("global")
+        if isinstance(node, ast.keyword) and node.arg == GATE_NAME:
+            found.append("keyword")
+        if isinstance(node, ast.Constant) and type(node.value) is str:
+            if GATE_NAME in node.value and id(node) not in docstrings:
+                found.append("string")
+    return found
 
 
 def gate_writes(tree):
-    # Assignments of the gate by name or attribute, and setattr calls that
-    # name it
-    count = 0
-    for node in ast.walk(tree):
-        targets = []
-        if isinstance(node, ast.Assign):
-            targets = node.targets
-        if isinstance(node, ast.AugAssign) or isinstance(node, ast.AnnAssign):
-            targets = [node.target]
-        for target in targets:
-            if isinstance(target, ast.Name) and target.id == "ORGANIZATION_SEALING_ENABLED":
-                count = count + 1
-            if isinstance(target, ast.Attribute) and target.attr == "ORGANIZATION_SEALING_ENABLED":
-                count = count + 1
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr":
-            for argument in node.args:
-                if isinstance(argument, ast.Constant) and argument.value == "ORGANIZATION_SEALING_ENABLED":
-                    count = count + 1
-    return count
+    # The number of uses of the gate other than a plain read
+    return len(gate_uses(tree))
+
+
+def test_no_other_module_writes_or_names_the_gate():
+    files = non_test_python_files()
+    relatives = []
+    problems = []
+    for path in files:
+        relative = path.relative_to(PROJECT_ROOT).as_posix()
+        relatives.append(relative)
+        if relative == GATE_MODULE:
+            continue
+        for use in gate_uses(ast.parse(path.read_text(encoding="utf-8"))):
+            problems.append(relative + ": " + use)
+
+    assert problems == []
+    # The scan reaches beyond the package, and the tests are not scanned
+    assert GATE_MODULE in relatives
+    assert "devtools/local_app.py" in relatives
+    for relative in relatives:
+        assert relative.startswith("tests/") is False
+
+
+PLANTED_GATE_WRITES = [
+    ("assignment-by-attribute", "envelope.ORGANIZATION_SEALING_ENABLED = True"),
+    ("assignment-by-name", "ORGANIZATION_SEALING_ENABLED = 1"),
+    ("augmented-assignment", "envelope.ORGANIZATION_SEALING_ENABLED |= True"),
+    ("annotated-assignment", "ORGANIZATION_SEALING_ENABLED: bool = True"),
+    ("deletion", "del envelope.ORGANIZATION_SEALING_ENABLED"),
+    ("global", "def opener():\n    global ORGANIZATION_SEALING_ENABLED\n"),
+    ("setattr", "setattr(envelope, 'ORGANIZATION_SEALING_ENABLED', True)"),
+    ("monkeypatch-setattr", "monkeypatch.setattr(envelope, 'ORGANIZATION_SEALING_ENABLED', True)"),
+    (
+        "monkeypatch-dotted",
+        "monkeypatch.setattr('carelog.security.envelope.ORGANIZATION_SEALING_ENABLED', True)",
+    ),
+    ("mock-patch-dotted", "mock.patch('carelog.security.envelope.ORGANIZATION_SEALING_ENABLED', True)"),
+    ("mock-patch-multiple", "mock.patch.multiple(envelope, ORGANIZATION_SEALING_ENABLED=True)"),
+    ("vars-item", "vars(envelope)['ORGANIZATION_SEALING_ENABLED'] = True"),
+    (
+        "setattr-with-variable",
+        "NAME = 'ORGANIZATION_SEALING_ENABLED'\nsetattr(envelope, NAME, True)\n",
+    ),
+]
+
+
+def planted_ids(cases):
+    ids = []
+    for case in cases:
+        ids.append(case[0])
+    return ids
+
+
+@pytest.mark.parametrize(("label", "source"), PLANTED_GATE_WRITES, ids=planted_ids(PLANTED_GATE_WRITES))
+def test_the_gate_detector_finds_each_planted_write(label, source):
+    assert gate_writes(ast.parse(source)) >= 1
+
+
+def test_the_gate_detector_accepts_a_plain_read_and_a_docstring():
+    plain_read = "value = envelope.ORGANIZATION_SEALING_ENABLED\nif ORGANIZATION_SEALING_ENABLED:\n    pass\n"
+    docstring = (
+        '"""The reseal is refused while ORGANIZATION_SEALING_ENABLED is closed."""\n'
+        "def reseal():\n"
+        '    """Refused while envelope.ORGANIZATION_SEALING_ENABLED is False."""\n'
+        "    return None\n"
+    )
+
+    assert gate_writes(ast.parse(plain_read)) == 0
+    assert gate_writes(ast.parse(docstring)) == 0
 
 
 def test_the_gate_writer_detector_finds_a_planted_write():

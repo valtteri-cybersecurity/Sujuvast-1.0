@@ -31,6 +31,7 @@ from carelog.security.dev_keyring import DevKeyring
 from carelog.security.envelope_verifier import EnvelopeVerifier
 from carelog.security.errors import EncryptedDataError
 from tests.security import test_kms_key_provider as kms_support
+from tests.security import test_organization_sealing_gate as gate_support
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_ROOT = PROJECT_ROOT / "carelog"
@@ -1385,6 +1386,98 @@ def test_the_organization_tripwire_finds_a_new_caller(tmp_path):
 
     assert name_users(source, "seal_organization_field") is True
     assert seal_field_users(source) is False
+
+
+# Exact allow-lists of the version 2 building blocks, over every non-test
+# Python file of the repository (the same listing as the gate tripwire).
+# AAD_VERSION_2 is used only where it is defined: envelope.py writes version 2
+# through its own ORGANIZATION_ENVELOPE_AAD_VERSION. A "def" is not a use for
+# name_users, so the defining module aad.py of build_organization_field_aad is
+# not in its list (the definition is checked separately).
+VERSION_2_NAME_USERS = {
+    "build_organization_field_aad": ["carelog/security/envelope.py"],
+    "AAD_VERSION_2": ["carelog/security/aad.py"],
+    "ORGANIZATION_ENVELOPE_AAD_VERSION": [
+        "carelog/security/envelope.py",
+        "carelog/security/key_rotation.py",
+    ],
+}
+# The only module that calls EncryptedEnvelope(...) today. The rewrap of
+# key_rotation.py makes its new envelope with dataclasses.replace of the stored
+# one (same version, DEK id and payload), which is not a construction call;
+# the other modules only name the class for type checks.
+ENVELOPE_CONSTRUCTORS = ["carelog/security/envelope.py"]
+
+
+def constructs_envelope(path):
+    # True when the module calls EncryptedEnvelope(...) by name or attribute
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name) and node.func.id == "EncryptedEnvelope":
+            return True
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "EncryptedEnvelope":
+            return True
+    return False
+
+
+@pytest.mark.parametrize("wanted", sorted(VERSION_2_NAME_USERS.keys()))
+def test_the_version_2_building_blocks_are_used_only_where_allowed(wanted):
+    users = []
+    for path in gate_support.non_test_python_files():
+        if name_users(path, wanted):
+            users.append(path.relative_to(PROJECT_ROOT).as_posix())
+
+    assert users == VERSION_2_NAME_USERS[wanted]
+
+
+def test_build_organization_field_aad_is_defined_in_aad_only():
+    defining = []
+    for path in gate_support.non_test_python_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name == "build_organization_field_aad":
+                    defining.append(path.relative_to(PROJECT_ROOT).as_posix())
+
+    assert defining == ["carelog/security/aad.py"]
+
+
+def test_only_the_envelope_module_constructs_an_envelope():
+    constructors = []
+    for path in gate_support.non_test_python_files():
+        if constructs_envelope(path):
+            constructors.append(path.relative_to(PROJECT_ROOT).as_posix())
+
+    assert constructors == ENVELOPE_CONSTRUCTORS
+
+
+def test_the_version_2_tripwires_find_a_planted_caller(tmp_path):
+    source = tmp_path / "new_business_code.py"
+    source.write_text(
+        "from carelog.security import aad\n"
+        "from carelog.security import envelope\n"
+        "from carelog.security.envelope import ORGANIZATION_ENVELOPE_AAD_VERSION\n"
+        "def forge(values):\n"
+        "    header = aad.build_organization_field_aad(**values)\n"
+        "    version = aad.AAD_VERSION_2\n"
+        "    return envelope.EncryptedEnvelope(aad_version=version, **values)\n",
+        encoding="utf-8",
+    )
+
+    for wanted in VERSION_2_NAME_USERS:
+        assert name_users(source, wanted) is True
+    assert constructs_envelope(source) is True
+
+    plain = tmp_path / "type_check_only.py"
+    plain.write_text(
+        "from carelog.security.envelope import EncryptedEnvelope\n"
+        "def check(value):\n"
+        "    return type(value) is EncryptedEnvelope\n",
+        encoding="utf-8",
+    )
+    assert constructs_envelope(plain) is False
 
 
 def test_the_tripwire_finds_a_new_caller(tmp_path):
