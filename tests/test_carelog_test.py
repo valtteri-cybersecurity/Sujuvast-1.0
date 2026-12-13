@@ -620,3 +620,30 @@ def test_server_commands_refuse_root(root, home, monkeypatch, capsys, action):
     assert "must not run as root" in capsys.readouterr().err
     assert system.commands == []
     assert path.read_bytes() == content
+
+
+def test_every_worktree_has_its_own_port_and_container():
+    # Two worktrees must never share a disposable test server, and none may
+    # use the real CareLog database port.
+    ports = set()
+    containers = set()
+    worktrees = set()
+    for name in carelog_test.ENVIRONMENTS:
+        environment = carelog_test.ENVIRONMENTS[name]
+        assert environment["port"] not in ports
+        assert environment["container"] not in containers
+        assert environment["worktree"] not in worktrees
+        ports.add(environment["port"])
+        containers.add(environment["container"])
+        worktrees.add(environment["worktree"])
+
+    assert 5433 not in ports
+    carelog_test.check_environment_table()
+
+
+def test_the_dsql_live_b_worktree_has_its_own_test_server(tmp_path):
+    root = tmp_path / "CareLog-DSQL-LIVE-B"
+    root.mkdir()
+
+    assert carelog_test.worktree_environment(root) == "live-b"
+    assert carelog_test.ENVIRONMENTS["live-b"]["port"] == 5437
