@@ -112,6 +112,7 @@ while [ "$#" -gt 0 ]; do
     *"sys.iam_pg_role_mappings WHERE pg_role_name = 'carelog_app'"*)
       if [ -f "${STUB_STATE}/mapped" ]; then echo "1"; else echo "0"; fi ;;
     *"pg_get_userbyid"*) echo "carelog_migrator" ;;
+    *"has_schema_privilege('carelog_migrator', 'live_smoke', 'CREATE')"*) echo "t/f" ;;
     *"has_table_privilege('carelog_app', 'live_smoke.smoke_items', 'SELECT')"*)
       if [ -f "${STUB_STATE}/revoked" ]; then echo "f/t/t/t/f"; else echo "t/t/t/t/f"; fi ;;
     "SELECT 1") echo "1" ;;

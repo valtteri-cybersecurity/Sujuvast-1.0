@@ -633,13 +633,16 @@ cmd_bootstrap_db() {
 state_check_report() {
   # $1 admin token. Read-only catalog queries; prints the facts and returns 1
   # when the state differs from what bootstrap-db made.
-  local token="$1" mappings owner privileges status=0
+  local token="$1" mappings owner privileges schema_create status=0
   mappings="$(run_sql admin "${token}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE (pg_role_name = '${RUNTIME_DB_ROLE}' AND arn = '${RUNTIME_ROLE_ARN}') OR (pg_role_name = '${MIGRATOR_DB_ROLE}' AND arn = '${MIGRATOR_ROLE_ARN}')")"
   owner="$(run_sql admin "${token}" "SELECT pg_get_userbyid(c.relowner) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '${SMOKE_SCHEMA}' AND c.relname = 'smoke_items'")"
   privileges="$(run_sql admin "${token}" "SELECT has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'SELECT') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'INSERT') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'UPDATE') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'DELETE') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'TRUNCATE')")"
+  # Agent B: the migrator needs CREATE on the schema (live04 B-DDL, B-DG); the runtime never.
+  schema_create="$(run_sql admin "${token}" "SELECT has_schema_privilege('${MIGRATOR_DB_ROLE}', '${SMOKE_SCHEMA}', 'CREATE') || '/' || has_schema_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}', 'CREATE')")"
   if [ "${mappings}" = "2" ]; then result "STATE-MAP" "PASS" "both IAM mappings present"; else result "STATE-MAP" "FAIL" "${mappings} of 2 mappings"; status=1; fi
   if [ "${owner}" = "${MIGRATOR_DB_ROLE}" ]; then result "STATE-OWNER" "PASS" "smoke_items owned by ${owner}"; else result "STATE-OWNER" "FAIL" "owner=${owner:-none}"; status=1; fi
   if [ "${privileges}" = "t/t/t/t/f" ]; then result "STATE-PRIV" "PASS" "runtime S/I/U/D/T=${privileges}"; else result "STATE-PRIV" "FAIL" "runtime S/I/U/D/T=${privileges} (expected t/t/t/t/f)"; status=1; fi
+  if [ "${schema_create}" = "t/f" ]; then result "STATE-SCHEMA" "PASS" "CREATE on ${SMOKE_SCHEMA}: migrator/runtime=${schema_create}"; else result "STATE-SCHEMA" "FAIL" "CREATE on ${SMOKE_SCHEMA}: migrator/runtime=${schema_create} (expected t/f)"; status=1; fi
   return "${status}"
 }
 

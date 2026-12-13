@@ -180,6 +180,12 @@ mappings, drops both database roles, deletes both IAM roles and the boundary
 policy. The cluster is not touched (deletion protection stays on). Then remove the
 two profile sections from `~/.aws/config`.
 
+The migrator owns every table in `live_smoke` and the DSQL admin is not a
+superuser (FIX-02: 42501), so `rollback` drops the tables as the migrator
+before it revokes the migrator's mapping. If a rollback stops after that
+revoke while tables are left, run `bootstrap-db --apply` (it restores the
+mapping idempotently) and then `rollback --apply` again.
+
 Before any business baseline is installed on the cluster, `rollback` must run
 first: `live_smoke`, `carelog_app` and `carelog_migrator` are smoke-test
 objects only and must not collide with the capability roles of the baseline (C9).
