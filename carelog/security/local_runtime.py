@@ -27,9 +27,10 @@ Rules:
   recovery key of the database can be unwrapped, so the steps that need a
   recovery code answer "unavailable". This is a development limit, never a
   production path.
-- The activation verifier capability of the unregistered candidate
-  (SEC-V1-04F-R03D) is not wired: on the registered migration chain the
-  activation steps answer "unavailable" until F-R04 is registered.
+- The activation verifier capability of migration v025 (F-R04) is wired
+  like every other capability: its own login carelog_activation_verifier,
+  which must be a NOINHERIT login, checked by the same
+  check_runtime_permissions. Production still refuses activation (503).
 
 Nothing here logs, prints or stores a password, a key or a token, and every
 error has a fixed text.

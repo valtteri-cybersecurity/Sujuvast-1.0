@@ -23,7 +23,10 @@ fail() {
 # carelog_identity, carelog_mfa, carelog_activation,
 # carelog_activation_verifier, carelog_recovery, carelog_operator and the
 # maintenance and rate-limit accounts) are also created by the administrator;
-# this script only sets their privileges. The activation and verifier
+# this script only sets their privileges. carelog_activation_verifier must
+# be created LOGIN NOINHERIT (F-R04): the check stops on an inheriting
+# verifier, and this script never changes a role attribute. The other
+# accounts may keep the default INHERIT. The activation and verifier
 # accounts need the NOLOGIN role carelog_activation_definer (the owner of the
 # definer functions of migrations v024 and v025, a role of which
 # carelog_migrator is a member WITH INHERIT TRUE, SET TRUE), the schema

@@ -1985,6 +1985,124 @@ def test_check_runtime_role_counts_a_parameter_privilege_of_public():
     assert "OR a.grantee = (SELECT oid FROM pg_roles WHERE rolname = %s)" in parameter_queries[0]
 
 
+# F-R04: THE VERIFIER LOGIN MUST BE NOINHERIT (unit tests with a fake cursor)
+
+NOINHERIT_ERROR = "Runtime account must be a NOINHERIT login. Manual review required"
+
+
+class FakeInheritCursor:
+    # Answers only the rolinherit query with the prepared row; any other
+    # statement fails the test, so a grant that goes on after the refusal is
+    # found
+    def __init__(self, row):
+        self.row = row
+        self.queries = []
+
+    def execute(self, query, parameters=()):
+        text = str(query)
+        self.queries.append((text, parameters))
+
+        if "rolinherit" not in text:
+            raise AssertionError("unexpected query")
+
+    def fetchone(self):
+        return self.row
+
+
+def test_only_the_verifier_capability_must_be_noinherit():
+    assert postgres_permissions.NOINHERIT_CAPABILITIES == ("activation_verifier",)
+
+
+def test_the_inheritance_check_accepts_a_noinherit_verifier():
+    cursor = FakeInheritCursor((False,))
+
+    postgres_permissions.check_runtime_inheritance(
+        cursor, FAKE_ROLE, "activation_verifier"
+    )
+
+    assert len(cursor.queries) == 1
+    assert cursor.queries[0][1] == (FAKE_ROLE,)
+    assert "FROM pg_roles" in cursor.queries[0][0]
+
+
+@pytest.mark.parametrize(
+    "row,expected",
+    [
+        pytest.param((True,), NOINHERIT_ERROR, id="inherit"),
+        pytest.param((None,), NOINHERIT_ERROR, id="unknown"),
+        pytest.param(None, "Runtime account is missing", id="missing"),
+    ],
+)
+def test_the_inheritance_check_refuses_a_verifier_that_is_not_noinherit(row, expected):
+    cursor = FakeInheritCursor(row)
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.check_runtime_inheritance(
+            cursor, FAKE_ROLE, "activation_verifier"
+        )
+
+    assert str(raised.value) == expected
+
+
+def test_the_inheritance_check_reads_nothing_for_another_capability():
+    # Existing installations keep their INHERIT logins: no other capability
+    # is asked, not even "activation"
+    for capability in postgres_permissions.RUNTIME_CAPABILITIES:
+        if capability == "activation_verifier":
+            continue
+        cursor = FakeInheritCursor((True,))
+
+        postgres_permissions.check_runtime_inheritance(cursor, FAKE_ROLE, capability)
+
+        assert cursor.queries == [], capability
+
+
+def test_the_grant_refuses_an_inheriting_verifier_before_any_statement():
+    cursor = FakeInheritCursor((True,))
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.grant_runtime_permissions(
+            cursor, FAKE_ROLE, "carelog_test_fake_owner", "activation_verifier"
+        )
+
+    assert str(raised.value) == NOINHERIT_ERROR
+    # Only the attribute was read: no REVOKE and no GRANT ran
+    assert len(cursor.queries) == 1
+    assert "rolinherit" in cursor.queries[0][0]
+
+
+def test_the_registered_check_runs_the_inheritance_check_after_the_role_check(monkeypatch):
+    # The order of check_runtime_permissions: the role check, then the
+    # inheritance check with the capability, then the large object check
+    calls = []
+
+    def record(name):
+        def recorder(*arguments):
+            calls.append((name, arguments))
+            if name == "check_large_object_functions":
+                raise RuntimeError("stop after the recorded checks")
+        return recorder
+
+    for name in (
+        "check_runtime_role",
+        "check_runtime_inheritance",
+        "check_large_object_functions",
+    ):
+        monkeypatch.setattr(postgres_permissions, name, record(name))
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.check_runtime_permissions(
+            None, FAKE_ROLE, "activation_verifier"
+        )
+
+    assert str(raised.value) == "stop after the recorded checks"
+    assert calls == [
+        ("check_runtime_role", (None, FAKE_ROLE)),
+        ("check_runtime_inheritance", (None, FAKE_ROLE, "activation_verifier")),
+        ("check_large_object_functions", (None, FAKE_ROLE, "Runtime account")),
+    ]
+
+
 LARGE_OBJECT_LABEL = "Runtime account"
 
 

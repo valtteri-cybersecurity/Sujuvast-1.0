@@ -108,8 +108,15 @@ def runtime_roles(migrated_cursor, connect_to_test_postgres):
         role = f"carelog_test_{capability.replace('_', '')}_{token_hex(6)}"
         password = token_hex(16)
 
+        # F-R04: as in production, the verifier login is NOINHERIT (the
+        # check refuses an inheriting one); every other login keeps the
+        # default INHERIT.
+        attributes = "LOGIN"
+        if capability == "activation_verifier":
+            attributes = "LOGIN NOINHERIT"
+
         admin_connection.execute(
-            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+            sql.SQL("CREATE ROLE {} " + attributes + " PASSWORD {}").format(
                 sql.Identifier(role), sql.Literal(password)
             )
         )

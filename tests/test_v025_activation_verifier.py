@@ -31,6 +31,16 @@ LEGACY_TABLE_GRANTS = (
 )
 LEGACY_FUNCTIONS = (contract.LEGACY_ACCEPTANCE, contract.LEGACY_COMPLETION)
 
+# F-R04: the verifier login of production is LOGIN NOINHERIT, and the
+# registered check and grant refuse an inheriting one with this text.
+VERIFIER_ATTRIBUTES = "LOGIN NOINHERIT"
+NOINHERIT_ERROR = "Runtime account must be a NOINHERIT login. Manual review required"
+LEGACY_ACCEPTANCE_ERROR = (
+    "Runtime account has excessive privilege: EXECUTE on accept_invitation. "
+    "Manual review required"
+)
+MISSING_FUNCTION_PREFIX = "Missing definer function: "
+
 
 def count_definer_functions(cursor):
     cursor.execute("""
@@ -74,6 +84,26 @@ def table_privilege_count(cursor, role):
     return columns + cursor.fetchone()[0]
 
 
+def role_inherits(cursor, role):
+    cursor.execute("SELECT rolinherit FROM pg_roles WHERE rolname = %s", (role,))
+    return cursor.fetchone()[0]
+
+
+def has_definer_schema_usage(cursor, role):
+    cursor.execute(
+        "SELECT has_schema_privilege(%s, 'carelog_definer', 'USAGE')", (role,)
+    )
+    return cursor.fetchone()[0]
+
+
+def upgrade_to_v025(cursor, definer_role, owner):
+    # The migration, then the definer step of install.sh
+    with cursor.connection.transaction():
+        v025.upgrade(cursor)
+        postgres_migrate.record_migration(cursor, 25)
+    postgres_permissions.grant_definer_permissions(cursor, definer_role, owner)
+
+
 @pytest.fixture
 def v024_database(postgres_cursor, connect_to_test_postgres):
     # A database as the release with v024 left it, and the roles of an
@@ -89,9 +119,13 @@ def v024_database(postgres_cursor, connect_to_test_postgres):
     created = []
     definer_roles = []
 
-    def create_login(prefix):
+    def create_login(prefix, attributes="LOGIN"):
+        # attributes is a constant of the tests. The verifier login of
+        # production is LOGIN NOINHERIT (F-R04).
         role = "carelog_test_" + prefix + "_" + token_hex(6)
-        admin_connection.execute(sql.SQL("CREATE ROLE {} LOGIN").format(sql.Identifier(role)))
+        admin_connection.execute(
+            sql.SQL("CREATE ROLE {} " + attributes).format(sql.Identifier(role))
+        )
         created.append(role)
         set_token_logging_settings(admin_connection, role)
         return role
@@ -168,9 +202,17 @@ def test_the_check_of_a_v024_history_still_expects_only_the_three_functions(
     postgres_migrate.validate_definer_functions(
         cursor, version=postgres_migrate.DEFINER_FUNCTIONS_VERSION
     )
-    # The check of the latest version refuses the old schema
-    with pytest.raises(RuntimeError):
+    # The check of the latest version refuses the old schema, because a
+    # function of v025 is missing (not for any other reason)
+    with pytest.raises(RuntimeError) as raised:
         postgres_migrate.validate_definer_functions(cursor)
+
+    message = str(raised.value)
+    assert message.startswith(MISSING_FUNCTION_PREFIX)
+    v025_names = []
+    for name, argument_types in contract.FUNCTIONS:
+        v025_names.append(name)
+    assert message[len(MISSING_FUNCTION_PREFIX):] in v025_names
 
 
 def test_the_inert_upgrade_from_v024_adds_exactly_the_verifier_objects(v024_database):
@@ -194,7 +236,7 @@ def test_the_upgrade_of_an_installation_closes_f_03_and_f_05(v024_database, monk
     cursor, owner, create_login, create_v024_definer_role = v024_database
     definer_role = create_v024_definer_role(monkeypatch)
     activation = create_login("activation")
-    verifier = create_login("verifier")
+    verifier = create_login("verifier", VERIFIER_ATTRIBUTES)
     for template in LEGACY_TABLE_GRANTS:
         cursor.execute(sql.SQL(template).format(sql.Identifier(activation)))
     cursor.execute(
@@ -288,10 +330,102 @@ def test_the_registered_check_refuses_a_legacy_grant_left_on_the_activation_logi
         )
     )
 
-    with pytest.raises(RuntimeError):
+    # Refused exactly for the legacy EXECUTE grant
+    with pytest.raises(RuntimeError) as raised:
         postgres_permissions.check_runtime_permissions(
             cursor, activation, "activation", definer_role=definer_role
         )
+    assert str(raised.value) == LEGACY_ACCEPTANCE_ERROR
+    cursor.connection.rollback()
+
+
+def test_an_inheriting_verifier_gets_no_grant_and_is_refused_by_the_registered_check(
+    v024_database, monkeypatch
+):
+    # F-R04: install.sh grants and then checks in one transaction
+    # (apply_runtime_permissions), which is rolled back on any failure. The
+    # grant itself refuses an inheriting verifier before any statement, so
+    # such a login never gets the verifier functions. The activation login
+    # keeps the default INHERIT and is still accepted.
+    cursor, owner, create_login, create_v024_definer_role = v024_database
+    definer_role = create_v024_definer_role(monkeypatch)
+    activation = create_login("activation")
+    verifier = create_login("verifier", "LOGIN INHERIT")
+    upgrade_to_v025(cursor, definer_role, owner)
+    postgres_permissions.grant_runtime_permissions(cursor, activation, owner, "activation")
+    cursor.connection.commit()
+    assert role_inherits(cursor, activation) is True
+    assert role_inherits(cursor, verifier) is True
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.grant_runtime_permissions(
+            cursor, verifier, owner, "activation_verifier"
+        )
+    assert str(raised.value) == NOINHERIT_ERROR
+
+    # Nothing was granted to the inheriting login
+    assert len(postgres_permissions.DEFINER_FUNCTIONS) == 10
+    for function in postgres_permissions.DEFINER_FUNCTIONS:
+        assert not can_execute(cursor, verifier, function)
+    assert not has_definer_schema_usage(cursor, verifier)
+    assert table_privilege_count(cursor, verifier) == 0
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.check_runtime_permissions(
+            cursor, verifier, "activation_verifier", definer_role=definer_role
+        )
+    assert str(raised.value) == NOINHERIT_ERROR
+
+    # Only the verifier must be NOINHERIT: the inheriting activation login
+    # passes the same registered check
+    postgres_permissions.check_runtime_permissions(
+        cursor, activation, "activation", definer_role=definer_role
+    )
+    cursor.connection.rollback()
+
+
+def test_the_registered_check_refuses_a_verifier_that_was_made_inheriting(
+    v024_database, monkeypatch
+):
+    # A NOINHERIT verifier is granted and accepted. An administrator later
+    # makes it INHERIT: the check and a new grant run refuse it, and the
+    # refused grant changes nothing. NOINHERIT again: accepted again.
+    cursor, owner, create_login, create_v024_definer_role = v024_database
+    definer_role = create_v024_definer_role(monkeypatch)
+    verifier = create_login("verifier", VERIFIER_ATTRIBUTES)
+    upgrade_to_v025(cursor, definer_role, owner)
+    postgres_permissions.grant_runtime_permissions(
+        cursor, verifier, owner, "activation_verifier"
+    )
+    cursor.connection.commit()
+    assert role_inherits(cursor, verifier) is False
+    postgres_permissions.check_runtime_permissions(
+        cursor, verifier, "activation_verifier", definer_role=definer_role
+    )
+
+    cursor.execute(sql.SQL("ALTER ROLE {} INHERIT").format(sql.Identifier(verifier)))
+    assert role_inherits(cursor, verifier) is True
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.check_runtime_permissions(
+            cursor, verifier, "activation_verifier", definer_role=definer_role
+        )
+    assert str(raised.value) == NOINHERIT_ERROR
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.grant_runtime_permissions(
+            cursor, verifier, owner, "activation_verifier"
+        )
+    assert str(raised.value) == NOINHERIT_ERROR
+    # The refused grant ran no statement: the earlier grants are unchanged
+    for function in contract.VERIFIER_FUNCTIONS:
+        assert can_execute(cursor, verifier, function)
+    assert has_definer_schema_usage(cursor, verifier)
+
+    cursor.execute(sql.SQL("ALTER ROLE {} NOINHERIT").format(sql.Identifier(verifier)))
+    postgres_permissions.check_runtime_permissions(
+        cursor, verifier, "activation_verifier", definer_role=definer_role
+    )
     cursor.connection.rollback()
 
 

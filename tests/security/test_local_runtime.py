@@ -338,6 +338,57 @@ def test_an_account_with_an_excess_privilege_is_refused(
     assert str(raised.value) == local_runtime.CHECK_ERROR
 
 
+def test_an_inheriting_verifier_account_stops_the_build(
+    monkeypatch, migrated_cursor, runtime_roles, app_database  # noqa: F811
+):
+    # F-R04: the verifier account must be NOINHERIT. Every other account,
+    # also the activation account, keeps the default INHERIT and passes.
+    owner, create_role = runtime_roles
+    roles, connects = make_role_set(create_role, app_database)
+    verifier = sql.Identifier(roles["activation_verifier"])
+    definer_role = create_role.definer_roles[0]
+    migrated_cursor.execute(sql.SQL("ALTER ROLE {} INHERIT").format(verifier))
+    migrated_cursor.connection.commit()
+
+    # The reason of the refusal, read with the registered check before the
+    # test definer role is patched in below
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.check_runtime_permissions(
+            migrated_cursor,
+            roles["activation_verifier"],
+            "activation_verifier",
+            definer_role=definer_role,
+        )
+    assert str(raised.value) == (
+        "Runtime account must be a NOINHERIT login. Manual review required"
+    )
+    migrated_cursor.execute(
+        "SELECT rolinherit FROM pg_roles WHERE rolname = %s", (roles["activation"],)
+    )
+    assert migrated_cursor.fetchone()[0] is True
+
+    set_mode(monkeypatch, "test")
+    use_test_definer_role(monkeypatch, create_role)
+
+    def connect_for(capability):
+        return connects.get(capability)
+
+    with pytest.raises(ConfigurationError) as raised:
+        local_runtime.build_local_runtime_parts({}, key_provider_factory=DEV_KEYS, connect_for=connect_for)
+
+    assert str(raised.value) == local_runtime.CHECK_ERROR
+    assert local_runtime.check_capability_account(connects["activation"], "activation") == (
+        roles["activation"]
+    )
+
+    # NOINHERIT again: the same accounts build the runtime
+    migrated_cursor.execute(sql.SQL("ALTER ROLE {} NOINHERIT").format(verifier))
+    migrated_cursor.connection.commit()
+    parts = local_runtime.build_local_runtime_parts({}, key_provider_factory=DEV_KEYS, connect_for=connect_for)
+
+    assert parts["activation_verifier_connect"] is connects["activation_verifier"]
+
+
 def test_two_capabilities_that_log_in_as_one_account_are_refused(
     monkeypatch, runtime_roles  # noqa: F811
 ):

@@ -1618,6 +1618,16 @@ RUNTIME_FUNCTIONS = {
     "activation_verifier": activation_verifier_contract.VERIFIER_FUNCTIONS,
 }
 
+# F-R04: the capabilities whose login must be NOINHERIT. In PostgreSQL 16 the
+# role attribute is the default of the INHERIT option of every membership
+# granted to the login later, so a membership granted without options gives
+# it no privilege. check_runtime_role refuses every membership anyway; this
+# is the second layer. The administrator creates the login so (LOGIN
+# NOINHERIT): the checks only read the attribute and never change a role.
+# Other capabilities are not required to be NOINHERIT, so that existing
+# installations keep working.
+NOINHERIT_CAPABILITIES = ("activation_verifier",)
+
 # The raw token is a bind parameter of a definer function call. PostgreSQL can
 # log bind parameters, so a role that executes a definer function must have
 # both settings at 0 as role settings (ALTER ROLE ... SET ..., by an
@@ -2667,6 +2677,10 @@ def grant_runtime_permissions(cursor, role_user, owner_user, capability):
     if role_user == MIGRATION_USER or role_user == owner_user:
         raise ValueError("A runtime account cannot be the migration or owner account")
 
+    # F-R04: an inheriting verifier login gets nothing, not even the revokes
+    # below. apply_runtime_permissions rolls the transaction back.
+    check_runtime_inheritance(cursor, role_user, capability)
+
     # sql.Identifier quotes the account, table and column names safely.
     # The privilege, table and column names come only from the fixed
     # definitions above.
@@ -2880,6 +2894,29 @@ def check_runtime_role(cursor, role_user):
             )
 
 
+def check_runtime_inheritance(cursor, role_user, capability):
+    # F-R04: the login of a capability in NOINHERIT_CAPABILITIES must be
+    # NOINHERIT. The attribute is only read, never changed.
+    if capability not in NOINHERIT_CAPABILITIES:
+        return
+
+    cursor.execute("""
+        SELECT rolinherit
+        FROM pg_roles
+        WHERE rolname = %s
+    """, (role_user,))
+
+    result = cursor.fetchone()
+
+    if result is None:
+        raise RuntimeError("Runtime account is missing")
+
+    if result[0] is not False:
+        raise RuntimeError(
+            "Runtime account must be a NOINHERIT login. Manual review required"
+        )
+
+
 def check_runtime_default_privileges(cursor, role_user):
     # Default privileges of any account must not give the runtime account
     # (or PUBLIC, grantee 0) privileges on tables (r) or sequences (S)
@@ -3038,6 +3075,7 @@ def check_runtime_permissions(cursor, role_user, capability, *, definer_role=DEF
     functions = get_runtime_functions(capability)
 
     check_runtime_role(cursor, role_user)
+    check_runtime_inheritance(cursor, role_user, capability)
     check_large_object_functions(cursor, role_user, "Runtime account")
     check_runtime_default_privileges(cursor, role_user)
     check_exact_table_privileges(cursor, role_user, privileges_by_table)

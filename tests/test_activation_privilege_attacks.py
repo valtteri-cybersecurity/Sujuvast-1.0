@@ -916,6 +916,141 @@ def test_a_chain_of_memberships_to_a_role_with_table_privileges_makes_validate_r
     assert_inheritance_case(lab, admin, chain_role, login)
 
 
+# F-R04: the registered check of install.sh (check_runtime_permissions with the
+# capability "activation_verifier") refuses every membership of the verifier,
+# in either direction and with any options. NOINHERIT is only the default of
+# the INHERIT option in PostgreSQL 16: an explicit WITH INHERIT TRUE still
+# gives the privileges of the role, so the membership check is what closes it.
+MEMBERSHIP_ERROR = "Runtime account has role memberships. Manual review required"
+PREDEFINED_READ_ROLE = "pg_read_all_data"
+REDEMPTION_SIGNATURE = (
+    "carelog_definer." + activation_verifier_candidate.REDEMPTION_FUNCTION[0]
+    + "(" + activation_verifier_candidate.REDEMPTION_FUNCTION[1] + ")"
+)
+
+# case: (grant, revoke, the role that SET ROLE is tried with ("side" or the
+# predefined role), the outcome of the direct read during the membership, the
+# outcome of SET ROLE and the read during the membership). {side} is the side
+# role (SELECT on invitations), {verifier} the verifier login. None means the
+# statement ran.
+VERIFIER_MEMBERSHIP_CASES = {
+    "member_with_inherit_true": (
+        "GRANT {side} TO {verifier} WITH INHERIT TRUE",
+        "REVOKE {side} FROM {verifier}",
+        "side",
+        None,
+        None,
+    ),
+    "member_with_inherit_false_set_true": (
+        "GRANT {side} TO {verifier} WITH INHERIT FALSE, SET TRUE",
+        "REVOKE {side} FROM {verifier}",
+        "side",
+        INSUFFICIENT_PRIVILEGE,
+        None,
+    ),
+    "member_with_inherit_false_set_false": (
+        "GRANT {side} TO {verifier} WITH INHERIT FALSE, SET FALSE",
+        "REVOKE {side} FROM {verifier}",
+        "side",
+        INSUFFICIENT_PRIVILEGE,
+        INSUFFICIENT_PRIVILEGE,
+    ),
+    "verifier_granted_to_another_role": (
+        "GRANT {verifier} TO {side}",
+        "REVOKE {verifier} FROM {side}",
+        "side",
+        INSUFFICIENT_PRIVILEGE,
+        INSUFFICIENT_PRIVILEGE,
+    ),
+    "member_of_a_predefined_role": (
+        "GRANT " + PREDEFINED_READ_ROLE + " TO {verifier}",
+        "REVOKE " + PREDEFINED_READ_ROLE + " FROM {verifier}",
+        "predefined",
+        INSUFFICIENT_PRIVILEGE,
+        None,
+    ),
+}
+
+
+def check_registered_verifier(lab):
+    # The registered check of install.sh, with the definer role of the fixture
+    postgres_permissions.check_runtime_permissions(
+        lab.cursor, lab.verifier_role, "activation_verifier", definer_role=lab.definer_role
+    )
+
+
+def membership_count(lab, role):
+    # pg_auth_members rows in which the role is the member or the granted role
+    return privilege_of(
+        lab,
+        "SELECT COUNT(*) FROM pg_auth_members AS m JOIN pg_roles AS r "
+        "ON r.oid = m.member OR r.oid = m.roleid WHERE r.rolname = %s",
+        (role,),
+    )
+
+
+def admin_is_superuser(admin):
+    return admin.execute(
+        "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
+    ).fetchone()[0]
+
+
+@pytest.mark.parametrize("case", sorted(VERIFIER_MEMBERSHIP_CASES.keys()))
+def test_every_membership_of_the_verifier_is_refused_by_the_registered_check(lab, side_role, case):
+    admin, side_name = side_role
+    grant, revoke, target_key, direct_expected, set_role_expected = VERIFIER_MEMBERSHIP_CASES[case]
+    target = side_name
+    if target_key == "predefined":
+        target = PREDEFINED_READ_ROLE
+        # Only a superuser may grant a predefined role
+        if not admin_is_superuser(admin):
+            pytest.skip("The test account is not a superuser and cannot grant " + PREDEFINED_READ_ROLE)
+    names = {
+        "side": sql.Identifier(side_name),
+        "verifier": sql.Identifier(lab.verifier_role),
+    }
+    connect = lab.connect_verifier
+    assert privilege_of(
+        lab, "SELECT rolinherit FROM pg_roles WHERE rolname = %s", (lab.verifier_role,)
+    ) is False
+
+    # Before: accepted, no membership, nothing readable
+    check_registered_verifier(lab)
+    lab.validate()
+    assert membership_count(lab, lab.verifier_role) == 0
+    assert sqlstate_of(connect, INVITATION_READ) == INSUFFICIENT_PRIVILEGE
+    assert read_after_set_role_state(connect, target) == INSUFFICIENT_PRIVILEGE
+
+    admin.execute(sql.SQL(grant).format(**names))
+    try:
+        assert membership_count(lab, lab.verifier_role) == 1
+        with pytest.raises(RuntimeError) as raised:
+            check_registered_verifier(lab)
+        assert str(raised.value) == MEMBERSHIP_ERROR
+        with pytest.raises(RuntimeError) as raised:
+            lab.validate()
+        assert str(raised.value) == MEMBERSHIP_ERROR
+        # What the membership really gives, on the connection of the verifier
+        assert sqlstate_of(connect, INVITATION_READ) == direct_expected
+        assert read_after_set_role_state(connect, target) == set_role_expected
+        if case == "verifier_granted_to_another_role":
+            # The other role now holds the EXECUTE of the verifier
+            assert privilege_of(
+                lab,
+                "SELECT has_function_privilege(%s, %s, 'EXECUTE')",
+                (side_name, REDEMPTION_SIGNATURE),
+            ) is True
+    finally:
+        admin.execute(sql.SQL(revoke).format(**names))
+
+    # After the revoke: accepted again and nothing readable
+    assert membership_count(lab, lab.verifier_role) == 0
+    check_registered_verifier(lab)
+    lab.validate()
+    assert sqlstate_of(connect, INVITATION_READ) == INSUFFICIENT_PRIVILEGE
+    assert read_after_set_role_state(connect, target) == INSUFFICIENT_PRIVILEGE
+
+
 # 7. PUBLIC GRANTS
 
 
@@ -1025,6 +1160,33 @@ def test_the_runtime_logins_cannot_switch_to_a_more_powerful_role(setting, runti
         assert privilege_of(
             env, "SELECT pg_has_role(%s, %s, 'MEMBER')", (own, target)
         ) is False
+
+
+# The predefined roles that would read or write every table or reach the
+# server: neither login is a member, and SET ROLE to them is refused.
+PREDEFINED_ROLES = (
+    "pg_read_all_data",
+    "pg_write_all_data",
+    "pg_read_server_files",
+    "pg_write_server_files",
+    "pg_execute_server_program",
+)
+
+
+@pytest.mark.parametrize("login", ["activation", "verifier"])
+def test_the_runtime_logins_cannot_switch_to_a_predefined_role(setting, login):
+    env = setting.env
+    connect = env.connect_activation
+    own = env.activation_role
+    if login == "verifier":
+        connect = env.connect_verifier
+        own = env.verifier_role
+
+    for target in PREDEFINED_ROLES:
+        assert set_role_state(connect, target) == INSUFFICIENT_PRIVILEGE, target
+        assert privilege_of(
+            env, "SELECT pg_has_role(%s, %s, 'MEMBER')", (own, target)
+        ) is False, target
 
 
 # 9. UNPROTECTED FUNCTIONS AND THE EXACT MATRIX
