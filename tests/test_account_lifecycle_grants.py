@@ -307,6 +307,27 @@ def test_the_new_capabilities_are_registered():
             "REVOKE INSERT (set_id) ON mfa_recovery_set_revocations FROM {}",
             "missing privilege: INSERT on mfa_recovery_set_revocations.set_id",
         ),
+        # F34: the operator writes users.updated_at and no other new column
+        (
+            "operator",
+            "REVOKE UPDATE (updated_at) ON users FROM {}",
+            "missing privilege: UPDATE on users.updated_at",
+        ),
+        (
+            "operator",
+            "GRANT UPDATE (created_at) ON users TO {}",
+            "excessive privilege: UPDATE on users.created_at",
+        ),
+        (
+            "operator",
+            "GRANT UPDATE (display_name) ON users TO {}",
+            "excessive privilege: UPDATE on users.display_name",
+        ),
+        (
+            "operator",
+            "GRANT SELECT (updated_at) ON users TO {}",
+            "excessive privilege: SELECT on users.updated_at",
+        ),
     ],
 )
 def test_the_check_rejects_a_changed_grant(
@@ -494,6 +515,14 @@ DENIED_STATEMENTS = {
         "INSERT INTO users (email, display_name) VALUES ('a@example.test', 'A')",
         "UPDATE users SET email = 'b@example.test'",
         "UPDATE users SET role = 'admin'",
+        # F34: updated_at is writable, nothing else of an account is
+        "UPDATE users SET display_name = 'B'",
+        "UPDATE users SET created_at = now()",
+        "UPDATE users SET id = id",
+        "UPDATE users SET updated_at = now(), email = 'b@example.test'",
+        "UPDATE users SET updated_at = now(), role = 'admin'",
+        "SELECT updated_at FROM users",
+        "SELECT created_at FROM users",
         "DELETE FROM users",
         "UPDATE invitations SET expires_at = expires_at",
         "DELETE FROM invitations",
@@ -709,6 +738,50 @@ def test_no_runtime_account_can_change_the_email_or_the_name_of_an_account(
                 "SELECT has_column_privilege(%s, 'users', %s, 'UPDATE')", (role, column)
             )
             assert migrated_cursor.fetchone()[0] is False, (capability, column)
+
+
+# F34: the operator may update exactly lifecycle_state, is_active and
+# updated_at of users. No other capability, and not the application account,
+# gained updated_at.
+OPERATOR_USERS_UPDATE = ("is_active", "lifecycle_state", "updated_at")
+
+
+def test_the_operator_updates_exactly_three_columns_of_users(migrated_cursor, runtime_roles):
+    owner, create_role = runtime_roles
+    role, connect_as_role = create_role("operator")
+    migrated_cursor.execute(
+        "SELECT attname FROM pg_attribute WHERE attrelid = 'public.users'::regclass "
+        "AND attnum > 0 AND NOT attisdropped ORDER BY attname"
+    )
+    columns = []
+    for row in migrated_cursor.fetchall():
+        columns.append(row[0])
+    assert "updated_at" in columns
+    assert "created_at" in columns
+
+    updatable = []
+    for column in columns:
+        migrated_cursor.execute(
+            "SELECT has_column_privilege(%s, 'users', %s, 'UPDATE')", (role, column)
+        )
+        if migrated_cursor.fetchone()[0]:
+            updatable.append(column)
+
+    assert updatable == list(OPERATOR_USERS_UPDATE)
+
+
+def test_only_the_operator_matrix_gained_users_updated_at():
+    for capability in postgres_permissions.RUNTIME_CAPABILITIES:
+        users = postgres_permissions.get_runtime_privileges(capability).get("users", {})
+        update_columns = users.get("UPDATE", ())
+        if capability == "operator":
+            assert sorted(update_columns) == list(OPERATOR_USERS_UPDATE)
+            assert "updated_at" not in users.get("SELECT", ())
+        else:
+            assert "updated_at" not in update_columns, capability
+
+    app_users = postgres_permissions.APP_COLUMN_PRIVILEGES["users"]
+    assert "updated_at" not in app_users.get("UPDATE", ())
 
 
 # 3. THE APPLICATION ACCOUNT

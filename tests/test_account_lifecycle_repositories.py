@@ -1707,6 +1707,159 @@ def test_reactivation_is_refused_without_both_factors(env, case):
     ) == [(False, "deactivated")]
 
 
+# F34: the deactivation and the reactivation write updated_at from the
+# database clock in their own statement, because Aurora DSQL has no trigger.
+# With the trigger switched off (the DSQL case) the statement alone must move
+# it; with the trigger on (PostgreSQL) the result is the same.
+
+PAST_UPDATED_AT = datetime(2000, 1, 1)
+FUTURE_UPDATED_AT = datetime(2999, 1, 1)
+USERS_TRIGGER = "trg_users_updated_at"
+
+
+def database_clock(cursor):
+    # The UTC clock of the server in a transaction of its own (the owner
+    # cursor is in autocommit mode)
+    return scalar(cursor, "SELECT CURRENT_TIMESTAMP AT TIME ZONE 'UTC'")
+
+
+def updated_at_of(cursor, user_id):
+    return scalar(cursor, "SELECT updated_at FROM users WHERE id = %s", (user_id,))
+
+
+def set_trigger(cursor, enabled):
+    # The trigger of the disposable test database, switched by its owner
+    if enabled:
+        cursor.execute("ALTER TABLE users ENABLE TRIGGER " + USERS_TRIGGER)
+    else:
+        cursor.execute("ALTER TABLE users DISABLE TRIGGER " + USERS_TRIGGER)
+
+
+def put_updated_at(cursor, user_id, value):
+    # The owner puts a known old value in place. The trigger would overwrite
+    # it, so it is off for this one statement.
+    set_trigger(cursor, False)
+    try:
+        cursor.execute("UPDATE users SET updated_at = %s WHERE id = %s", (value, user_id))
+    finally:
+        set_trigger(cursor, True)
+    assert updated_at_of(cursor, user_id) == value
+
+
+def forge_updated_at(cursor, user_id, value):
+    # The operator sends its own value for updated_at
+    cursor.execute("UPDATE users SET updated_at = %s WHERE id = %s", (value, user_id))
+    return cursor.rowcount
+
+
+class RecordingCursor:
+    # Keeps the statement and its parameters, sends nothing
+    def __init__(self):
+        self.statements = []
+        self.rowcount = 1
+
+    def execute(self, query, parameters=()):
+        self.statements.append((query, parameters))
+
+
+@pytest.mark.parametrize("function", [deactivate_account, reactivate_account])
+def test_updated_at_is_written_in_the_statement_and_never_from_a_parameter(function):
+    cursor = RecordingCursor()
+
+    assert function(cursor, 42) is True
+
+    assert len(cursor.statements) == 1
+    query, parameters = cursor.statements[0]
+    assert "updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')" in query
+    assert query.count("updated_at") == 1
+    # The only parameter is the account id
+    assert parameters == (42,)
+
+
+@pytest.mark.parametrize("trigger", ["enabled", "disabled"])
+def test_deactivation_and_reactivation_write_updated_at_from_the_database_clock(env, trigger):
+    identity = insert_active_identity(env.cursor, "clock.person@example.com")
+    user_id = identity["user_id"]
+    put_updated_at(env.cursor, user_id, PAST_UPDATED_AT)
+    if trigger == "disabled":
+        set_trigger(env.cursor, False)
+
+    try:
+        before = database_clock(env.cursor)
+        assert env.call("operator", deactivate_account, user_id) is True
+        after = database_clock(env.cursor)
+        deactivated_at = updated_at_of(env.cursor, user_id)
+        assert before <= deactivated_at <= after
+
+        if trigger == "disabled":
+            set_trigger(env.cursor, True)
+        put_updated_at(env.cursor, user_id, PAST_UPDATED_AT)
+        if trigger == "disabled":
+            set_trigger(env.cursor, False)
+
+        before = database_clock(env.cursor)
+        assert env.call("operator", reactivate_account, user_id) is True
+        after = database_clock(env.cursor)
+        reactivated_at = updated_at_of(env.cursor, user_id)
+        assert before <= reactivated_at <= after
+    finally:
+        set_trigger(env.cursor, True)
+
+    assert rows(
+        env.cursor, "SELECT is_active, lifecycle_state FROM users WHERE id = %s", (user_id,)
+    ) == [(True, "active")]
+
+
+@pytest.mark.parametrize("trigger", ["enabled", "disabled"])
+def test_a_refused_deactivation_or_reactivation_leaves_updated_at_alone(env, trigger):
+    # A statement that changes no row writes no time either
+    identity = insert_active_identity(env.cursor, "unchanged.person@example.com")
+    user_id = identity["user_id"]
+    put_updated_at(env.cursor, user_id, PAST_UPDATED_AT)
+    if trigger == "disabled":
+        set_trigger(env.cursor, False)
+
+    try:
+        # Active: not reactivated
+        assert env.call("operator", reactivate_account, user_id) is False
+        assert updated_at_of(env.cursor, user_id) == PAST_UPDATED_AT
+        # The owner deactivates the row without the trigger, then a second
+        # deactivation changes nothing
+        set_trigger(env.cursor, False)
+        env.cursor.execute(
+            "UPDATE users SET lifecycle_state = 'deactivated', is_active = FALSE WHERE id = %s",
+            (user_id,),
+        )
+        if trigger == "enabled":
+            set_trigger(env.cursor, True)
+        assert updated_at_of(env.cursor, user_id) == PAST_UPDATED_AT
+        assert env.call("operator", deactivate_account, user_id) is False
+        assert updated_at_of(env.cursor, user_id) == PAST_UPDATED_AT
+    finally:
+        set_trigger(env.cursor, True)
+
+
+@pytest.mark.parametrize("forged", [PAST_UPDATED_AT, FUTURE_UPDATED_AT])
+def test_the_trigger_overrides_a_value_that_the_operator_forges(env, forged):
+    # PostgreSQL: the operator may write updated_at (F34), but the trigger
+    # replaces any value with the database clock. Aurora DSQL has no trigger;
+    # there the value is only a timestamp that no check relies on.
+    user_id = insert_user(env.cursor, "forged.clock@example.com")
+    put_updated_at(env.cursor, user_id, PAST_UPDATED_AT)
+
+    before = database_clock(env.cursor)
+    assert env.call("operator", forge_updated_at, user_id, forged) == 1
+    after = database_clock(env.cursor)
+
+    stored = updated_at_of(env.cursor, user_id)
+    assert stored != forged
+    assert before <= stored <= after
+    # Nothing else of the account changed
+    assert rows(
+        env.cursor, "SELECT is_active, lifecycle_state FROM users WHERE id = %s", (user_id,)
+    ) == [(True, "active")]
+
+
 # 6. PASSWORD RESET
 
 

@@ -1493,7 +1493,10 @@ RUNTIME_CAPABILITIES = {
     "operator": {
         "users": {
             "SELECT": ("id", "email", "is_active", "lifecycle_state"),
-            "UPDATE": ("lifecycle_state", "is_active"),
+            # F34: updated_at is written by the deactivation and the
+            # reactivation from the database clock (Aurora DSQL has no
+            # trigger). On PostgreSQL the trigger overrides any value.
+            "UPDATE": ("lifecycle_state", "is_active", "updated_at"),
         },
         "account_fences": {
             "SELECT": ACCOUNT_FENCES_COLUMNS,
