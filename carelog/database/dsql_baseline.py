@@ -561,6 +561,13 @@ ACL_QUERIES = {
     ),
     "schema": "SELECT n.nspacl::text[] FROM pg_namespace AS n WHERE n.nspname = %s",
 }
+COLUMN_ACL_QUERY = (
+    "SELECT a.attacl::text[] FROM pg_attribute AS a "
+    "JOIN pg_class AS c ON c.oid = a.attrelid "
+    "JOIN pg_namespace AS n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = 'public' AND c.relname = %s AND c.relkind = 'r' "
+    "AND a.attname = %s AND a.attnum > 0 AND NOT a.attisdropped"
+)
 DEFAULT_ACL_QUERY = (
     "SELECT d.defaclacl::text[] FROM pg_default_acl AS d "
     "JOIN pg_roles AS r ON r.oid = d.defaclrole "
@@ -591,6 +598,28 @@ def make_acl_reconciler(kind, name, before, after):
 
     def reconcile(cursor):
         cursor.execute(query, (name,))
+        rows = cursor.fetchall()
+        if len(rows) != 1:
+            return RECONCILE_DIFFERENT
+        return _compare_acl(rows[0][0], before, after)
+
+    return reconcile
+
+
+def make_column_acl_reconciler(table, column, before, after):
+    """Return a reconcile function for a column GRANT or REVOKE step.
+
+    A column privilege (for example SELECT (id, session_id) or UPDATE
+    (updated_at)) is kept in pg_attribute.attacl, not in the table ACL.
+    The same comparison as make_acl_reconciler; a missing column is
+    different.
+    """
+    if type(column) is not str or len(column) == 0:
+        raise DsqlBaselineError(ACL_ARGUMENT_ERROR)
+    _check_acl_arguments(table, before, after)
+
+    def reconcile(cursor):
+        cursor.execute(COLUMN_ACL_QUERY, (table, column))
         rows = cursor.fetchall()
         if len(rows) != 1:
             return RECONCILE_DIFFERENT

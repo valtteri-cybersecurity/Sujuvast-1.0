@@ -19,6 +19,7 @@ from carelog.database.dsql_baseline import RECONCILE_ABSENT
 from carelog.database.dsql_baseline import RECONCILE_DIFFERENT
 from carelog.database.dsql_baseline import RECONCILE_PRESENT
 from carelog.database.dsql_baseline import make_acl_reconciler
+from carelog.database.dsql_baseline import make_column_acl_reconciler
 from carelog.database.dsql_baseline import make_default_acl_reconciler
 from carelog.database.dsql_baseline import make_function_privilege_reconciler
 from carelog.database.dsql_baseline import make_index_reconciler
@@ -727,6 +728,25 @@ def test_acl_reconciler_reads_the_exact_acl():
     # A missing object, or a NULL ACL that is neither state
     assert reconcile(CatalogCursor([])) == RECONCILE_DIFFERENT
     assert reconcile(CatalogCursor([(None,)])) == RECONCILE_DIFFERENT
+
+
+def test_column_acl_reconciler_reads_the_column_acl():
+    # F36: auth_maintenance may read step_up_proofs.session_id only
+    before = frozenset()
+    after = frozenset(["carelog_auth_maintenance=r/carelog_owner"])
+    reconcile = make_column_acl_reconciler("step_up_proofs", "session_id", before, after)
+    cursor = CatalogCursor([(None,)])
+
+    assert reconcile(cursor) == RECONCILE_ABSENT
+    assert cursor.parameters == ("step_up_proofs", "session_id")
+    assert reconcile(CatalogCursor([(sorted(after),)])) == RECONCILE_PRESENT
+    wider = ["carelog_auth_maintenance=rw/carelog_owner"]
+    assert reconcile(CatalogCursor([(wider,)])) == RECONCILE_DIFFERENT
+    # A missing column or table
+    assert reconcile(CatalogCursor([])) == RECONCILE_DIFFERENT
+
+    with pytest.raises(DsqlBaselineError, match="ACL reconcile"):
+        make_column_acl_reconciler("step_up_proofs", "", before, after)
 
 
 def test_default_acl_reconciler_revoke_from_public_first_step():
