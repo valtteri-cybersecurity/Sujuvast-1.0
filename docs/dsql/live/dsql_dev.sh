@@ -18,6 +18,8 @@
 #   live04-probes      agent B's DSQL-LIVE-04 driver probes (timeouts, read only, catalog, DDL, OCC) (--apply)
 #   dev-suite          all of connect-check .. live04-probes in one run, results to a file (--apply)
 #   after-run          15 min after a run: DPU and the CloudTrail event history of the run (--since)
+#   phase0-iam         the three phase 0 probe roles under /dsql-phase0/ (C-15, P1C/P5) (--apply)
+#   phase0-iam-remove  P7: catalog proof, then delete the three phase 0 roles (--apply)
 #
 # --event-history-only  agent C E1-E6: without a trail, synthetic live_smoke work may run
 #                       with the 90-day CloudTrail event history as the only audit.
@@ -44,6 +46,9 @@ IAM_PATH="/sujuvast-dev/"
 BOUNDARY_NAME="sujuvast-dev-dsql-boundary"
 RUNTIME_ROLE="sujuvast-dev-dsql-runtime"
 MIGRATOR_ROLE="sujuvast-dev-dsql-migrator"
+# Phase 0 probe roles (docs/dsql/phase0): run_probes.py accepts only this path.
+PHASE0_IAM_PATH="/dsql-phase0/"
+PHASE0_ROLES=(runtime-a runtime-b owner-probe)
 RUNTIME_PROFILE="sujuvast-dev-runtime"
 MIGRATOR_PROFILE="sujuvast-dev-migrator"
 RUNTIME_DB_ROLE="carelog_app"
@@ -469,8 +474,8 @@ normalized_json() {
 }
 
 ensure_role() {
-  # $1 role name, $2 policy directory, $3 description
-  local error
+  # $1 role name, $2 policy directory, $3 description, $4 IAM path (default IAM_PATH)
+  local error role_path="${4:-${IAM_PATH}}"
   if aws_admin iam get-role --role-name "$1" >/dev/null 2>&1; then
     say "role $1 exists: trust, boundary and inline policy are set again"
     aws_admin iam update-assume-role-policy --role-name "$1" --policy-document "file://$2/trust.json"
@@ -478,7 +483,7 @@ ensure_role() {
   else
     error="$(aws_admin iam get-role --role-name "$1" 2>&1 >/dev/null || true)"
     case "${error}" in *NoSuchEntity*) ;; *) fail "cannot read role $1" ;; esac
-    aws_admin iam create-role --path "${IAM_PATH}" --role-name "$1" \
+    aws_admin iam create-role --path "${role_path}" --role-name "$1" \
       --assume-role-policy-document "file://$2/trust.json" --permissions-boundary "${BOUNDARY_ARN}" \
       --max-session-duration "${ROLE_SESSION_SECONDS}" --description "$3" --tags "${TAGS[@]}" >/dev/null
     say "role $1 created"
@@ -1030,6 +1035,85 @@ try_sql_value_as() {
   fi
 }
 
+# ---------------------------------------------------------------- phase 0 roles
+
+require_boundary() {
+  # The boundary of bootstrap-iam must exist and match this script exactly.
+  local version current wanted
+  if ! aws_admin iam get-policy --policy-arn "${BOUNDARY_ARN}" >/dev/null 2>&1; then
+    fail "the boundary ${BOUNDARY_ARN} does not exist: run bootstrap-iam --apply first"
+  fi
+  version="$(aws_admin iam get-policy --policy-arn "${BOUNDARY_ARN}" --query Policy.DefaultVersionId --output text)"
+  current="$(aws_admin iam get-policy-version --policy-arn "${BOUNDARY_ARN}" --version-id "${version}" --query PolicyVersion.Document --output json | normalized_json)"
+  wanted="$(normalized_json < "${WORK_DIR}/boundary.json")"
+  if [ "${current}" != "${wanted}" ]; then fail "the boundary policy differs from this script; review it by hand"; fi
+}
+
+cmd_phase0_iam() {
+  resolve_account_and_cluster
+  require_trail
+  say "plan: roles ${PHASE0_ROLES[*]} under ${PHASE0_IAM_PATH} with the boundary ${BOUNDARY_ARN}"
+  say "      (dsql:DbConnect on ${CLUSTER_ARN} only, DbConnectAdmin denied), the same trust"
+  say "      (owner role + account) and inline dsql-connect. No access key, nothing billed."
+  say "      Removed in P7 with phase0-iam-remove."
+  need_apply
+  local role arn
+  WORK_DIR="$(mktemp -d)"
+  trap remove_work_dir EXIT
+  write_policies "${WORK_DIR}"
+  require_boundary
+  for role in "${PHASE0_ROLES[@]}"; do
+    ensure_role "${role}" "${WORK_DIR}" "Sujuvast dev phase 0 probe role (C-15), removed in P7" "${PHASE0_IAM_PATH}"
+  done
+  say "waiting 10 s for IAM propagation"
+  sleep 10
+  for role in "${PHASE0_ROLES[@]}"; do
+    arn="arn:aws:iam::${ACCOUNT_ID}:role${PHASE0_IAM_PATH}${role}"
+    if aws_admin sts assume-role --role-arn "${arn}" --role-session-name dsql-phase0-check \
+        --duration-seconds 900 --query AssumedRoleUser.Arn --output text >/dev/null 2>&1; then
+      result "P0-ASSUME" "PASS" "${arn}"
+    else
+      result "P0-ASSUME" "FAIL" "${arn} cannot be assumed by the owner session"
+      exit 1
+    fi
+  done
+}
+
+cmd_phase0_iam_remove() {
+  prepare_database_access
+  say "plan: prove from the catalog that no phase 0 mapping, probe role or probe schema is"
+  say "      left (run the phase 0 teardown P7 first), then delete ${PHASE0_ROLES[*]} under"
+  say "      ${PHASE0_IAM_PATH}. The cluster and the sujuvast-dev roles are not touched."
+  need_apply
+  local admin_token mappings roles schemas role left
+  admin_token="$(make_token owner admin)"
+  mappings="$(run_sql admin "${admin_token}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE arn LIKE 'arn:aws:iam::${ACCOUNT_ID}:role${PHASE0_IAM_PATH}%'")"
+  roles="$(run_sql admin "${admin_token}" "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'probe\_%'")"
+  schemas="$(run_sql admin "${admin_token}" "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'probe%'")"
+  admin_token=""
+  result "P7-DB" "info" "phase 0 mappings=${mappings} probe roles=${roles} probe schemas=${schemas} (all must be 0)"
+  if [ "${mappings}" != "0" ] || [ "${roles}" != "0" ] || [ "${schemas}" != "0" ]; then
+    fail "phase 0 objects are left in the database: run the phase 0 teardown (P7) again; IAM roles kept"
+  fi
+  for role in "${PHASE0_ROLES[@]}"; do
+    if aws_admin iam get-role --role-name "${role}" >/dev/null 2>&1; then
+      if [ -n "$(aws_admin iam list-attached-role-policies --role-name "${role}" --query 'AttachedPolicies[].PolicyArn' --output text)" ]; then
+        fail "role ${role} has attached managed policies; review it by hand"
+      fi
+      aws_admin iam delete-role-policy --role-name "${role}" --policy-name dsql-connect 2>/dev/null || true
+      aws_admin iam delete-role --role-name "${role}"
+      say "role ${role} deleted"
+    fi
+  done
+  left="$(aws_admin iam list-roles --path-prefix "${PHASE0_IAM_PATH}" --query 'length(Roles)' --output text)"
+  if [ "${left}" = "0" ]; then
+    result "P7-IAM" "PASS" "no role is left under ${PHASE0_IAM_PATH}"
+  else
+    result "P7-IAM" "FAIL" "${left} role(s) left under ${PHASE0_IAM_PATH}"
+    exit 1
+  fi
+}
+
 # ---------------------------------------------------------------- dev suite
 
 cmd_dev_suite() {
@@ -1261,6 +1345,8 @@ case "${COMMAND}" in
   live04-probes) cmd_live04_probes ;;
   dev-suite) cmd_dev_suite ;;
   after-run) cmd_after_run ;;
+  phase0-iam) cmd_phase0_iam ;;
+  phase0-iam-remove) cmd_phase0_iam_remove ;;
   dpu) cmd_dpu ;;
   rollback) cmd_rollback ;;
   create-trail) cmd_create_trail ;;

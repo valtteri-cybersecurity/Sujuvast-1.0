@@ -85,6 +85,8 @@ run_command create-trail create-trail
 # FIX-01 item 8: a rerun keeps the existing boundary and roles (no create call).
 STUB_MODE="existing"
 run_command bootstrap-iam-rerun bootstrap-iam --event-history-only
+# Phase 0 roles reuse the existing boundary; same trap and cleanup rules.
+run_command phase0-iam phase0-iam --event-history-only
 
 if [ "${FAILURES}" != "0" ]; then
   printf '%s check(s) failed\n' "${FAILURES}"
