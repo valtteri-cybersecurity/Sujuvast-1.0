@@ -50,6 +50,7 @@ from carelog.security.token_transport import require_safe_token_transport
 from tests.api.auth_http_support import ORIGIN
 from tests.api.auth_http_support import make_lifecycle_parts
 from tests.api.auth_http_support import relaxed_policy
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.test_account_lifecycle_repositories import LifecycleEnv
 from tests.test_mfa_flow import SCOPE_ID
 from tests.test_mfa_flow import make_provider
@@ -717,7 +718,7 @@ class DefinerAttackLab:
         self.connect_to_test_postgres = connect_to_test_postgres
         self.mailbox = SyntheticNotificationProvider()
 
-    def session(self, capability="activation", isolation_level=None):
+    def session(self, capability=LEGACY_ACTIVATION, isolation_level=None):
         return RoleSession(self.roles.connect(capability), isolation_level)
 
 

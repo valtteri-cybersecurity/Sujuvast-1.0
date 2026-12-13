@@ -470,12 +470,20 @@ def encryption_context_values(
     # This context binds a wrapped key to a scope and a purpose. It does not by
     # itself authorize a tenant. The application must still authorize the caller
     # and take the scope id from trusted server state.
+    #
+    # The form of the profile "kms-context-v1": the keys app, scope (hex),
+    # purpose and profile, and since SEC-V1-05 the key "organization" (the
+    # decimal organization id) only when the KeyContext has one (AAD version
+    # 2). Without it the context of every existing key is byte for byte the
+    # same as before, so the profile name is not changed.
     values = {
         "app": ENCRYPTION_CONTEXT_APP,
         "scope": context.scope_id.hex(),
         "purpose": context.key_purpose,
         "profile": entry.context_profile,
     }
+    if context.organization_id is not None:
+        values["organization"] = str(context.organization_id)
 
     return MappingProxyType(values)
 

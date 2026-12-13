@@ -830,7 +830,7 @@ def test_a_session_setting_inside_the_guarded_session_is_refused_by_the_guard(
     lab = definer_lab
     session_statement = SETTING_CASES[name][1]
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         # Control: the same session without the change is accepted
         control = session_guard_result(session)
@@ -898,7 +898,7 @@ def test_a_transaction_or_session_state_that_the_service_never_creates_is_refuse
     spy = CallSpy(setup["function"])
     before = database_snapshot(cursor)
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         for statement in TRANSACTION_STATEMENTS[case]:
             session.cursor.execute(statement)
@@ -921,7 +921,7 @@ def test_a_search_path_that_resolves_to_the_same_schemas_is_not_judged_by_its_na
     # temporary schema, is accepted. A role that the attacker controls could
     # set it anyway; what matters is the resolution of the transaction.
     lab = definer_lab
-    session = lab.session()
+    session = lab.session("activation")
     try:
         session.cursor.execute("SET search_path = public")
         accepted = session_guard_result(session)
@@ -1047,7 +1047,7 @@ def test_a_value_inherited_from_a_removed_role_setting_is_refused_by_the_guard(
     victim = None
     try:
         cursor.execute(write)
-        victim = lab.session()
+        victim = lab.session("activation")
         source = setting_source(victim, "synchronous_commit")
         value = victim.scalar("SELECT current_setting('synchronous_commit')")
         victim.rollback()
@@ -1091,7 +1091,7 @@ def test_a_transaction_local_lock_timeout_is_not_an_inherited_value(definer_lab)
     # it. The normal positive path (the guarded production sequence of group
     # A and the service redemption) covers it end to end.
     lab = definer_lab
-    session = lab.session()
+    session = lab.session("activation")
     try:
         set_local_lock_timeout(session.cursor, LOCK_TIMEOUT_MS)
         source = session.scalar("SELECT source FROM pg_settings WHERE name = 'lock_timeout'")
@@ -1237,7 +1237,7 @@ def test_no_definer_function_is_called_through_a_badly_configured_session(
     spy = CallSpy(setup["function"])
     before = database_snapshot(cursor)
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         session.cursor.execute(BAD_SESSION_STATEMENTS[case])
         with pytest.raises(LifecycleUnavailableError):
@@ -1269,7 +1269,7 @@ def test_the_lock_timeout_set_before_the_guard_stays_in_effect_and_ends_with_the
     # (tests/security/test_lifecycle_services_unit.py holds the order of the
     # statements). The guard does not judge lock_timeout and does not reset it.
     lab = definer_lab
-    session = lab.session()
+    session = lab.session("activation")
     try:
         set_local_lock_timeout(session.cursor, LOCK_TIMEOUT_MS)
         before_guard = session.scalar("SELECT current_setting('lock_timeout')")

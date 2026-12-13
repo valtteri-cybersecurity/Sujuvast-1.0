@@ -1177,6 +1177,14 @@ def definer_roles(migrated_cursor, connect_to_test_postgres):
     admin_connection.close()
 
 
+def same_owner(name):
+    # The owner list of function_owners when name owns every definer function
+    owners = []
+    for function in postgres_permissions.DEFINER_FUNCTIONS:
+        owners.append(name)
+    return owners
+
+
 def function_owners(cursor):
     owners = []
     for name, argument_types in postgres_permissions.DEFINER_FUNCTIONS:
@@ -1193,7 +1201,7 @@ def test_a_valid_definer_role_owns_the_functions_and_exactly_its_privileges(defi
     postgres_permissions.grant_definer_permissions(cursor, role, owner)
     postgres_permissions.check_definer_permissions(cursor, role, owner)
 
-    assert function_owners(cursor) == [role, role, role]
+    assert function_owners(cursor) == same_owner(role)
     # SEC-V1-04C: only the random role of this test is accepted as the owner
     postgres_migrate.validate_definer_functions(cursor, definer_role=role)
 
@@ -1226,7 +1234,7 @@ def test_a_definer_role_of_the_wrong_shape_is_refused_before_any_change(
 
     assert message in str(error.value)
     # The functions stay inert: owned by the table owner
-    assert function_owners(cursor) == [owner, owner, owner]
+    assert function_owners(cursor) == same_owner(owner)
 
 
 def test_a_definer_role_with_another_member_is_refused(definer_roles):
@@ -1305,7 +1313,7 @@ def test_apply_definer_permissions(definer_roles, connect_to_test_postgres, monk
 
     # Saved: a new connection sees the owner and the privileges
     postgres_permissions.check_definer_permissions(cursor, role, owner)
-    assert function_owners(cursor) == [role, role, role]
+    assert function_owners(cursor) == same_owner(role)
 
 
 # THE ROLE SETTINGS THAT KEEP A RAW TOKEN OUT OF THE SERVER LOG
@@ -1436,15 +1444,6 @@ DEFINER_ROLE_PASS_THROUGHS = (
         "carelog/database/postgres_permissions.py",
         "check_runtime_permissions",
         "validate_definer_functions",
-    ),
-    # R03B: the unregistered verifier candidate. Its upgrade forwards its own
-    # definer_role parameter unchanged to its validate. Nothing registers the
-    # candidate (see the test that follows the scan below), so the only callers
-    # that can supply a definer role are tests.
-    (
-        "carelog/database/postgres_migrations/activation_verifier_candidate.py",
-        "upgrade",
-        "validate",
     ),
 )
 
@@ -1609,10 +1608,11 @@ def collect_imported_names(source):
     return names
 
 
-def test_the_activation_verifier_candidate_stays_unregistered():
-    # The pass-through above is allowed only because nothing in production can
-    # call the candidate: no module under carelog/ imports it, and none of the
-    # migrations runs it. Only tests supply a definer role to it.
+def test_the_activation_verifier_validator_is_used_by_no_production_module():
+    # The combined validator takes a definer role, so nothing in production
+    # may call it: no module under carelog/ imports it, and no migration runs
+    # it. Only tests supply a definer role to it. Production uses the
+    # registered checks of install.sh, which take only the production role.
     candidate = "activation_verifier_candidate"
     importers = []
 
@@ -1630,8 +1630,8 @@ def test_the_activation_verifier_candidate_stays_unregistered():
             registered.append(version)
 
     assert registered == []
-    # The list is the real one: it still ends with the reviewed functions of v024
-    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.DEFINER_FUNCTIONS_VERSION
+    # The list is the real one: it ends with the verifier objects of v025
+    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.ACTIVATION_VERIFIER_VERSION
 
 
 def test_the_definer_checks_default_to_the_one_production_role():
@@ -1983,6 +1983,124 @@ def test_check_runtime_role_counts_a_parameter_privilege_of_public():
     assert len(parameter_queries) == 1
     assert "a.grantee = 0" in parameter_queries[0]
     assert "OR a.grantee = (SELECT oid FROM pg_roles WHERE rolname = %s)" in parameter_queries[0]
+
+
+# F-R04: THE VERIFIER LOGIN MUST BE NOINHERIT (unit tests with a fake cursor)
+
+NOINHERIT_ERROR = "Runtime account must be a NOINHERIT login. Manual review required"
+
+
+class FakeInheritCursor:
+    # Answers only the rolinherit query with the prepared row; any other
+    # statement fails the test, so a grant that goes on after the refusal is
+    # found
+    def __init__(self, row):
+        self.row = row
+        self.queries = []
+
+    def execute(self, query, parameters=()):
+        text = str(query)
+        self.queries.append((text, parameters))
+
+        if "rolinherit" not in text:
+            raise AssertionError("unexpected query")
+
+    def fetchone(self):
+        return self.row
+
+
+def test_only_the_verifier_capability_must_be_noinherit():
+    assert postgres_permissions.NOINHERIT_CAPABILITIES == ("activation_verifier",)
+
+
+def test_the_inheritance_check_accepts_a_noinherit_verifier():
+    cursor = FakeInheritCursor((False,))
+
+    postgres_permissions.check_runtime_inheritance(
+        cursor, FAKE_ROLE, "activation_verifier"
+    )
+
+    assert len(cursor.queries) == 1
+    assert cursor.queries[0][1] == (FAKE_ROLE,)
+    assert "FROM pg_roles" in cursor.queries[0][0]
+
+
+@pytest.mark.parametrize(
+    "row,expected",
+    [
+        pytest.param((True,), NOINHERIT_ERROR, id="inherit"),
+        pytest.param((None,), NOINHERIT_ERROR, id="unknown"),
+        pytest.param(None, "Runtime account is missing", id="missing"),
+    ],
+)
+def test_the_inheritance_check_refuses_a_verifier_that_is_not_noinherit(row, expected):
+    cursor = FakeInheritCursor(row)
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.check_runtime_inheritance(
+            cursor, FAKE_ROLE, "activation_verifier"
+        )
+
+    assert str(raised.value) == expected
+
+
+def test_the_inheritance_check_reads_nothing_for_another_capability():
+    # Existing installations keep their INHERIT logins: no other capability
+    # is asked, not even "activation"
+    for capability in postgres_permissions.RUNTIME_CAPABILITIES:
+        if capability == "activation_verifier":
+            continue
+        cursor = FakeInheritCursor((True,))
+
+        postgres_permissions.check_runtime_inheritance(cursor, FAKE_ROLE, capability)
+
+        assert cursor.queries == [], capability
+
+
+def test_the_grant_refuses_an_inheriting_verifier_before_any_statement():
+    cursor = FakeInheritCursor((True,))
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.grant_runtime_permissions(
+            cursor, FAKE_ROLE, "carelog_test_fake_owner", "activation_verifier"
+        )
+
+    assert str(raised.value) == NOINHERIT_ERROR
+    # Only the attribute was read: no REVOKE and no GRANT ran
+    assert len(cursor.queries) == 1
+    assert "rolinherit" in cursor.queries[0][0]
+
+
+def test_the_registered_check_runs_the_inheritance_check_after_the_role_check(monkeypatch):
+    # The order of check_runtime_permissions: the role check, then the
+    # inheritance check with the capability, then the large object check
+    calls = []
+
+    def record(name):
+        def recorder(*arguments):
+            calls.append((name, arguments))
+            if name == "check_large_object_functions":
+                raise RuntimeError("stop after the recorded checks")
+        return recorder
+
+    for name in (
+        "check_runtime_role",
+        "check_runtime_inheritance",
+        "check_large_object_functions",
+    ):
+        monkeypatch.setattr(postgres_permissions, name, record(name))
+
+    with pytest.raises(RuntimeError) as raised:
+        postgres_permissions.check_runtime_permissions(
+            None, FAKE_ROLE, "activation_verifier"
+        )
+
+    assert str(raised.value) == "stop after the recorded checks"
+    assert calls == [
+        ("check_runtime_role", (None, FAKE_ROLE)),
+        ("check_runtime_inheritance", (None, FAKE_ROLE, "activation_verifier")),
+        ("check_large_object_functions", (None, FAKE_ROLE, "Runtime account")),
+    ]
 
 
 LARGE_OBJECT_LABEL = "Runtime account"

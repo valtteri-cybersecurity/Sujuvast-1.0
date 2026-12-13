@@ -1,16 +1,15 @@
-"""F-R04: the activation verifier boundary as a numbered migration (v026).
+"""F-R04: the activation verifier boundary (migration v025, SEC-V1-04F).
 
-NOT REGISTERED. postgres_migrate.py does not run this file. Registration is a
-separate, approved step (DSQL-LITE-02A) and needs, in the same release:
-
-- version 25 (PROFILE) registered first: the migration history must have no
-  missing version, so v026 cannot be applied while v025 is not;
-- the candidate functions in the expected definer functions and their extra
-  column privileges in the definer privileges (today only the checks with
-  verifier_mfa=True know them; the registered check refuses this state);
-- the runtime matrices of the activation and verifier capabilities (the
-  ACTIVATION_FUNCTIONS and VERIFIER_FUNCTIONS of the unregistered candidate,
-  no table privilege for either) and their provisioning in install.sh.
+Registered in postgres_migrate.py as version 25 (numbering option B approved
+by the owner; PROFILE moved to the unregistered v026). It closes findings
+F-03 and F-05 together with the registered runtime matrix of
+postgres_permissions.py: the activation login holds no table privilege and
+executes only the session-proof functions and the invitation summary, the
+separate verifier login executes redemption, the MFA functions and the
+process read, and the legacy acceptance and completion of v024 are
+executable by no runtime role. install.sh applies that matrix after the
+migrations: it revokes everything of a runtime login first, so an existing
+installation loses the legacy grants on its next run.
 
 What upgrade() creates (the objects of R03B, R03C and R03D, nothing else):
 the table activation_authenticator_bindings with its index, and the definer

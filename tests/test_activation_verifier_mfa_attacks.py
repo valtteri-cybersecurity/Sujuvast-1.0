@@ -1014,9 +1014,6 @@ class CandidateEnv:
     def validate(self):
         activation_verifier_candidate.validate(self.cursor, **self.roles())
 
-    def upgrade(self):
-        activation_verifier_candidate.upgrade(self.cursor, **self.roles())
-
     def run(self, template, **identifiers):
         names = {}
         for key in identifiers:
@@ -1304,8 +1301,6 @@ def test_the_candidate_refuses_two_equal_roles(candidate, name, copied):
 
     with pytest.raises(ValueError):
         activation_verifier_candidate.validate(candidate.cursor, **roles)
-    with pytest.raises(ValueError):
-        activation_verifier_candidate.upgrade(candidate.cursor, **roles)
 
 
 def grants_of_the_boundary(cursor):
@@ -1327,11 +1322,19 @@ def grants_of_the_boundary(cursor):
     return (grants, cursor.fetchall())
 
 
-def test_a_second_upgrade_fails_and_leaves_the_grants_as_they_were(candidate):
+def test_a_second_install_run_leaves_the_grants_as_they_were(candidate):
+    # install.sh applies the registered matrix again: the same grants remain
     before = grants_of_the_boundary(candidate.cursor)
 
-    with pytest.raises(RuntimeError, match="Definer role must own exactly the definer functions"):
-        candidate.upgrade()
+    postgres_permissions.grant_definer_permissions(
+        candidate.cursor, candidate.definer_role, candidate.owner
+    )
+    postgres_permissions.grant_runtime_permissions(
+        candidate.cursor, candidate.activation_role, candidate.owner, "activation"
+    )
+    postgres_permissions.grant_runtime_permissions(
+        candidate.cursor, candidate.verifier_role, candidate.owner, "activation_verifier"
+    )
 
     assert grants_of_the_boundary(candidate.cursor) == before
     candidate.validate()

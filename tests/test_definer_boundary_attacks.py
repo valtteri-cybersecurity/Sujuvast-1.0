@@ -96,6 +96,7 @@ from carelog.services.authorization import authorize_write
 from carelog.services.exceptions import InactiveUserError
 from carelog.services.exceptions import OrganizationAccessDeniedError
 from carelog.services.exceptions import UserNotFoundError
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.lifecycle_attack_support import OUTCOME_NULL
 from tests.lifecycle_attack_support import OUTCOME_VALUE
 from tests.lifecycle_attack_support import SessionCallAction
@@ -333,12 +334,12 @@ def check_result(cursor, role):
     return "accepted"
 
 
-def guard_result(lab):
+def guard_result(lab, capability="activation"):
     # The transport guard on a NEW connection of the activation account (a
     # role setting applies to new sessions). It sends no token.
     refused = False
     try:
-        lab.env.call("activation", require_safe_token_transport)
+        lab.env.call(capability, require_safe_token_transport)
     except LifecycleUnavailableError:
         refused = True
     except AuthStatementError as error:
@@ -390,7 +391,7 @@ def test_a_stored_digest_sent_as_the_raw_token_is_refused(definer_lab, function_
     assert_only_counters_changed(before, counter_snapshot(cursor))
 
     # Control: the setup was valid, the raw token works
-    control_result = lab.env.call("activation", setup["function"], *setup["arguments"])
+    control_result = lab.env.call(LEGACY_ACTIVATION, setup["function"], *setup["arguments"])
     assert control_result is not None
 
 
@@ -440,7 +441,7 @@ def arrange_wrong_purpose_call(lab, setup, function_name, purpose, number):
         token_digest=invitation_digest,
     )
     activation_id = lab.env.call(
-        "activation", call_redeem_invitation, invitation_token, DISPLAY_NAME, VERIFIER,
+        LEGACY_ACTIVATION, call_redeem_invitation, invitation_token, DISPLAY_NAME, VERIFIER,
         wrong_digest, PROCESS_LIFETIME,
     )
     assert activation_id is not None
@@ -477,7 +478,7 @@ def test_a_token_hashed_for_any_other_purpose_is_refused(definer_lab, function_n
     assert outcomes == expected
 
     # Control: the setup was valid, the right token works
-    control_result = lab.env.call("activation", setup["function"], *setup["arguments"])
+    control_result = lab.env.call(LEGACY_ACTIVATION, setup["function"], *setup["arguments"])
     assert control_result is not None
 
 
@@ -539,7 +540,7 @@ def test_an_acceptance_by_an_admin_of_another_organization_writes_only_the_invit
     before = database_snapshot(cursor)
 
     accepted = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_accept_invitation,
         setup["token"],
         setup["user_id"],
@@ -610,7 +611,7 @@ def test_the_counter_bumps_of_a_refused_call_end_no_session_and_no_authorization
     before = counter_snapshot(cursor)
 
     refused = lab.env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert refused is None
@@ -647,7 +648,7 @@ def test_an_insert_of_an_existing_address_in_other_letter_case_is_refused_by_pri
         deactivate_user_row(cursor, user_id)
     before = database_snapshot(cursor)
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         with pytest.raises(psycopg.errors.InsufficientPrivilege) as error:
             session.cursor.execute(
@@ -723,7 +724,7 @@ def test_an_acceptance_for_an_inert_row_is_refused(definer_lab):
     before = counter_snapshot(cursor)
 
     accepted = lab.env.call(
-        "activation", call_accept_invitation, token, inert_id, setup["session_digest"]
+        LEGACY_ACTIVATION, call_accept_invitation, token, inert_id, setup["session_digest"]
     )
 
     assert accepted is None
@@ -902,7 +903,7 @@ def test_reset_all_removes_the_required_on_error_role_setting(definer_lab):
     # so it still accepts a new connection; the role setting check refuses
     # because a required entry is missing (fail closed at startup and at the
     # install check, detection of the F-04D-7 change).
-    session = lab.session()
+    session = lab.session("activation")
     try:
         effective = (
             session.scalar("SELECT current_setting('log_parameter_max_length')"),
@@ -990,12 +991,12 @@ def test_the_activation_account_persists_session_defaults_on_its_own_role(
     definer_lab, name
 ):
     lab = definer_lab
-    role = lab.roles.name("activation")
+    role = lab.roles.name(LEGACY_ACTIVATION)
     setup = redemption_setup(lab.cursor)
     statement = sql.SQL("ALTER ROLE {} SET {} = {}").format(
         sql.Identifier(role), sql.Identifier(name), sql.Literal(SESSION_DEFAULTS[name])
     )
-    connection = open_autocommit(lab.roles.connect("activation"))
+    connection = open_autocommit(lab.roles.connect(LEGACY_ACTIVATION))
     try:
         observed = statement_result(connection, statement)
     finally:
@@ -1008,7 +1009,7 @@ def test_the_activation_account_persists_session_defaults_on_its_own_role(
     # "refused" (an entry other than the two log_parameter_*), by the role
     # setting check and by the guard of a new connection.
     assert check_result(lab.cursor, role) == F04D_7_OBSERVED_CHECK_WITH_OTHER_SETTING
-    assert guard_result(lab) == SESSION_DEFAULT_GUARD_RESULTS[name]
+    assert guard_result(lab, LEGACY_ACTIVATION) == SESSION_DEFAULT_GUARD_RESULTS[name]
 
     # The raw consequence (an unguarded call of a holder of the credential)
     # is unchanged: the guard refuses the application's own calls, it cannot
@@ -1040,10 +1041,10 @@ def test_a_persistent_standard_conforming_strings_off_is_refused_before_any_comp
 ):
     lab = definer_lab
     cursor = lab.cursor
-    role = lab.roles.name("activation")
+    role = lab.roles.name(LEGACY_ACTIVATION)
     setup = completion_setup(lab.env)
     arguments = completion_arguments(lab.env, setup)
-    connection = open_autocommit(lab.roles.connect("activation"))
+    connection = open_autocommit(lab.roles.connect(LEGACY_ACTIVATION))
     try:
         observed = statement_result(
             connection, own_role_statement(role, "SET standard_conforming_strings = off")
@@ -1346,7 +1347,7 @@ def test_standard_conforming_strings_off_in_the_session_gives_the_plain_result_o
             cursor, "SELECT is_active, lifecycle_state FROM users WHERE id = %s", (setup["user_id"],)
         ) == [(False, "pending")]
         # Control: the same call in a plain session completes
-        completed = lab.env.call("activation", setup["function"], *setup["arguments"])
+        completed = lab.env.call(LEGACY_ACTIVATION, setup["function"], *setup["arguments"])
         assert completed == setup["user_id"]
     else:
         assert_plain_result(cursor, function_name, setup)
@@ -1373,7 +1374,7 @@ def test_a_null_argument_returns_null_without_any_write(definer_lab, function_na
         assert changed_tables(before, database_snapshot(cursor)) == []
 
     # Control: the setup was valid
-    control_result = lab.env.call("activation", setup["function"], *setup["arguments"])
+    control_result = lab.env.call(LEGACY_ACTIVATION, setup["function"], *setup["arguments"])
     assert control_result is not None
 
 
@@ -1457,7 +1458,7 @@ def test_out_of_range_arguments_give_null_or_a_clean_error(definer_lab, function
             assert changed_tables(before, after) == []
 
     # Control: the setup was valid
-    control_result = lab.env.call("activation", setup["function"], *setup["arguments"])
+    control_result = lab.env.call(LEGACY_ACTIVATION, setup["function"], *setup["arguments"])
     assert control_result is not None
 
 
@@ -1501,7 +1502,7 @@ def test_sql_meta_characters_are_stored_literally(definer_lab):
     before = database_snapshot(cursor)
 
     activation_id = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_redeem_invitation,
         setup["token"],
         META_DISPLAY_NAME,
@@ -1602,7 +1603,7 @@ def test_copy_into_users_is_refused_for_every_column_list(definer_lab):
         ("COPY users (id, email) FROM STDIN", (999999, "id.copy@example.com")),
     )
 
-    session = lab.session()
+    session = lab.session("activation")
     try:
         for statement, row in copies:
             with pytest.raises(psycopg.errors.InsufficientPrivilege) as error:
@@ -1930,7 +1931,7 @@ def arrange_failure(lab, case):
         )
         used_digest = new_token("activation")[2]
         first_result = lab.env.call(
-            "activation", call_redeem_invitation, first_token, DISPLAY_NAME, VERIFIER,
+            LEGACY_ACTIVATION, call_redeem_invitation, first_token, DISPLAY_NAME, VERIFIER,
             used_digest, PROCESS_LIFETIME,
         )
         assert first_result is not None

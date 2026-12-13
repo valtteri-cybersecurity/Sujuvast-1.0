@@ -11,6 +11,17 @@ Three different operations must not be mixed up:
 
 A move to another provider is not a rewrap and is not supported.
 
+AAD version 2 (SEC-V1-05). The trusted FieldLocation carries the
+OrganizationBinding of a version 2 value; None means version 1. The version
+is taken from the location, never from the stored envelope, and a stored
+envelope of the other version is refused. The organization id goes into the
+key context of the rewrap, and the verifier opens the new envelope with the
+same binding. A rewrap is not gated by envelope.ORGANIZATION_SEALING_ENABLED:
+it writes no new data (the DEK id, the payload, the revision and the binding
+stay the same, and only the wrapper of the same data key changes), so it can
+only keep an existing version 2 value readable during a KEK rotation. It can
+never create a version 2 value.
+
 One call handles one stored value in these steps:
 
     1. read the stored envelope and compare it with the task
@@ -33,7 +44,12 @@ import dataclasses
 from dataclasses import dataclass
 from typing import Protocol
 
+from carelog.security.aad import OrganizationBinding
+from carelog.security.aad import check_organization_binding
+from carelog.security.envelope import ENVELOPE_AAD_VERSION
+from carelog.security.envelope import ORGANIZATION_ENVELOPE_AAD_VERSION
 from carelog.security.envelope import EncryptedEnvelope
+from carelog.security.errors import EncryptedDataError
 from carelog.security.errors import KeyUnavailableError
 from carelog.security.key_maintenance import MaintenanceKeyProvider
 from carelog.security.key_maintenance import rewrap_checked_data_key
@@ -58,15 +74,25 @@ STORED_VALUE_ERROR = "stored envelope record was rejected"
 STORE_ANSWER_ERROR = "store did not tell the outcome of the write"
 DESTINATION_ERROR = "rewrap did not reach the requested key"
 VERIFICATION_ERROR = "new envelope was not verified"
+VERSION_MISMATCH_ERROR = "stored envelope does not match its location"
 
 
 @dataclass(frozen=True, kw_only=True)
 class FieldLocation:
-    """Where one stored value belongs. All values are trusted server state."""
+    """Where one stored value belongs. All values are trusted server state.
+
+    binding is the OrganizationBinding of a value of AAD version 2, or None
+    for a value of version 1. It decides the version of every operation.
+    """
 
     scope_id: bytes
     field: tuple[int, int, int]
     record_id: int
+    binding: OrganizationBinding | None = None
+
+    def __post_init__(self) -> None:
+        if self.binding is not None:
+            check_organization_binding(self.binding)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -121,8 +147,12 @@ class Verifier(Protocol):
         field: tuple[int, int, int],
         record_id: int,
         revision: int,
+        binding: OrganizationBinding | None = None,
     ) -> bool:
-        """Return True only if the envelope can be read."""
+        """Return True only if the envelope can be read.
+
+        binding is given only for a value of AAD version 2.
+        """
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -207,7 +237,19 @@ def read_checked_envelope(
         raise KeyUnavailableError(STORED_VALUE_ERROR)
     if type(stored.envelope) is not EncryptedEnvelope:
         raise KeyUnavailableError(STORED_VALUE_ERROR)
+    # The trusted location decides the version. A stored envelope of the
+    # other version is refused, never handled as the version it claims.
+    if stored.envelope.aad_version != location_aad_version(location):
+        raise EncryptedDataError(VERSION_MISMATCH_ERROR)
     return stored
+
+
+def location_aad_version(location: FieldLocation) -> int:
+    """Return the AAD version that a trusted location requires."""
+    check_location(location)
+    if location.binding is None:
+        return ENVELOPE_AAD_VERSION
+    return ORGANIZATION_ENVELOPE_AAD_VERSION
 
 
 def require_verified(
@@ -217,13 +259,25 @@ def require_verified(
     revision: int,
 ) -> None:
     """Raise unless the independent verifier accepts the new envelope."""
-    result = verifier.verify_envelope(
-        candidate,
-        scope_id=location.scope_id,
-        field=location.field,
-        record_id=location.record_id,
-        revision=revision,
-    )
+    # The binding is passed only for version 2, so a verifier of version 1
+    # values is called exactly as before.
+    if location.binding is None:
+        result = verifier.verify_envelope(
+            candidate,
+            scope_id=location.scope_id,
+            field=location.field,
+            record_id=location.record_id,
+            revision=revision,
+        )
+    else:
+        result = verifier.verify_envelope(
+            candidate,
+            scope_id=location.scope_id,
+            field=location.field,
+            record_id=location.record_id,
+            revision=revision,
+            binding=location.binding,
+        )
     # Only an explicit True counts. Anything else keeps the old envelope.
     if result is not True:
         raise KeyUnavailableError(VERIFICATION_ERROR)
@@ -256,6 +310,28 @@ def check_location(location: FieldLocation) -> None:
     """Raise TypeError unless the value is exactly a FieldLocation."""
     if type(location) is not FieldLocation:
         raise TypeError(LOCATION_TYPE_ERROR)
+    if location.binding is not None:
+        check_organization_binding(location.binding)
+
+
+def location_key_context(location: FieldLocation) -> KeyContext:
+    """Return the key context of a stored value, from its trusted location.
+
+    A value of version 2 has the organization id in its context, so the
+    rewrap is bound to the same organization on both sides.
+    """
+    check_location(location)
+    purpose_id = location.field[0]
+    if location.binding is None:
+        return KeyContext(
+            scope_id=location.scope_id,
+            key_purpose=key_purpose_for_id(purpose_id),
+        )
+    return KeyContext(
+        scope_id=location.scope_id,
+        key_purpose=key_purpose_for_id(purpose_id),
+        organization_id=location.binding.organization_id,
+    )
 
 
 def check_positive_number(value: int) -> None:
@@ -288,11 +364,7 @@ def _build_candidate(
     task: RewrapTask,
 ) -> EncryptedEnvelope:
     """Return the envelope with a new wrapper and everything else unchanged."""
-    purpose_id = task.location.field[0]
-    context = KeyContext(
-        scope_id=task.location.scope_id,
-        key_purpose=key_purpose_for_id(purpose_id),
-    )
+    context = location_key_context(task.location)
 
     if task.destination_kek_id == task.expected_wrapped.kek_id:
         wrapped = rewrap_checked_data_key(

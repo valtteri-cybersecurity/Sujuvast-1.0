@@ -510,7 +510,7 @@ def test_expired_session_cleanup_removes_only_its_own_marker(migrated_cursor, ru
     connection.autocommit = True
 
     with connection, connection.cursor() as cursor:
-        deleted = delete_expired_auth_records(cursor)
+        deleted = delete_expired_auth_records(cursor, 100)
 
     assert deleted == {"sessions": 1, "one_time_tokens": 0}
 

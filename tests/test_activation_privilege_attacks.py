@@ -51,6 +51,10 @@ from carelog.security.token_transport import require_safe_token_transport
 from carelog.security.tokens import decode_token
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION_FUNCTIONS
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION_PRIVILEGES
+from tests.legacy_activation_matrix import legacy_activation_registered
 from tests.api.auth_http_support import Browser
 from tests.api.auth_http_support import app_database
 from tests.api.auth_http_support import assert_generic_unavailable
@@ -283,7 +287,7 @@ def test_a_direct_select_of_every_table_of_the_old_matrix_is_refused(setting, lo
     connect = env.connect_activation
     if login == "verifier":
         connect = env.connect_verifier
-    matrix = postgres_permissions.get_runtime_privileges("activation")
+    matrix = LEGACY_ACTIVATION_PRIVILEGES
     assert len(matrix) > 0
     for table in matrix:
         count_state = sqlstate_of(connect, sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table)))
@@ -302,7 +306,7 @@ def test_a_direct_select_of_every_table_of_the_old_matrix_is_refused(setting, lo
 
 def old_matrix_columns():
     pairs = []
-    matrix = postgres_permissions.get_runtime_privileges("activation")
+    matrix = LEGACY_ACTIVATION_PRIVILEGES
     for table in matrix:
         for column in matrix[table].get("SELECT", ()):
             pairs.append((table, column))
@@ -912,6 +916,141 @@ def test_a_chain_of_memberships_to_a_role_with_table_privileges_makes_validate_r
     assert_inheritance_case(lab, admin, chain_role, login)
 
 
+# F-R04: the registered check of install.sh (check_runtime_permissions with the
+# capability "activation_verifier") refuses every membership of the verifier,
+# in either direction and with any options. NOINHERIT is only the default of
+# the INHERIT option in PostgreSQL 16: an explicit WITH INHERIT TRUE still
+# gives the privileges of the role, so the membership check is what closes it.
+MEMBERSHIP_ERROR = "Runtime account has role memberships. Manual review required"
+PREDEFINED_READ_ROLE = "pg_read_all_data"
+REDEMPTION_SIGNATURE = (
+    "carelog_definer." + activation_verifier_candidate.REDEMPTION_FUNCTION[0]
+    + "(" + activation_verifier_candidate.REDEMPTION_FUNCTION[1] + ")"
+)
+
+# case: (grant, revoke, the role that SET ROLE is tried with ("side" or the
+# predefined role), the outcome of the direct read during the membership, the
+# outcome of SET ROLE and the read during the membership). {side} is the side
+# role (SELECT on invitations), {verifier} the verifier login. None means the
+# statement ran.
+VERIFIER_MEMBERSHIP_CASES = {
+    "member_with_inherit_true": (
+        "GRANT {side} TO {verifier} WITH INHERIT TRUE",
+        "REVOKE {side} FROM {verifier}",
+        "side",
+        None,
+        None,
+    ),
+    "member_with_inherit_false_set_true": (
+        "GRANT {side} TO {verifier} WITH INHERIT FALSE, SET TRUE",
+        "REVOKE {side} FROM {verifier}",
+        "side",
+        INSUFFICIENT_PRIVILEGE,
+        None,
+    ),
+    "member_with_inherit_false_set_false": (
+        "GRANT {side} TO {verifier} WITH INHERIT FALSE, SET FALSE",
+        "REVOKE {side} FROM {verifier}",
+        "side",
+        INSUFFICIENT_PRIVILEGE,
+        INSUFFICIENT_PRIVILEGE,
+    ),
+    "verifier_granted_to_another_role": (
+        "GRANT {verifier} TO {side}",
+        "REVOKE {verifier} FROM {side}",
+        "side",
+        INSUFFICIENT_PRIVILEGE,
+        INSUFFICIENT_PRIVILEGE,
+    ),
+    "member_of_a_predefined_role": (
+        "GRANT " + PREDEFINED_READ_ROLE + " TO {verifier}",
+        "REVOKE " + PREDEFINED_READ_ROLE + " FROM {verifier}",
+        "predefined",
+        INSUFFICIENT_PRIVILEGE,
+        None,
+    ),
+}
+
+
+def check_registered_verifier(lab):
+    # The registered check of install.sh, with the definer role of the fixture
+    postgres_permissions.check_runtime_permissions(
+        lab.cursor, lab.verifier_role, "activation_verifier", definer_role=lab.definer_role
+    )
+
+
+def membership_count(lab, role):
+    # pg_auth_members rows in which the role is the member or the granted role
+    return privilege_of(
+        lab,
+        "SELECT COUNT(*) FROM pg_auth_members AS m JOIN pg_roles AS r "
+        "ON r.oid = m.member OR r.oid = m.roleid WHERE r.rolname = %s",
+        (role,),
+    )
+
+
+def admin_is_superuser(admin):
+    return admin.execute(
+        "SELECT rolsuper FROM pg_roles WHERE rolname = current_user"
+    ).fetchone()[0]
+
+
+@pytest.mark.parametrize("case", sorted(VERIFIER_MEMBERSHIP_CASES.keys()))
+def test_every_membership_of_the_verifier_is_refused_by_the_registered_check(lab, side_role, case):
+    admin, side_name = side_role
+    grant, revoke, target_key, direct_expected, set_role_expected = VERIFIER_MEMBERSHIP_CASES[case]
+    target = side_name
+    if target_key == "predefined":
+        target = PREDEFINED_READ_ROLE
+        # Only a superuser may grant a predefined role
+        if not admin_is_superuser(admin):
+            pytest.skip("The test account is not a superuser and cannot grant " + PREDEFINED_READ_ROLE)
+    names = {
+        "side": sql.Identifier(side_name),
+        "verifier": sql.Identifier(lab.verifier_role),
+    }
+    connect = lab.connect_verifier
+    assert privilege_of(
+        lab, "SELECT rolinherit FROM pg_roles WHERE rolname = %s", (lab.verifier_role,)
+    ) is False
+
+    # Before: accepted, no membership, nothing readable
+    check_registered_verifier(lab)
+    lab.validate()
+    assert membership_count(lab, lab.verifier_role) == 0
+    assert sqlstate_of(connect, INVITATION_READ) == INSUFFICIENT_PRIVILEGE
+    assert read_after_set_role_state(connect, target) == INSUFFICIENT_PRIVILEGE
+
+    admin.execute(sql.SQL(grant).format(**names))
+    try:
+        assert membership_count(lab, lab.verifier_role) == 1
+        with pytest.raises(RuntimeError) as raised:
+            check_registered_verifier(lab)
+        assert str(raised.value) == MEMBERSHIP_ERROR
+        with pytest.raises(RuntimeError) as raised:
+            lab.validate()
+        assert str(raised.value) == MEMBERSHIP_ERROR
+        # What the membership really gives, on the connection of the verifier
+        assert sqlstate_of(connect, INVITATION_READ) == direct_expected
+        assert read_after_set_role_state(connect, target) == set_role_expected
+        if case == "verifier_granted_to_another_role":
+            # The other role now holds the EXECUTE of the verifier
+            assert privilege_of(
+                lab,
+                "SELECT has_function_privilege(%s, %s, 'EXECUTE')",
+                (side_name, REDEMPTION_SIGNATURE),
+            ) is True
+    finally:
+        admin.execute(sql.SQL(revoke).format(**names))
+
+    # After the revoke: accepted again and nothing readable
+    assert membership_count(lab, lab.verifier_role) == 0
+    check_registered_verifier(lab)
+    lab.validate()
+    assert sqlstate_of(connect, INVITATION_READ) == INSUFFICIENT_PRIVILEGE
+    assert read_after_set_role_state(connect, target) == INSUFFICIENT_PRIVILEGE
+
+
 # 7. PUBLIC GRANTS
 
 
@@ -1021,6 +1160,33 @@ def test_the_runtime_logins_cannot_switch_to_a_more_powerful_role(setting, runti
         assert privilege_of(
             env, "SELECT pg_has_role(%s, %s, 'MEMBER')", (own, target)
         ) is False
+
+
+# The predefined roles that would read or write every table or reach the
+# server: neither login is a member, and SET ROLE to them is refused.
+PREDEFINED_ROLES = (
+    "pg_read_all_data",
+    "pg_write_all_data",
+    "pg_read_server_files",
+    "pg_write_server_files",
+    "pg_execute_server_program",
+)
+
+
+@pytest.mark.parametrize("login", ["activation", "verifier"])
+def test_the_runtime_logins_cannot_switch_to_a_predefined_role(setting, login):
+    env = setting.env
+    connect = env.connect_activation
+    own = env.activation_role
+    if login == "verifier":
+        connect = env.connect_verifier
+        own = env.verifier_role
+
+    for target in PREDEFINED_ROLES:
+        assert set_role_state(connect, target) == INSUFFICIENT_PRIVILEGE, target
+        assert privilege_of(
+            env, "SELECT pg_has_role(%s, %s, 'MEMBER')", (own, target)
+        ) is False, target
 
 
 # 9. UNPROTECTED FUNCTIONS AND THE EXACT MATRIX
@@ -2027,7 +2193,7 @@ def test_a_misconfigured_login_is_refused_by_validate_and_accepted_again_after_t
 # after an exact restore, and REAL statements on a real login connection that
 # prove the effect (so the grant is not a metadata-only illusion):
 #
-# - TABLES ONLY: the registered matrix granted column by column, function
+# - TABLES ONLY: the v024 matrix granted column by column, function
 #   grants untouched (the whole matrix, and each table alone);
 # - FUNCTIONS ONLY: one EXECUTE grant added or removed, the table privileges
 #   stay empty;
@@ -2074,15 +2240,15 @@ def live(migrated_cursor, runtime_roles):
 
 
 def activation_matrix_tables():
-    return sorted(postgres_permissions.get_runtime_privileges("activation").keys())
+    return sorted(LEGACY_ACTIVATION_PRIVILEGES.keys())
 
 
 def grant_registered_matrix(live_lab, only_table=None):
-    # The registered table matrix of the activation capability, granted to the
+    # The v024 table matrix of the activation capability, granted to the
     # activation login column by column with explicit GRANT statements (not
     # with grant_runtime_permissions, which would also touch the functions).
     # Returns the (table, column) pairs that were granted.
-    matrix = postgres_permissions.get_runtime_privileges("activation")
+    matrix = LEGACY_ACTIVATION_PRIVILEGES
     granted = []
     for table in sorted(matrix.keys()):
         if only_table is not None:
@@ -2105,7 +2271,7 @@ def grant_registered_matrix(live_lab, only_table=None):
 
 def revoke_registered_matrix(live_lab, only_table=None):
     # REVOKE ALL ON TABLE also removes the column privileges of the table
-    matrix = postgres_permissions.get_runtime_privileges("activation")
+    matrix = LEGACY_ACTIVATION_PRIVILEGES
     for table in sorted(matrix.keys()):
         if only_table is not None:
             if table != only_table:
@@ -2270,22 +2436,40 @@ def test_one_function_grant_alone_is_refused_by_validate_and_really_changes_the_
     assert sqlstate_of(connect, statement, values) == starting_state
 
 
-def test_the_helper_that_regrants_the_registered_permissions_is_refused_in_both_halves(live):
-    # F-R04 requirement: re-running the registered runtime permissions
-    # re-opens F-05 and F-03 until the registered matrix is replaced. The
-    # project's own grant helper re-creates the pre-R03D matrix: the table
-    # privileges AND (known finding F1) EXECUTE on the legacy functions of
-    # RUNTIME_FUNCTIONS["activation"]. It also revokes every other function
-    # privilege of the login first, which removes the three EXECUTE grants of
-    # the candidate. validate() (not upgrade) must refuse this state. The
-    # first check that fires is the TABLE check, and the function half is
-    # refused on its own as well (the tables are revoked and validate still
-    # raises).
+def test_rerunning_the_registered_grant_helper_keeps_f03_and_f05_closed(live):
+    # F1 closed by v025: install.sh re-runs grant_runtime_permissions for every
+    # capability. The registered matrix of "activation" holds no table and no
+    # legacy function, so a re-run leaves the login exactly as validate()
+    # requires: no table read, no legacy call, exactly the three functions.
     live.validate()
-    role = sql.Identifier(live.activation_role)
     postgres_permissions.grant_runtime_permissions(
         live.cursor, live.activation_role, live.owner, "activation"
     )
+    live.validate()
+    assert sqlstate_of(live.connect_activation, "SELECT count(*) FROM invitations") == (
+        INSUFFICIENT_PRIVILEGE
+    )
+    matrix = execute_matrix_of(live)
+    assert matrix["accept_invitation"][0] is False
+    assert matrix["accept_verified_invitation"][0] is True
+    assert matrix == expected_execute_matrix()
+    assert_no_privilege_on_any_table(live, live.activation_role)
+
+
+def test_the_helper_that_regrants_the_v024_permissions_is_refused_in_both_halves(live):
+    # The v024 matrix (tests/legacy_activation_matrix.py) given back by the
+    # project's own grant helper re-opens F-05 and F-03: the table privileges
+    # AND EXECUTE on the legacy functions. It also revokes every other
+    # function privilege of the login first, which removes the three EXECUTE
+    # grants of v025. validate() must refuse this state. The first check that
+    # fires is the TABLE check, and the function half is refused on its own
+    # as well (the tables are revoked and validate still raises).
+    live.validate()
+    role = sql.Identifier(live.activation_role)
+    with legacy_activation_registered():
+        postgres_permissions.grant_runtime_permissions(
+            live.cursor, live.activation_role, live.owner, LEGACY_ACTIVATION
+        )
     with pytest.raises(RuntimeError, match=TABLE_MESSAGE):
         live.validate()
     # Real effects of both halves: a table read and a legacy function call
@@ -2308,7 +2492,7 @@ def test_the_helper_that_regrants_the_registered_permissions_is_refused_in_both_
 
     # Restore: undo the EXECUTE grants of the legacy functions and give back
     # exactly the three EXECUTE grants of the candidate, nothing else
-    for name, argument_types in postgres_permissions.get_runtime_functions("activation"):
+    for name, argument_types in LEGACY_ACTIVATION_FUNCTIONS:
         signature = postgres_permissions.get_function_signature(name, argument_types)
         live.cursor.execute(
             sql.SQL("REVOKE EXECUTE ON FUNCTION {} FROM {}").format(signature, role)

@@ -1,8 +1,8 @@
 # PROFILE-02: the customer profile type of a client row.
 #
 # NOT REGISTERED. This is a migration proposal. postgres_migrate.py does not
-# run it, because version 25 is not confirmed and versions 23 and 24 of
-# SEC-V1-04 are not part of this code base. Register it only on top of them.
+# run it. Version 25 is F-R04 of SEC-V1-04 (numbering option B), so this file
+# is version 26 and can be registered only on top of v023, v024 and v025.
 # Registration also needs the column in the validator's expected columns and
 # the CHECK in its expected constraints, or validation fails. Never apply
 # this file by hand to a real database.

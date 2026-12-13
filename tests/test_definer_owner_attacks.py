@@ -13,7 +13,7 @@ from tests.postgres_helpers import (
 
 
 # SEC-V1-04C attack and regression tests for finding F-04C: the checks of the
-# owner of the three SECURITY DEFINER functions must accept only the table
+# owner of the SECURITY DEFINER functions must accept only the table
 # owner (the inert state, migration validation only) or exactly the expected
 # definer role, never any other NOLOGIN role without attributes.
 #
@@ -27,11 +27,13 @@ from tests.postgres_helpers import (
 # and every role is dropped by the fixture finalizer.
 
 ACTIVATION = "activation"
+# Every definer function: the three of v024 and the seven of v025.
+FUNCTION_COUNT = len(postgres_permissions.DEFINER_FUNCTIONS)
 
 
 class DefinerEnvironment:
     # The disposable roles of one test: the table owner (the account of the
-    # test cursor), the fixture definer role that owns the three functions, a
+    # test cursor), the fixture definer role that owns the functions, a
     # login role with the activation capability, and any extra roles that a
     # test creates. cleanup() removes every role that was created.
 
@@ -64,12 +66,15 @@ class DefinerEnvironment:
         )
         return name
 
-    def give_functions(self, new_owner, indexes=(0, 1, 2)):
-        # Gives the listed definer functions (indexes into DEFINER_FUNCTIONS)
-        # to new_owner. PostgreSQL needs CREATE on the schema for the new
+    def give_functions(self, new_owner, indexes=None):
+        # Gives the listed definer functions (indexes into DEFINER_FUNCTIONS,
+        # all of them when none are listed: the v024 functions and the v025
+        # functions of the activation verifier) to new_owner. PostgreSQL needs CREATE on the schema for the new
         # owner, so it is granted only for the change and revoked at once.
         schema = sql.Identifier(postgres_permissions.DEFINER_SCHEMA)
         role = sql.Identifier(new_owner)
+        if indexes is None:
+            indexes = range(len(postgres_permissions.DEFINER_FUNCTIONS))
 
         for index in indexes:
             name, argument_types = postgres_permissions.DEFINER_FUNCTIONS[index]
@@ -163,7 +168,7 @@ class DefinerEnvironment:
 
 @pytest.fixture
 def definer_env(migrated_cursor, connect_to_test_postgres):
-    # A migrated test database whose three functions are owned by a random
+    # A migrated test database whose definer functions are owned by a random
     # NOLOGIN, attribute-free definer role (the normal test setup), with a
     # random login role that may execute them (the activation capability).
     database = migrated_cursor.connection.info.dbname
@@ -256,7 +261,7 @@ def make_similar_names(definer_role):
 def test_production_default_refuses_fixture_owner_in_migration_validation(definer_env):
     # The owner is a random fixture role, not carelog_activation_definer
     assert definer_env.definer_role != postgres_permissions.DEFINER_ROLE
-    assert definer_env.function_owners() == [definer_env.definer_role] * 3
+    assert definer_env.function_owners() == [definer_env.definer_role] * FUNCTION_COUNT
 
     with pytest.raises(RuntimeError) as error:
         postgres_migrate.validate_definer_functions(definer_env.cursor)
@@ -283,7 +288,7 @@ def test_production_default_refuses_similar_name_owner(definer_env, variant):
 
     definer_env.create_extra_role(similar)
     definer_env.give_functions(similar)
-    assert definer_env.function_owners() == [similar] * 3
+    assert definer_env.function_owners() == [similar] * FUNCTION_COUNT
 
     with pytest.raises(RuntimeError) as migration_error:
         postgres_migrate.validate_definer_functions(definer_env.cursor)
@@ -311,7 +316,7 @@ def test_other_random_nologin_owner_is_refused(definer_env):
 
     other = definer_env.create_extra_role()
     definer_env.give_functions(other)
-    assert definer_env.function_owners() == [other] * 3
+    assert definer_env.function_owners() == [other] * FUNCTION_COUNT
 
     assert_both_checks_refuse(definer_env, definer_env.definer_role)
 
@@ -323,7 +328,7 @@ def test_similar_name_owner_is_refused(definer_env, variant):
     similar = make_similar_names(definer_env.definer_role)[variant]
     definer_env.create_extra_role(similar)
     definer_env.give_functions(similar)
-    assert definer_env.function_owners() == [similar] * 3
+    assert definer_env.function_owners() == [similar] * FUNCTION_COUNT
 
     assert_both_checks_refuse(definer_env, definer_env.definer_role)
 
@@ -346,7 +351,7 @@ def test_correct_name_owner_with_extra_attribute_is_refused(definer_env, attribu
     definer_env.cursor.execute(
         sql.SQL("ALTER ROLE {} " + attribute).format(sql.Identifier(definer_env.definer_role))
     )
-    assert definer_env.function_owners() == [definer_env.definer_role] * 3
+    assert definer_env.function_owners() == [definer_env.definer_role] * FUNCTION_COUNT
 
     assert_both_checks_refuse(definer_env, definer_env.definer_role)
 
@@ -405,7 +410,7 @@ def test_correct_name_owner_with_extra_membership_is_refused(definer_env, direct
     assert_both_checks_refuse(definer_env, definer_env.definer_role)
 
 
-@pytest.mark.parametrize("index", (0, 1, 2))
+@pytest.mark.parametrize("index", tuple(range(FUNCTION_COUNT)))
 def test_changing_the_owner_of_one_function_is_refused(definer_env, index):
     assert_both_checks_accept(definer_env, definer_env.definer_role)
 
@@ -420,7 +425,7 @@ def test_changing_the_owner_of_one_function_is_refused(definer_env, index):
 
 
 def test_inert_state_is_accepted_by_migration_validation(definer_env):
-    # The state right after the migration: the table owner owns the three
+    # The state right after the migration: the table owner owns the
     # functions and nobody else may execute them.
     assert_both_checks_accept(definer_env, definer_env.definer_role)
 
@@ -433,7 +438,7 @@ def test_inert_state_is_accepted_by_migration_validation(definer_env):
         )
 
     definer_env.give_functions(definer_env.owner)
-    assert definer_env.function_owners() == [definer_env.owner] * 3
+    assert definer_env.function_owners() == [definer_env.owner] * FUNCTION_COUNT
 
     run_migration_check(definer_env, definer_env.definer_role)
 
@@ -442,7 +447,7 @@ def test_inert_state_is_refused_by_the_runtime_check(definer_env):
     assert_both_checks_accept(definer_env, definer_env.definer_role)
 
     definer_env.give_functions(definer_env.owner)
-    assert definer_env.function_owners() == [definer_env.owner] * 3
+    assert definer_env.function_owners() == [definer_env.owner] * FUNCTION_COUNT
 
     with pytest.raises(RuntimeError) as error:
         run_runtime_check(definer_env, definer_env.definer_role)
@@ -479,7 +484,7 @@ def read_function_acl(env, index):
 
 
 @pytest.mark.parametrize("target", ("runtime_role", "table_owner", "second_random_role"))
-@pytest.mark.parametrize("index", (0, 1, 2))
+@pytest.mark.parametrize("index", tuple(range(FUNCTION_COUNT)))
 def test_activation_account_cannot_alter_the_owner_of_a_function(
     definer_env, connect_to_test_postgres, index, target
 ):
@@ -508,11 +513,11 @@ def test_activation_account_cannot_alter_the_owner_of_a_function(
     finally:
         connection.close()
 
-    assert definer_env.function_owners() == [definer_env.definer_role] * 3
+    assert definer_env.function_owners() == [definer_env.definer_role] * FUNCTION_COUNT
     assert read_function_acl(definer_env, index) == before
 
 
-@pytest.mark.parametrize("index", (0, 1, 2))
+@pytest.mark.parametrize("index", tuple(range(FUNCTION_COUNT)))
 def test_alter_owner_to_the_current_owner_is_a_harmless_no_op(
     definer_env, connect_to_test_postgres, index
 ):
@@ -534,7 +539,7 @@ def test_alter_owner_to_the_current_owner_is_a_harmless_no_op(
     finally:
         connection.close()
 
-    assert definer_env.function_owners() == [definer_env.definer_role] * 3
+    assert definer_env.function_owners() == [definer_env.definer_role] * FUNCTION_COUNT
     assert read_function_acl(definer_env, index) == before
 
 
@@ -556,7 +561,7 @@ def test_activation_account_cannot_set_role_to_the_owner(
         connection.close()
 
 
-@pytest.mark.parametrize("index", (0, 1, 2))
+@pytest.mark.parametrize("index", tuple(range(FUNCTION_COUNT)))
 def test_activation_account_cannot_replace_or_drop_a_function(
     definer_env, connect_to_test_postgres, index
 ):
@@ -578,7 +583,7 @@ def test_activation_account_cannot_replace_or_drop_a_function(
         connection.close()
 
     # Nothing changed: the fixture role still owns the functions
-    assert definer_env.function_owners() == [definer_env.definer_role] * 3
+    assert definer_env.function_owners() == [definer_env.definer_role] * FUNCTION_COUNT
 
 
 def test_the_fixture_uses_only_random_disposable_roles(definer_env):

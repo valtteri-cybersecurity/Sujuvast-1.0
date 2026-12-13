@@ -19,14 +19,18 @@ Rules:
   check_runtime_permissions on its own connection (the exact privileges,
   functions and role shape that install.sh checks). Any difference stops the
   build with one fixed error: nothing is weakened or skipped.
-- The keys are in-memory development keys (DevKeyProvider), new for every
-  process. Encrypted data of an earlier process cannot be read, and no
+- The keys come from the caller: the development launcher
+  devtools/local_app.py gives in-memory development keys, new for every
+  process. No module of the production package imports a development key
+  module (tests/security/test_key_maintenance.py).
+  Encrypted data of an earlier process cannot be read, and no
   recovery key of the database can be unwrapped, so the steps that need a
   recovery code answer "unavailable". This is a development limit, never a
   production path.
-- The activation verifier capability of the unregistered candidate
-  (SEC-V1-04F-R03D) is not wired: on the registered migration chain the
-  activation steps answer "unavailable" until F-R04 is registered.
+- The activation verifier capability of migration v025 (F-R04) is wired
+  like every other capability: its own login carelog_activation_verifier,
+  which must be a NOINHERIT login, checked by the same
+  check_runtime_permissions. Production still refuses activation (503).
 
 Nothing here logs, prints or stores a password, a key or a token, and every
 error has a fixed text.
@@ -50,12 +54,6 @@ from carelog.database import postgres_permissions
 from carelog.database.postgres_connection import get_postgres_connection
 from carelog.notifications.delivery import LifecycleNotifier
 from carelog.notifications.outbox import build_outbox_provider
-from carelog.security.dev_key_provider import DevKeyProvider
-from carelog.security.dev_keyring import DevKeyring
-from carelog.security.dev_keyring import generate_dev_key
-from carelog.security.key_management import KEY_PURPOSE_AUTHENTICATOR_SEED
-from carelog.security.key_management import KEY_PURPOSE_BUSINESS_FIELD
-from carelog.security.key_management import KEY_PURPOSE_RECOVERY_CODE_DIGEST
 from carelog.security.lifecycle_api import LifecycleApi
 from carelog.security.lifecycle_gates import InvitationIssuer
 from carelog.security.lifecycle_gates import ProvisioningGate
@@ -92,15 +90,11 @@ LOCAL_CAPABILITIES = (
     "mfa",
     "rate_limit",
     "activation",
+    "activation_verifier",
     "recovery",
     "credential",
 )
 
-KEY_PURPOSES = (
-    KEY_PURPOSE_AUTHENTICATOR_SEED,
-    KEY_PURPOSE_BUSINESS_FIELD,
-    KEY_PURPOSE_RECOVERY_CODE_DIGEST,
-)
 SCOPE_ID_BYTES = 16
 PSEUDONYM_KEY_BYTES = 32
 MAX_PASSWORD_LENGTH = 1024
@@ -181,19 +175,23 @@ def is_local_runtime_requested(environ: Mapping[str, str] | None = None) -> bool
 def build_local_runtime_parts(
     environ: Mapping[str, str] | None = None,
     *,
+    key_provider_factory: Callable,
     connect_for: Callable | None = None,
 ) -> dict:
     """Return the keyword arguments of a SecurityRuntime for local work.
 
     The caller adds allowed_origins and builds the runtime. Raises
     ConfigurationError in production, in staging, with an unreadable mode and
-    when any account fails its check. connect_for(capability) returns the
+    when any account fails its check. key_provider_factory(mode) returns
+    the key provider of the local mode. connect_for(capability) returns the
     connection factory of a capability; only tests pass it, to use the
     disposable accounts of the test server.
     """
     if environ is None:
         environ = os.environ
     mode = _require_local_mode()
+    if not callable(key_provider_factory):
+        raise ConfigurationError(CHECK_ERROR)
 
     if connect_for is None:
         connects = _environment_connects(environ)
@@ -219,8 +217,7 @@ def build_local_runtime_parts(
     if check_application_account(directory_connect) in accounts:
         raise ConfigurationError(CHECK_ERROR)
 
-    keyring = DevKeyring(environment=mode, keys=_new_keys())
-    key_provider = DevKeyProvider(keyring=keyring)
+    key_provider = key_provider_factory(mode)
     scope_id = secrets.token_bytes(SCOPE_ID_BYTES)
     pseudonymizer = RateLimitPseudonymizer(key=secrets.token_bytes(PSEUDONYM_KEY_BYTES))
     store = PostgresRateLimitStore(connects["rate_limit"])
@@ -252,6 +249,9 @@ def build_local_runtime_parts(
         "clock": system_clock,
         "recovery_digester": recovery_digester,
         "activation_connect": connects["activation"],
+        # The separate verifier login of v025 (F-R04): redemption, the bound
+        # MFA and the process read. Checked like every capability above.
+        "activation_verifier_connect": connects["activation_verifier"],
         "recovery_connect": connects["recovery"],
         "credential_connect": connects["credential"],
         "password_reset_limiter": make_limiter(DEVELOPMENT_PASSWORD_RESET_REQUEST_POLICY),
@@ -360,12 +360,3 @@ def _read_password(environ: Mapping[str, str], variable: str) -> str:
     if len(value) == 0 or len(value) > MAX_PASSWORD_LENGTH:
         raise ConfigurationError(PASSWORD_ERROR)
     return value
-
-
-def _new_keys() -> tuple:
-    keys = []
-    for purpose in KEY_PURPOSES:
-        keys.append(
-            generate_dev_key(key_purpose=purpose, kek_id="local-" + purpose, kek_version=1)
-        )
-    return tuple(keys)

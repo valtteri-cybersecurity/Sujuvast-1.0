@@ -43,7 +43,7 @@ from tests.postgres_helpers import (
 )
 
 
-EXPECTED_VERSIONS = set(range(1, 25))
+EXPECTED_VERSIONS = set(range(1, 26))
 
 # The operator's approval that binds existing business data to one
 # organization (v022). The upgrade tests with business rows need it.
@@ -468,6 +468,7 @@ def test_run_migrations_creates_foreign_key_indexes(postgres_cursor, migration_d
     # ORDER BY both columns keeps the order of a table's indexes stable
     assert postgres_cursor.fetchall() == [
         ("account_activations", "idx_account_activations_user_id"),
+        ("activation_authenticator_bindings", "idx_activation_authenticator_bindings_process"),
         ("expenses", "idx_expenses_organization_visit"),
         ("expenses", "idx_expenses_user_id"),
         ("expenses", "idx_expenses_visit_id"),

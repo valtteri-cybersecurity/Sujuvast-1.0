@@ -87,6 +87,7 @@ from carelog.database.repositories.call_complete_account_activation import (
     call_complete_account_activation,
 )
 from carelog.database.repositories.call_redeem_invitation import call_redeem_invitation
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.lifecycle_attack_support import OUTCOME_NULL
 from tests.lifecycle_attack_support import OUTCOME_VALUE
 from tests.lifecycle_attack_support import SessionCallAction
@@ -488,7 +489,7 @@ def begin_before_expiry(lab, scenario, isolation):
     # expiry with a doubled margin is set and the attempt is repeated. The
     # attempt that is returned always has the verified precondition "the
     # transaction started before the expiry". Returns (session, expires_at).
-    session = lab.session("activation", isolation_level_of(isolation))
+    session = lab.session(LEGACY_ACTIVATION, isolation_level_of(isolation))
     margin_seconds = EXPIRY_MARGIN_SECONDS
     attempt = 0
     try:
@@ -513,7 +514,7 @@ def attempt_waiting_call(lab, scenario, isolation, holder_kind, holder_token, ma
     # established in time; the attempt is then complete and harmless (the
     # call was refused, a refusal changes only lock counters).
     cursor = lab.cursor
-    victim = lab.session("activation", isolation_level_of(isolation))
+    victim = lab.session(LEGACY_ACTIVATION, isolation_level_of(isolation))
     workers = []
     holder = None
     ready = False
@@ -866,7 +867,7 @@ def test_a_step_that_was_old_enough_when_the_call_started_is_refused_after_the_r
     # still valid, so the same completion with the step of the clock now
     # succeeds.
     completed = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         setup["process_token"],
         setup["authenticator_id"],
@@ -1020,9 +1021,12 @@ def test_the_bodies_read_the_clock_once_and_compare_every_expiry_with_it():
 
 
 def test_the_live_functions_have_the_pinned_clock_bodies(migrated_cursor):
-    # The database holds exactly the bodies of the migration module, and they
-    # are the pinned ones (see also tests/test_postgres_migrate.py)
-    expected = postgres_migrate.EXPECTED_DEFINER_FUNCTIONS[24]
+    # The database holds exactly the definer functions of the registered head
+    # (v024 and v025), and the v024 bodies are the pinned ones with the
+    # statement clock (see also tests/test_postgres_migrate.py)
+    expected = postgres_migrate.EXPECTED_DEFINER_FUNCTIONS[
+        postgres_migrate.ACTIVATION_VERIFIER_VERSION
+    ]
     migrated_cursor.execute(
         "SELECT p.proname, p.prosrc FROM pg_proc AS p "
         "JOIN pg_namespace AS n ON n.oid = p.pronamespace "
@@ -1112,7 +1116,7 @@ def open_old_transaction(lab, isolation):
     # BEGIN with the isolation level of the attacker, then a measurable delay
     # on the database clock. Returns the session and the start of the
     # transaction (UTC, no zone).
-    session = lab.session("activation", isolation_level_of(isolation))
+    session = lab.session(LEGACY_ACTIVATION, isolation_level_of(isolation))
     try:
         started_at = session.scalar("SELECT transaction_timestamp() AT TIME ZONE 'UTC'")
         wait_until_clock_after(lab.cursor, started_at + OLD_TRANSACTION_DELAY)

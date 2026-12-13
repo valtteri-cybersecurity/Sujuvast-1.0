@@ -9,12 +9,17 @@ key.
 A successful authentication of an unchanged payload also proves that a new
 wrapper holds the same data key and that the context did not change. The
 decrypted value is discarded at once and never returned.
+
+A value of AAD version 2 is verified with its OrganizationBinding (SEC-V1-05);
+without one the envelope is opened as version 1 only.
 """
 
 from typing import NoReturn
 
+from carelog.security.aad import OrganizationBinding
 from carelog.security.envelope import EncryptedEnvelope
 from carelog.security.envelope import open_field
+from carelog.security.envelope import open_organization_field
 from carelog.security.key_management import SECRET_CHANGE_ERROR
 from carelog.security.key_management import SECRET_COPY_ERROR
 from carelog.security.key_management import RuntimeKeyProvider
@@ -46,14 +51,27 @@ class EnvelopeVerifier:
         field: tuple[int, int, int],
         record_id: int,
         revision: int,
+        binding: OrganizationBinding | None = None,
     ) -> bool:
         """Return True if the envelope authenticates, else raise an error."""
-        open_field(
+        if binding is None:
+            open_field(
+                self._provider,
+                envelope,
+                scope_id=scope_id,
+                field=field,
+                record_id=record_id,
+                revision=revision,
+            )
+            return True
+
+        open_organization_field(
             self._provider,
             envelope,
             scope_id=scope_id,
             field=field,
             record_id=record_id,
             revision=revision,
+            binding=binding,
         )
         return True
