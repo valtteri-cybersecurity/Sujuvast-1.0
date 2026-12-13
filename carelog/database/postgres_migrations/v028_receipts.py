@@ -66,6 +66,12 @@ MAX_ATTACHMENT_BYTES = 10485760
 # Largest plaintext chunk of the chunked AEAD (aead.MAX_PLAINTEXT_BYTE_LENGTH).
 MAX_CHUNK_BYTES = 65535
 
+# Size of a stored object of the chunked AEAD (payload format 2): a format
+# byte and a 7-byte nonce prefix, then every chunk with its 16-byte tag.
+# The CHECK below requires exactly this size (RECEIPT-SEC-01, N2).
+OBJECT_HEADER_BYTES = 8
+CHUNK_TAG_BYTES = 16
+
 ATTACHMENT_STATES = ("pending", "stored", "deleting")
 
 # The only AAD version of these envelopes (organization binding, AAD v2).
@@ -145,7 +151,8 @@ CHECK_CONSTRAINTS = {
         "plaintext_size >= 1 AND plaintext_size <= 10485760"
     ),
     ("expense_attachments", "chk_expense_attachments_ciphertext_size"): (
-        "ciphertext_size > plaintext_size"
+        "CASE WHEN chunk_size >= 1 THEN ciphertext_size = 8 + plaintext_size "
+        "+ 16 * ((plaintext_size + chunk_size - 1) / chunk_size) ELSE false END"
     ),
     ("expense_attachments", "chk_expense_attachments_ciphertext_sha256"): (
         "octet_length(ciphertext_sha256) = 32"
@@ -325,7 +332,10 @@ def upgrade(cursor):
             CONSTRAINT chk_expense_attachments_plaintext_size
                 CHECK (plaintext_size >= 1 AND plaintext_size <= 10485760),
             CONSTRAINT chk_expense_attachments_ciphertext_size
-                CHECK (ciphertext_size > plaintext_size),
+                CHECK (CASE WHEN chunk_size >= 1
+                       THEN ciphertext_size = 8 + plaintext_size
+                            + 16 * ((plaintext_size + chunk_size - 1) / chunk_size)
+                       ELSE false END),
             CONSTRAINT chk_expense_attachments_ciphertext_sha256
                 CHECK (octet_length(ciphertext_sha256) = 32),
             CONSTRAINT chk_expense_attachments_chunk_size

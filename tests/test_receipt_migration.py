@@ -42,7 +42,7 @@ def attachment_values(**changes):
         "storage_key": token_hex(32),
         "content_type_code": 1,
         "plaintext_size": 1000,
-        "ciphertext_size": 1040,
+        "ciphertext_size": 1024,
         "ciphertext_sha256": token_bytes(32),
         "chunk_size": 65535,
         "aad_version": 2,
@@ -253,6 +253,15 @@ def test_details_envelope_is_all_or_nothing(receipt_cursor, receipt_users):
     assert_postgres_error(cursor, psycopg.errors.CheckViolation, statement, wrong_dek_id)
 
 
+def test_largest_file_has_exact_ciphertext_size(receipt_cursor, receipt_users):
+    # 10 MiB in chunks of 65535 bytes is 161 chunks
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    insert_attachment(
+        receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"],
+        plaintext_size=10485760, ciphertext_size=8 + 10485760 + 16 * 161,
+    )
+
+
 def test_attachment_versions_and_current_version(receipt_cursor, receipt_users):
     cursor = receipt_cursor
     users = receipt_users
@@ -298,8 +307,11 @@ def test_current_attachment_of_another_receipt_is_refused(receipt_cursor, receip
         {"content_type_code": 0},
         {"content_type_code": 4},
         {"plaintext_size": 0},
-        {"plaintext_size": 10485761, "ciphertext_size": 10500000},
+        {"plaintext_size": 10485761, "ciphertext_size": 8 + 10485761 + 16 * 161},
         {"ciphertext_size": 1000},
+        {"ciphertext_size": 1023},
+        {"ciphertext_size": 1025},
+        {"plaintext_size": 65536, "ciphertext_size": 65536 + 8 + 16},
         {"ciphertext_sha256": token_bytes(31)},
         {"chunk_size": 0},
         {"chunk_size": 65536},

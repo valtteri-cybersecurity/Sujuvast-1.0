@@ -138,7 +138,10 @@ CREATE_ATTACHMENTS_STATEMENT = """
         CONSTRAINT chk_expense_attachments_plaintext_size
             CHECK (plaintext_size >= 1 AND plaintext_size <= 10485760),
         CONSTRAINT chk_expense_attachments_ciphertext_size
-            CHECK (ciphertext_size > plaintext_size),
+            CHECK (CASE WHEN chunk_size >= 1
+                       THEN ciphertext_size = 8 + plaintext_size
+                            + 16 * ((plaintext_size + chunk_size - 1) / chunk_size)
+                       ELSE false END),
         CONSTRAINT chk_expense_attachments_ciphertext_sha256
             CHECK (octet_length(ciphertext_sha256) = 32),
         CONSTRAINT chk_expense_attachments_chunk_size
