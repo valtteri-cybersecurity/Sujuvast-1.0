@@ -1177,6 +1177,14 @@ def definer_roles(migrated_cursor, connect_to_test_postgres):
     admin_connection.close()
 
 
+def same_owner(name):
+    # The owner list of function_owners when name owns every definer function
+    owners = []
+    for function in postgres_permissions.DEFINER_FUNCTIONS:
+        owners.append(name)
+    return owners
+
+
 def function_owners(cursor):
     owners = []
     for name, argument_types in postgres_permissions.DEFINER_FUNCTIONS:
@@ -1193,7 +1201,7 @@ def test_a_valid_definer_role_owns_the_functions_and_exactly_its_privileges(defi
     postgres_permissions.grant_definer_permissions(cursor, role, owner)
     postgres_permissions.check_definer_permissions(cursor, role, owner)
 
-    assert function_owners(cursor) == [role, role, role]
+    assert function_owners(cursor) == same_owner(role)
     # SEC-V1-04C: only the random role of this test is accepted as the owner
     postgres_migrate.validate_definer_functions(cursor, definer_role=role)
 
@@ -1226,7 +1234,7 @@ def test_a_definer_role_of_the_wrong_shape_is_refused_before_any_change(
 
     assert message in str(error.value)
     # The functions stay inert: owned by the table owner
-    assert function_owners(cursor) == [owner, owner, owner]
+    assert function_owners(cursor) == same_owner(owner)
 
 
 def test_a_definer_role_with_another_member_is_refused(definer_roles):
@@ -1305,7 +1313,7 @@ def test_apply_definer_permissions(definer_roles, connect_to_test_postgres, monk
 
     # Saved: a new connection sees the owner and the privileges
     postgres_permissions.check_definer_permissions(cursor, role, owner)
-    assert function_owners(cursor) == [role, role, role]
+    assert function_owners(cursor) == same_owner(role)
 
 
 # THE ROLE SETTINGS THAT KEEP A RAW TOKEN OUT OF THE SERVER LOG
@@ -1436,15 +1444,6 @@ DEFINER_ROLE_PASS_THROUGHS = (
         "carelog/database/postgres_permissions.py",
         "check_runtime_permissions",
         "validate_definer_functions",
-    ),
-    # R03B: the unregistered verifier candidate. Its upgrade forwards its own
-    # definer_role parameter unchanged to its validate. Nothing registers the
-    # candidate (see the test that follows the scan below), so the only callers
-    # that can supply a definer role are tests.
-    (
-        "carelog/database/postgres_migrations/activation_verifier_candidate.py",
-        "upgrade",
-        "validate",
     ),
 )
 
@@ -1609,10 +1608,11 @@ def collect_imported_names(source):
     return names
 
 
-def test_the_activation_verifier_candidate_stays_unregistered():
-    # The pass-through above is allowed only because nothing in production can
-    # call the candidate: no module under carelog/ imports it, and none of the
-    # migrations runs it. Only tests supply a definer role to it.
+def test_the_activation_verifier_validator_is_used_by_no_production_module():
+    # The combined validator takes a definer role, so nothing in production
+    # may call it: no module under carelog/ imports it, and no migration runs
+    # it. Only tests supply a definer role to it. Production uses the
+    # registered checks of install.sh, which take only the production role.
     candidate = "activation_verifier_candidate"
     importers = []
 
@@ -1630,8 +1630,8 @@ def test_the_activation_verifier_candidate_stays_unregistered():
             registered.append(version)
 
     assert registered == []
-    # The list is the real one: it still ends with the reviewed functions of v024
-    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.DEFINER_FUNCTIONS_VERSION
+    # The list is the real one: it ends with the verifier objects of v025
+    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.ACTIVATION_VERIFIER_VERSION
 
 
 def test_the_definer_checks_default_to_the_one_production_role():

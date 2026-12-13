@@ -3,6 +3,8 @@ import pytest
 from psycopg import sql
 
 from carelog.database import postgres_permissions
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
+from tests.legacy_activation_matrix import legacy_activation_registered
 from tests.postgres_helpers import assert_postgres_error
 from tests.test_auth_runtime_roles import check_capability_permissions
 from tests.test_auth_runtime_roles import runtime_roles
@@ -235,11 +237,13 @@ def test_the_new_capabilities_are_registered():
             "GRANT UPDATE (role) ON organization_memberships TO {}",
             "excessive privilege: UPDATE on organization_memberships.role",
         ),
-        # The non-authoritative reads check the inviter, so the column is needed
+        # v025: the inviter column is no longer readable, so a grant is an excess
         (
+            # v025 (F-05): the activation login reads no table any more, so
+            # a column it read before is an excess when it comes back
             "activation",
-            "REVOKE SELECT (invited_by_user_id) ON invitations FROM {}",
-            "missing privilege: SELECT on invitations.invited_by_user_id",
+            "GRANT SELECT (invited_by_user_id) ON invitations TO {}",
+            "excessive privilege: SELECT on invitations.invited_by_user_id",
         ),
         (
             "recovery",
@@ -268,8 +272,8 @@ def test_the_new_capabilities_are_registered():
         # not readable by it any more, so a grant of it is an excess
         (
             "activation",
-            "REVOKE SELECT (invitation_id) ON invitation_revocations FROM {}",
-            "missing privilege: SELECT on invitation_revocations.invitation_id",
+            "GRANT SELECT (invitation_id) ON invitation_revocations TO {}",
+            "excessive privilege: SELECT on invitation_revocations.invitation_id",
         ),
         (
             "activation",
@@ -593,12 +597,36 @@ def test_the_database_refuses_what_the_account_may_not_do(
             )
 
 
-def test_the_activation_capability_reads_the_inviter_id_and_no_address(
+def test_the_test_only_legacy_activation_capability_is_unknown_to_production():
+    # tests/legacy_activation_matrix.py: the v024 activation matrix exists
+    # only while a disposable test role is created. install.sh iterates the
+    # production matrix, which never knows it.
+    assert LEGACY_ACTIVATION not in postgres_permissions.RUNTIME_CAPABILITIES
+    assert LEGACY_ACTIVATION not in postgres_permissions.RUNTIME_FUNCTIONS
+    with pytest.raises(ValueError):
+        postgres_permissions.get_runtime_privileges(LEGACY_ACTIVATION)
+
+    with legacy_activation_registered():
+        assert LEGACY_ACTIVATION in postgres_permissions.RUNTIME_CAPABILITIES
+
+    assert LEGACY_ACTIVATION not in postgres_permissions.RUNTIME_CAPABILITIES
+    assert LEGACY_ACTIVATION not in postgres_permissions.RUNTIME_FUNCTIONS
+
+
+def test_the_legacy_registration_is_removed_when_the_grant_fails():
+    with pytest.raises(RuntimeError):
+        with legacy_activation_registered():
+            raise RuntimeError("grant failed")
+
+    assert LEGACY_ACTIVATION not in postgres_permissions.RUNTIME_CAPABILITIES
+    assert LEGACY_ACTIVATION not in postgres_permissions.RUNTIME_FUNCTIONS
+
+
+def test_the_activation_capability_reads_no_invitation_column(
     migrated_cursor, runtime_roles
 ):
-    # The non-authoritative reads check that the inviter is still an active
-    # admin of the organization, so the capability reads the inviter id. It
-    # still reads no address of an invitation.
+    # v025 (F-05): the bounded definer read replaced the direct reads, so the
+    # capability can read neither the inviter id nor an address.
     owner, create_role = runtime_roles
     role, connect_as_role = create_role("activation")
 
@@ -606,8 +634,11 @@ def test_the_activation_capability_reads_the_inviter_id_and_no_address(
     connection.autocommit = True
 
     with connection, connection.cursor() as role_cursor:
-        role_cursor.execute("SELECT invited_by_user_id FROM invitations")
-        assert role_cursor.fetchall() == []
+        assert_postgres_error(
+            role_cursor,
+            psycopg.errors.InsufficientPrivilege,
+            "SELECT invited_by_user_id FROM invitations",
+        )
         assert_postgres_error(
             role_cursor,
             psycopg.errors.InsufficientPrivilege,
@@ -661,7 +692,8 @@ def test_no_runtime_capability_inserts_an_account_directly(migrated_cursor, runt
             holders.append(capability)
 
     assert holders == []
-    assert "INSERT" not in postgres_permissions.get_runtime_privileges("activation")["users"]
+    # v025 (F-05): the activation login holds no table privilege at all
+    assert postgres_permissions.get_runtime_privileges("activation") == {}
 
 
 def test_no_runtime_account_can_change_the_email_or_the_name_of_an_account(
@@ -831,14 +863,17 @@ def function_signature(name, argument_types):
     return postgres_permissions.DEFINER_SCHEMA + "." + name + "(" + argument_types + ")"
 
 
-def test_only_the_activation_capability_executes_the_definer_functions(
+def test_each_capability_executes_exactly_its_definer_functions(
     migrated_cursor, runtime_roles
 ):
+    # v025: activation and activation_verifier each execute exactly their own
+    # functions, every other capability none
     owner, create_role = runtime_roles
 
     for capability in postgres_permissions.RUNTIME_CAPABILITIES:
         role, connect_as_role = create_role(capability)
-        allowed = capability == "activation"
+        own_functions = postgres_permissions.get_runtime_functions(capability)
+        allowed = len(own_functions) > 0
 
         migrated_cursor.execute(
             "SELECT has_schema_privilege(%s, %s, 'USAGE'), "
@@ -857,7 +892,8 @@ def test_only_the_activation_capability_executes_the_definer_functions(
                 "SELECT has_function_privilege(%s, %s, 'EXECUTE')",
                 (role, function_signature(name, argument_types)),
             )
-            assert migrated_cursor.fetchone()[0] is allowed, (capability, name)
+            expected = (name, argument_types) in own_functions
+            assert migrated_cursor.fetchone()[0] is expected, (capability, name)
 
 
 def test_the_definer_functions_belong_to_a_role_that_cannot_log_in(
@@ -881,28 +917,44 @@ def test_the_definer_functions_belong_to_a_role_that_cannot_log_in(
         assert security_definer is True
 
 
-def test_the_activation_account_cannot_call_a_function_without_the_token(
+def test_the_legacy_functions_are_refused_and_redemption_needs_the_token(
     migrated_cursor, runtime_roles
 ):
-    # EXECUTE is the only new capability, and without a valid raw token every
-    # function returns NULL and writes nothing.
+    # v025 (F-03): neither activation login can execute the legacy acceptance
+    # or completion of v024. Redemption belongs to the verifier, and without a
+    # valid raw token it returns NULL and writes nothing.
     owner, create_role = runtime_roles
-    role, connect_as_role = create_role("activation")
+    activation, connect_as_activation = create_role("activation")
+    verifier, connect_as_verifier = create_role("activation_verifier")
 
-    connection = connect_as_role()
+    connection = connect_as_activation()
     connection.autocommit = True
-
     with connection, connection.cursor() as role_cursor:
         for statement in DEFINER_CALLS:
-            role_cursor.execute(statement)
-            assert role_cursor.fetchone() == (None,), statement
+            assert_postgres_error(
+                role_cursor, psycopg.errors.InsufficientPrivilege, statement
+            )
+
+    redemption = DEFINER_CALLS[0]
+    connection = connect_as_verifier()
+    connection.autocommit = True
+    with connection, connection.cursor() as role_cursor:
+        role_cursor.execute(redemption)
+        assert role_cursor.fetchone() == (None,)
+        for statement in DEFINER_CALLS[1:]:
+            assert_postgres_error(
+                role_cursor, psycopg.errors.InsufficientPrivilege, statement
+            )
 
     migrated_cursor.execute("SELECT COUNT(*) FROM invitation_consumptions")
     assert migrated_cursor.fetchone()[0] == 0
 
 
 @pytest.mark.parametrize(
-    "capability", sorted(set(postgres_permissions.RUNTIME_CAPABILITIES) - {"activation"})
+    "capability",
+    sorted(
+        set(postgres_permissions.RUNTIME_CAPABILITIES) - {"activation", "activation_verifier"}
+    ),
 )
 def test_the_other_capabilities_cannot_call_a_definer_function(
     migrated_cursor, runtime_roles, capability
@@ -951,9 +1003,22 @@ def test_the_application_account_cannot_call_a_definer_function(app_database):
         ),
         (
             "activation",
-            "REVOKE EXECUTE ON FUNCTION carelog_definer.accept_invitation"
-            "(bytea, integer, bytea) FROM {}",
-            "missing privilege: EXECUTE on accept_invitation",
+            "REVOKE EXECUTE ON FUNCTION carelog_definer.read_invitation_summary"
+            "(bytea) FROM {}",
+            "missing privilege: EXECUTE on read_invitation_summary",
+        ),
+        (
+            # v025 (F-03): the legacy acceptance is an excess when it returns
+            "activation",
+            "GRANT EXECUTE ON FUNCTION carelog_definer.accept_invitation"
+            "(bytea, integer, bytea) TO {}",
+            "excessive privilege: EXECUTE on accept_invitation",
+        ),
+        (
+            "activation_verifier",
+            "GRANT EXECUTE ON FUNCTION carelog_definer.complete_account_activation"
+            "(bytea, bigint, bigint, integer, bytea[]) TO {}",
+            "excessive privilege: EXECUTE on complete_account_activation",
         ),
         (
             "activation",

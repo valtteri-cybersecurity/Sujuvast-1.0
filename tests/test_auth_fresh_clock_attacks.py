@@ -119,6 +119,7 @@ from tests.api.test_lifecycle_api import setting
 from tests.api.test_lifecycle_api import sign_in
 from tests.api.test_lifecycle_api import start_challenge
 from tests.api.test_lifecycle_api import started_activation
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.lifecycle_attack_support import RoleSession
 from tests.lifecycle_attack_support import RowLockHolder
 from tests.lifecycle_attack_support import changed_tables
@@ -283,22 +284,9 @@ EXPECTED_RUNTIME_PRIVILEGES = {
     #     activation login proves a session inside the database with the raw
     #     token and never reads a session row), and
     #   - account_activations without the column issued_at (REMOVED).
-    # No column and no privilege was added. The R03D candidate removes the
-    # rest too (see test_the_activation_and_verifier_logins_hold_no_privilege_on_the_touched_tables).
-    "activation": {
-        "account_activations": {
-            "SELECT": (
-                "id",
-                "user_id",
-                "invitation_id",
-                "process_digest",
-                "auth_generation",
-                "credential_id",
-                "credential_version",
-                "expires_at",
-            )
-        },
-    },
+    # No column and no privilege was added. v025 (F-R04, F-05) removed the
+    # rest: the activation capability holds no table privilege at all, so it
+    # has no entry here. A further strict reduction.
     "auth": {
         "sessions": {
             "SELECT": (
@@ -938,7 +926,7 @@ def build_scenario(lab, case):
     if name == "account_activation":
         setup = activation_setup(lab.env)
         return Scenario(
-            name, "activation", select_account_activation, (setup["process_digest"],),
+            name, LEGACY_ACTIVATION, select_account_activation, (setup["process_digest"],),
             "account_activations", setup["activation_id"], "flag", "is_open", None, 0,
         )
 
@@ -2057,6 +2045,10 @@ def completion_action(setting, process_token, authenticator_id, code):
         # this connection the service refuses at once (wiring), so the wait
         # for the guard would never happen.
         verifier_connect=runtime.activation_verifier_connect,
+        # F-R04 (6eaf722): the completion counts the process token first; a
+        # missing limiter is "unavailable" before any wait, as in
+        # carelog/security/lifecycle_api.py.
+        token_limiter=runtime.lifecycle_token_limiter,
     )
 
 

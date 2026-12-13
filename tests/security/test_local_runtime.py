@@ -286,9 +286,11 @@ def test_the_runtime_is_built_from_checked_accounts(
     assert parts["auth_connect"] is connects["auth"]
     assert parts["mfa_connect"] is connects["mfa"]
     assert parts["directory_connect"] is connects[local_runtime.DIRECTORY]
-    # The candidate verifier is not wired on the registered chain, and no
-    # notifier exists without the local outbox
-    assert runtime.activation_verifier_connect is None
+    # Since v025 the separate verifier login is checked and wired, and it is
+    # never the activation login. No notifier exists without the local outbox.
+    assert runtime.activation_verifier_connect is connects["activation_verifier"]
+    assert runtime.activation_verifier_connect is not runtime.activation_connect
+    assert roles["activation_verifier"] != roles["activation"]
     assert runtime.notifier is None
 
 

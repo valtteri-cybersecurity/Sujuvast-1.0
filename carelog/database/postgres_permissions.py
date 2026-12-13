@@ -1,6 +1,7 @@
 from psycopg import sql
 
 from carelog.database import postgres_migrate
+from carelog.database.postgres_migrations import activation_verifier_contract
 from carelog.database.postgres_connection import get_postgres_connection
 
 
@@ -1386,87 +1387,21 @@ RUNTIME_CAPABILITIES = {
     },
     # The account lifecycle (SEC-V1-04, docs/security/account-lifecycle.md).
     #
-    # "activation": redeem an invitation, start and complete an activation, and
-    # accept an invitation with an existing account (design section 20). Every
-    # write of these steps is done by the SECURITY DEFINER functions of the
-    # schema carelog_definer (v024), which verify the raw token inside the
-    # database and decide in one statement. The account itself has only the
-    # non-authoritative reads below and EXECUTE on those functions
-    # (RUNTIME_FUNCTIONS). It writes no table directly: a new identity is
-    # created only by redeem_invitation (its new_user step), after the token
-    # was verified. The earlier INSERT of an inert users row was removed
-    # (SEC-V1-04D-R1B, finding F-04D-5): it had no production use and let a
-    # holder of the credential reserve any address without a token. An inert
-    # row left by an older installation is still adopted and reset by
-    # redeem_invitation and never counts as evidence. The account cannot
-    # insert or update any users column, write a fence, a generation, a
-    # credential, a marker, a process, a factor, a recovery code, a membership
-    # or a platform permission, read a verifier or a seed, or delete any row.
-    #
-    # The reads are exactly the columns of the five non-authoritative reads of
-    # carelog/security/account_activation.py (SEC-V1-04F, F-05). The definer
-    # functions run as their owner and need none of them. The account cannot
-    # read fences, sessions or session revocations (no session digest), MFA
-    # factors, recovery sets, the platform guard or platform permissions.
-    # Residual (SEC-V1-05): the remaining reads are not limited to one
-    # organization (addresses, organization names, invitation metadata).
-    "activation": {
-        "users": {
-            "SELECT": ("id", "email", "is_active", "lifecycle_state"),
-        },
-        "account_auth_state": {
-            "SELECT": ("user_id", "auth_generation"),
-        },
-        "password_credentials": {
-            "SELECT": ("id", "user_id", "version"),
-        },
-        "organizations": {
-            "SELECT": ("id", "name", "is_active"),
-        },
-        "organization_memberships": {
-            "SELECT": ("organization_id", "user_id", "role", "is_active"),
-        },
-        "invitations": {
-            "SELECT": (
-                "id",
-                "kind",
-                "organization_id",
-                "email_key",
-                "role",
-                "invited_by_user_id",
-                "operator_reference",
-                "token_digest",
-                "expires_at",
-            ),
-        },
-        "invitation_consumptions": {
-            "SELECT": ("invitation_id", "user_id", "mode"),
-        },
-        "invitation_revocations": {
-            "SELECT": ("invitation_id",),
-        },
-        "account_activations": {
-            "SELECT": (
-                "id",
-                "user_id",
-                "invitation_id",
-                "process_digest",
-                "auth_generation",
-                "credential_id",
-                "credential_version",
-                "expires_at",
-            ),
-        },
-        "account_activation_completions": {
-            "SELECT": ("activation_id",),
-        },
-        # The service reads the current key version before the call, so a
-        # stale runtime key is a 503 before the token is sent. The decision
-        # is made again inside complete_account_activation.
-        "recovery_digest_keys": {
-            "SELECT": RECOVERY_DIGEST_KEY_VERSION_COLUMNS,
-        },
-    },
+    # "activation": accept an invitation with an existing account and read
+    # the bounded invitation summary (migration v025, SEC-V1-04F). Every step
+    # is a SECURITY DEFINER function of the schema carelog_definer, which
+    # verifies the raw tokens inside the database and decides in one
+    # statement (RUNTIME_FUNCTIONS). Finding F-05: the account holds no
+    # privilege on any table, view or sequence, so it cannot read addresses,
+    # invitation metadata or process rows. Finding F-03: it cannot execute
+    # the legacy accept_invitation (the stored digest as session proof) or
+    # complete_account_activation of v024.
+    "activation": {},
+    # "activation_verifier": the separate login that redeems an invitation,
+    # enrolls and completes the bound MFA of an activation and reads the
+    # bounded process summary, only through the definer functions of v025.
+    # It holds no table privilege either.
+    "activation_verifier": {},
     # "recovery": request and complete a password reset. A reset needs the
     # token and a second factor in one transaction, and it ends every session
     # of the account. It cannot read a verifier or a seed, create an account,
@@ -1665,17 +1600,22 @@ RUNTIME_CAPABILITIES = {
 # (SEC-V1-04C).
 DEFINER_ROLE = postgres_migrate.DEFINER_ROLE
 DEFINER_SCHEMA = postgres_migrate.DEFINER_SCHEMA
-DEFINER_FUNCTIONS = (
+V024_DEFINER_FUNCTIONS = (
     ("redeem_invitation", "bytea, text, text, bytea, integer"),
     ("complete_account_activation", "bytea, bigint, bigint, integer, bytea[]"),
     ("accept_invitation", "bytea, integer, bytea"),
 )
+# Since v025 (F-R04) the schema also holds the verifier functions. The two
+# lists of v024 and v025 are both kept: the schema check of a database whose
+# history ends at version 24 expects only the first.
+DEFINER_FUNCTIONS = V024_DEFINER_FUNCTIONS + activation_verifier_contract.FUNCTIONS
 
 # The runtime capabilities that may execute definer functions, and which
 # ones. Every other capability, the application account and PUBLIC have no
 # EXECUTE and no USAGE on the schema.
 RUNTIME_FUNCTIONS = {
-    "activation": DEFINER_FUNCTIONS,
+    "activation": activation_verifier_contract.ACTIVATION_FUNCTIONS,
+    "activation_verifier": activation_verifier_contract.VERIFIER_FUNCTIONS,
 }
 
 # The raw token is a bind parameter of a definer function call. PostgreSQL can
@@ -1778,7 +1718,7 @@ LARGE_OBJECT_ADMIN_STEP = build_large_object_admin_step()
 # resets every field of an inert row (left by an older installation, whose
 # activation account could still insert one) to the invited values (the
 # email becomes the invited email key).
-DEFINER_PRIVILEGES = {
+V024_DEFINER_PRIVILEGES = {
     "users": {
         "SELECT": ("id", "email", "is_active", "lifecycle_state"),
         "INSERT": ("email", "display_name", "role"),
@@ -1919,6 +1859,27 @@ DEFINER_PRIVILEGES = {
         "SELECT": ("session_id",),
     },
 }
+# Since v025 the definer role also has the column privileges of the verifier
+# functions (one combined contract).
+DEFINER_PRIVILEGES = activation_verifier_contract.definer_privileges(V024_DEFINER_PRIVILEGES)
+
+
+def get_definer_functions(version):
+    # The definer functions of a database whose history ends at version
+    # (24 or 25). Every other value is refused.
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        return DEFINER_FUNCTIONS
+    if version == postgres_migrate.DEFINER_FUNCTIONS_VERSION:
+        return V024_DEFINER_FUNCTIONS
+    raise ValueError("Unknown definer functions version")
+
+
+def get_definer_privileges(version):
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        return DEFINER_PRIVILEGES
+    if version == postgres_migrate.DEFINER_FUNCTIONS_VERSION:
+        return V024_DEFINER_PRIVILEGES
+    raise ValueError("Unknown definer functions version")
 
 
 def get_runtime_privileges(capability):
@@ -2050,9 +2011,11 @@ def check_definer_role_attributes(cursor, definer_role, owner_user):
         )
 
 
-def check_definer_role(cursor, definer_role, owner_user, *, verifier_mfa=False):
+def check_definer_role(
+    cursor, definer_role, owner_user, *, version=postgres_migrate.ACTIVATION_VERIFIER_VERSION
+):
     # The full check of the owner role after the grant: the attributes, it
-    # owns exactly the three definer functions and nothing else, it can
+    # owns exactly the definer functions of its version and nothing else, it can
     # create nothing, it can use the public schema, and no default privilege
     # names it.
     check_definer_role_attributes(cursor, definer_role, owner_user)
@@ -2086,13 +2049,8 @@ def check_definer_role(cursor, definer_role, owner_user, *, verifier_mfa=False):
     owned = cursor.fetchall()
     expected = []
 
-    for name, argument_types in DEFINER_FUNCTIONS:
+    for name, argument_types in get_definer_functions(version):
         expected.append((DEFINER_SCHEMA, name, argument_types))
-    if verifier_mfa:
-        from carelog.database.postgres_migrations import activation_verifier_contract
-
-        for name, argument_types in activation_verifier_contract.FUNCTIONS:
-            expected.append((DEFINER_SCHEMA, name, argument_types))
 
     if len(owned) != len(expected):
         raise RuntimeError(
@@ -2229,8 +2187,76 @@ def grant_definer_permissions(cursor, definer_role, owner_user):
         )
 
 
+def check_activation_bindings(cursor, owner, definer_role):
+    # The binding table of v025: a plain table of the owner, no RLS, no
+    # trigger, and no privilege of anyone but the owner, except the column
+    # privileges of the definer role.
+    cursor.execute("""
+        SELECT c.relkind = 'r' AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+               AND c.relowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = %s)
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_catalog.aclexplode(c.relacl) AS acl
+                   WHERE acl.grantee <> c.relowner
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_catalog.pg_trigger AS t
+                   WHERE t.tgrelid = c.oid AND NOT t.tgisinternal
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_catalog.pg_attribute AS a
+                   CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) AS acl
+                   WHERE a.attrelid = c.oid AND acl.grantee <> c.relowner
+                     AND acl.grantee <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = %s)
+               )
+        FROM pg_catalog.pg_class AS c
+        WHERE c.oid = 'public.activation_authenticator_bindings'::regclass
+    """, (owner, definer_role))
+    if cursor.fetchone() != (True,):
+        raise RuntimeError("Invalid activation authenticator binding relation")
+
+    cursor.execute("""
+        SELECT attname, atttypid = 'pg_catalog.int8'::regtype, attnotnull
+        FROM pg_catalog.pg_attribute
+        WHERE attrelid = 'public.activation_authenticator_bindings'::regclass
+          AND attnum > 0 AND NOT attisdropped
+        ORDER BY attname
+    """)
+    if cursor.fetchall() != [("activation_id", True, True), ("authenticator_id", True, True)]:
+        raise RuntimeError("Invalid activation authenticator binding columns")
+
+    cursor.execute("""
+        SELECT c.contype, a.attname,
+               c.confrelid = 'public.account_activations'::regclass,
+               c.confrelid = 'public.mfa_authenticators'::regclass,
+               x.attname,
+               CASE WHEN c.contype = 'f' THEN
+                   c.confdeltype = 'c' AND c.confupdtype = 'a' AND c.confmatchtype = 's'
+               END,
+               c.convalidated AND NOT c.condeferrable
+        FROM pg_catalog.pg_constraint AS c
+        LEFT JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.conrelid
+          AND c.conkey = ARRAY[a.attnum]
+        LEFT JOIN pg_catalog.pg_attribute AS x ON x.attrelid = c.confrelid
+          AND c.confkey = ARRAY[x.attnum]
+        WHERE c.conrelid = 'public.activation_authenticator_bindings'::regclass
+        ORDER BY c.contype, a.attname
+    """)
+    expected = [
+        ("f", "activation_id", True, False, "id", True, True),
+        ("f", "authenticator_id", False, True, "id", True, True),
+        ("p", "authenticator_id", False, False, None, None, True),
+    ]
+    if cursor.fetchall() != expected:
+        raise RuntimeError("Invalid activation authenticator binding constraints")
+
+
 def check_definer_permissions(
-    cursor, definer_role, owner_user, allowed_executors=(), *, verifier_mfa=False
+    cursor,
+    definer_role,
+    owner_user,
+    allowed_executors=(),
+    *,
+    version=postgres_migrate.ACTIVATION_VERIFIER_VERSION,
 ):
     # The owner role, its exact table privileges, and the definer functions:
     # their attributes and bodies (postgres_migrate), their owner (the role),
@@ -2243,9 +2269,9 @@ def check_definer_permissions(
     # table owner) and check_exact_table_privileges (DEFINER_PRIVILEGES). The
     # loop below refuses any other owner, so the exact privileges are always
     # checked once here, never skipped.
-    check_definer_role(cursor, definer_role, owner_user, verifier_mfa=verifier_mfa)
+    check_definer_role(cursor, definer_role, owner_user, version=version)
     postgres_migrate.validate_definer_functions(
-        cursor, definer_role=definer_role, verifier_mfa=verifier_mfa
+        cursor, definer_role=definer_role, version=version
     )
 
     allowed = [definer_role]
@@ -2253,12 +2279,10 @@ def check_definer_permissions(
     for executor in allowed_executors:
         allowed.append(executor)
 
-    functions = DEFINER_FUNCTIONS
-    if verifier_mfa:
-        from carelog.database.postgres_migrations import activation_verifier_contract
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        check_activation_bindings(cursor, owner_user, definer_role)
 
-        functions += activation_verifier_contract.FUNCTIONS
-    for name, argument_types in functions:
+    for name, argument_types in get_definer_functions(version):
         if get_definer_function_owner(cursor, name, argument_types) != definer_role:
             raise RuntimeError(
                 f"Definer function is not owned by the definer role: {name}"

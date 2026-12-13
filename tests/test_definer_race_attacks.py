@@ -116,6 +116,7 @@ from carelog.services.organizations import set_organization_active
 from carelog.services.users import deactivate_user
 from carelog.services.users import update_user
 from tests.api.auth_http_support import ORIGIN
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.lifecycle_attack_support import OUTCOME_NULL
 from tests.lifecycle_attack_support import OUTCOME_VALUE
 from tests.lifecycle_attack_support import RoleSession
@@ -693,7 +694,7 @@ def assert_a_valid_invitation_restarts_the_leftover(lab, inert_id):
     process_text, process_token, process_digest = new_token("activation")
 
     activation_id = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_redeem_invitation,
         token,
         DISPLAY_NAME,
@@ -723,7 +724,7 @@ def assert_a_valid_invitation_restarts_the_leftover(lab, inert_id):
     authenticator_id = insert_pending_authenticator(cursor, inert_id)
     insert_recovery_digest_key_row(cursor)
     completed = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         process_token,
         authenticator_id,
@@ -799,7 +800,7 @@ def test_an_operator_command_waits_behind_a_paused_redemption_and_runs_after_it(
 
     # The consumed invitation gives nothing to an acceptance
     accepted = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_accept_invitation,
         decode_token(setting["token"]),
         inert_id,
@@ -814,7 +815,7 @@ def test_an_operator_command_waits_behind_a_paused_redemption_and_runs_after_it(
         authenticator_id = insert_pending_authenticator(cursor, inert_id)
         insert_recovery_digest_key_row(cursor)
         completed = lab.env.call(
-            "activation",
+            LEGACY_ACTIVATION,
             call_complete_account_activation,
             attack["process_token"],
             authenticator_id,
@@ -871,7 +872,7 @@ def test_a_redemption_after_a_committed_operator_command_is_refused_without_adop
     # E2: the attacker's own process token and the dead invitation token give
     # nothing
     completed = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         decode_token(process_text),
         1,
@@ -880,7 +881,7 @@ def test_a_redemption_after_a_committed_operator_command_is_refused_without_adop
         new_code_digests(),
     )
     accepted = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_accept_invitation,
         decode_token(setting["token"]),
         inert_id,
@@ -1088,7 +1089,7 @@ def isolation_level_of(name):
 def open_stale_transaction(lab, isolation_name):
     # BEGIN with the isolation level of the attacker; the first SELECT fixes
     # the snapshot of the whole transaction
-    session = lab.session("activation", isolation_level_of(isolation_name))
+    session = lab.session(LEGACY_ACTIVATION, isolation_level_of(isolation_name))
     try:
         session.cursor.execute("SELECT id FROM invitations ORDER BY id LIMIT 1")
         session.cursor.fetchall()
@@ -1584,7 +1585,7 @@ def test_a_redemption_in_a_frozen_transaction_refuses_an_expired_invitation(
 
     # The refused process token gives nothing to a completion either
     refused_completion = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         process_token,
         1,
@@ -1651,7 +1652,7 @@ def test_an_acceptance_in_a_frozen_transaction_refuses_an_expired_invitation_or_
     assert scalar(cursor, "SELECT COUNT(*) FROM invitation_consumptions") == 0
 
     # A replay gives nothing either
-    replay = lab.env.call("activation", call_accept_invitation, *arguments)
+    replay = lab.env.call(LEGACY_ACTIVATION, call_accept_invitation, *arguments)
     assert replay is None
 
 
@@ -1729,7 +1730,7 @@ def test_a_completion_in_a_frozen_transaction_refuses_an_expired_process_and_enr
     ) == generation_before
 
     # A replay gives nothing either
-    replay = lab.env.call("activation", call_complete_account_activation, *arguments)
+    replay = lab.env.call(LEGACY_ACTIVATION, call_complete_account_activation, *arguments)
     assert replay is None
 
 
@@ -1825,7 +1826,7 @@ def test_a_redemption_and_a_completion_in_one_frozen_transaction_are_both_refuse
     # The first process is still the only one and is not completed (its own
     # enrollment has expired, so a completion is refused now)
     stale_first = lab.env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         first["process_token"],
         authenticator_id,
@@ -2435,7 +2436,7 @@ def test_an_uncommitted_activation_insert_cannot_hold_an_address(
     call = bound_service_waits(monkeypatch)
     before = database_snapshot(cursor)
 
-    attacker = lab.session()
+    attacker = lab.session("activation")
     try:
         with pytest.raises(psycopg.errors.InsufficientPrivilege) as error:
             attacker.cursor.execute(
@@ -2670,7 +2671,7 @@ def test_a_committed_inert_row_refuses_the_waiting_redemption_cleanly_and_a_retr
     inert_id = user_id_of(cursor, LATE_INVITEE_EMAIL)
 
     activation_id = lab.env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert activation_id is not None

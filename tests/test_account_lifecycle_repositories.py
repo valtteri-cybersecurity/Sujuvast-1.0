@@ -127,6 +127,7 @@ from tests.postgres_helpers import (
     insert_user,
     utc_now,
 )
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.test_auth_runtime_roles import runtime_roles
 from tests.test_postgres_permissions import app_database, get_table_owner
 
@@ -403,7 +404,7 @@ def activation_setup(env, email="invited.person@example.com", kind="member"):
     process_text, process_token, process_digest = new_token("activation")
 
     activation_id = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, process_digest)
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, process_digest)
     )
     assert activation_id is not None
 
@@ -495,7 +496,7 @@ def completion_arguments(env, setup):
 
 def complete(env, setup):
     return env.call(
-        "activation", call_complete_account_activation, *completion_arguments(env, setup)
+        LEGACY_ACTIVATION, call_complete_account_activation, *completion_arguments(env, setup)
     )
 
 
@@ -643,7 +644,7 @@ def test_redeem_creates_the_identity_and_binds_the_process_to_its_state(env):
     # transaction clock): the decision of the call lies between the two
     clock_before = scalar(env.cursor, "SELECT clock_timestamp() AT TIME ZONE 'UTC'")
     activation_id = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, process_digest)
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, process_digest)
     )
     clock_after = scalar(env.cursor, "SELECT clock_timestamp() AT TIME ZONE 'UTC'")
 
@@ -701,11 +702,11 @@ def test_redemption_consumes_the_invitation_once(env):
     setup = redemption_setup(env.cursor)
 
     first = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
     counts = redemption_counts(env.cursor)
     second = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert first is not None
@@ -718,7 +719,7 @@ def test_redemption_of_a_bootstrap_invitation_needs_no_organization(env):
     setup = redemption_setup(env.cursor, "first.platform.user@example.com", kind="bootstrap")
 
     redeemed = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert redeemed is not None
@@ -736,7 +737,7 @@ def test_a_redemption_of_either_kind_writes_the_platform_guard_once(env, kind):
     before = guard_version(env.cursor)
 
     redeemed = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert redeemed is not None
@@ -813,7 +814,7 @@ def test_redemption_is_refused_and_writes_nothing(env, case):
         change_inviter(env.cursor, case, setup["organization_id"], setup["admin_id"])
     counts = redemption_counts(env.cursor)
 
-    assert env.call("activation", call_redeem_invitation, *arguments) is None
+    assert env.call(LEGACY_ACTIVATION, call_redeem_invitation, *arguments) is None
 
     assert redemption_counts(env.cursor) == counts
     assert scalar(env.cursor, "SELECT COUNT(*) FROM invitation_consumptions") == 0
@@ -835,7 +836,7 @@ def test_a_new_invitation_restarts_a_pending_identity(env):
     process_text, process_token, process_digest = new_token("activation")
 
     activation_id = env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_redeem_invitation,
         token,
         "Renamed Person",
@@ -867,7 +868,7 @@ def test_a_new_invitation_restarts_a_pending_identity(env):
         (first["user_id"],),
     ) == [("Renamed Person", "pending")]
     # The first process belongs to an older generation: it is not open any more
-    first_process = env.call("activation", select_account_activation, first["process_digest"])
+    first_process = env.call(LEGACY_ACTIVATION, select_account_activation, first["process_digest"])
     assert first_process["is_open"] is False
 
 
@@ -888,7 +889,7 @@ def test_an_inert_pending_row_is_adopted_and_reset_by_the_redemption(env):
     users = scalar(env.cursor, "SELECT COUNT(*) FROM users")
 
     activation_id = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert activation_id is not None
@@ -920,7 +921,7 @@ def test_a_bootstrap_redemption_also_adopts_an_inert_pending_row(env):
     users = scalar(env.cursor, "SELECT COUNT(*) FROM users")
 
     activation_id = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert activation_id is not None
@@ -986,7 +987,7 @@ def test_a_refused_redemption_adopts_no_inert_pending_row(env, case):
         change_inviter(env.cursor, case, setup["organization_id"], setup["admin_id"])
     counts = redemption_counts(env.cursor)
 
-    assert env.call("activation", call_redeem_invitation, *arguments) is None
+    assert env.call(LEGACY_ACTIVATION, call_redeem_invitation, *arguments) is None
 
     assert redemption_counts(env.cursor) == counts
     assert scalar(
@@ -1008,7 +1009,7 @@ def test_an_inert_pending_row_alone_activates_nothing(env):
     insert_session(env.cursor, owner_id, owner_digest, 1, "aal2", FUTURE)
 
     completed = env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         token_bytes(32),
         authenticator_id,
@@ -1017,7 +1018,7 @@ def test_an_inert_pending_row_alone_activates_nothing(env):
         [token_bytes(32)],
     )
     accepted = env.call(
-        "activation", call_accept_invitation, token_bytes(32), inert_id, owner_digest
+        LEGACY_ACTIVATION, call_accept_invitation, token_bytes(32), inert_id, owner_digest
     )
 
     assert completed is None
@@ -1039,7 +1040,7 @@ def test_two_concurrent_redemptions_consume_the_invitation_once(env):
     second_arguments = redeem_arguments(setup, new_token("activation")[2])
 
     results, errors = run_in_parallel(
-        env, "activation", call_redeem_invitation, [first_arguments, second_arguments]
+        env, LEGACY_ACTIVATION, call_redeem_invitation, [first_arguments, second_arguments]
     )
 
     assert errors == [None, None]
@@ -1056,7 +1057,7 @@ def test_two_concurrent_redemptions_consume_the_invitation_once(env):
     ) == 1
 
 
-@pytest.mark.parametrize("capability", ("activation", "operator"))
+@pytest.mark.parametrize("capability", (LEGACY_ACTIVATION, "operator"))
 def test_select_user_by_email_key_returns_only_the_id_and_the_state(env, capability):
     user_id = insert_user(env.cursor, "Found.Person@Example.com")
 
@@ -1069,7 +1070,7 @@ def test_select_user_by_email_key_returns_only_the_id_and_the_state(env, capabil
 def test_select_invitation_by_digest_never_returns_the_digest(env):
     setup = redemption_setup(env.cursor)
 
-    found = env.call("activation", select_invitation_by_digest, setup["digest"])
+    found = env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])
 
     assert found["id"] == setup["invitation_id"]
     assert found["kind"] == "member"
@@ -1078,23 +1079,23 @@ def test_select_invitation_by_digest_never_returns_the_digest(env):
     assert found["role"] == "worker"
     assert found["is_open"] is True
     assert "token_digest" not in found
-    assert env.call("activation", select_invitation_by_digest, token_bytes(32)) is None
+    assert env.call(LEGACY_ACTIVATION, select_invitation_by_digest, token_bytes(32)) is None
 
     env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
-    consumed = env.call("activation", select_invitation_by_digest, setup["digest"])
+    consumed = env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])
     assert consumed["is_open"] is False
 
 
 @pytest.mark.parametrize("case", INVITER_CASES)
 def test_an_invitation_is_not_open_when_its_inviter_can_no_longer_invite(env, case):
     setup = redemption_setup(env.cursor)
-    assert env.call("activation", select_invitation_by_digest, setup["digest"])["is_open"] is True
+    assert env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])["is_open"] is True
 
     change_inviter(env.cursor, case, setup["organization_id"], setup["admin_id"])
 
-    found = env.call("activation", select_invitation_by_digest, setup["digest"])
+    found = env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])
     assert found["is_open"] is False
     assert scalar(env.cursor, "SELECT COUNT(*) FROM invitation_consumptions") == 0
 
@@ -1102,7 +1103,7 @@ def test_an_invitation_is_not_open_when_its_inviter_can_no_longer_invite(env, ca
 def test_a_bootstrap_invitation_has_no_inviter_and_stays_open(env):
     setup = redemption_setup(env.cursor, "first.platform.user@example.com", kind="bootstrap")
 
-    found = env.call("activation", select_invitation_by_digest, setup["digest"])
+    found = env.call(LEGACY_ACTIVATION, select_invitation_by_digest, setup["digest"])
 
     assert found["is_open"] is True
 
@@ -1115,7 +1116,7 @@ def test_another_admin_keeps_the_invitation_of_a_demoted_inviter_unusable(env):
     demote_member(env.cursor, setup["organization_id"], setup["admin_id"])
 
     result = env.call(
-        "activation", call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert result is None
@@ -1166,8 +1167,8 @@ def test_acceptance_consumes_the_invitation_once_and_adds_the_membership(env):
     setup = acceptance_setup(env.cursor)
     arguments = (setup["token"], setup["user_id"], setup["session_digest"])
 
-    first = env.call("activation", call_accept_invitation, *arguments)
-    second = env.call("activation", call_accept_invitation, *arguments)
+    first = env.call(LEGACY_ACTIVATION, call_accept_invitation, *arguments)
+    second = env.call(LEGACY_ACTIVATION, call_accept_invitation, *arguments)
 
     assert first == setup["organization_id"]
     assert second is None
@@ -1186,7 +1187,7 @@ def test_acceptance_reactivates_an_ended_membership_with_the_invited_role(env):
     before = membership_of(env.cursor, setup["organization_id"], setup["user_id"])
 
     result = env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_accept_invitation,
         setup["token"],
         setup["user_id"],
@@ -1207,7 +1208,7 @@ def test_an_acceptance_writes_the_platform_guard_once(env):
     before = guard_version(env.cursor)
 
     result = env.call(
-        "activation",
+        LEGACY_ACTIVATION,
         call_accept_invitation,
         setup["token"],
         setup["user_id"],
@@ -1296,7 +1297,7 @@ def test_acceptance_is_refused_and_writes_nothing(env, case):
     )
 
     result = env.call(
-        "activation", call_accept_invitation, token, setup["user_id"], session_digest
+        LEGACY_ACTIVATION, call_accept_invitation, token, setup["user_id"], session_digest
     )
 
     assert result is None
@@ -1323,7 +1324,7 @@ def test_acceptance_refuses_a_bootstrap_invitation(env):
     guard_before = guard_version(env.cursor)
 
     result = env.call(
-        "activation", call_accept_invitation, token, identity["user_id"], session_digest
+        LEGACY_ACTIVATION, call_accept_invitation, token, identity["user_id"], session_digest
     )
 
     assert result is None
@@ -1362,7 +1363,7 @@ def activation_counts(cursor):
 def test_select_account_activation_tells_whether_the_process_is_open(env):
     setup = activation_setup(env)
 
-    found = env.call("activation", select_account_activation, setup["process_digest"])
+    found = env.call(LEGACY_ACTIVATION, select_account_activation, setup["process_digest"])
 
     assert found["id"] == setup["activation_id"]
     assert found["user_id"] == setup["user_id"]
@@ -1372,22 +1373,22 @@ def test_select_account_activation_tells_whether_the_process_is_open(env):
     assert found["role"] == "worker"
     assert found["is_open"] is True
     assert "process_digest" not in found
-    assert env.call("activation", select_account_activation, token_bytes(32)) is None
+    assert env.call(LEGACY_ACTIVATION, select_account_activation, token_bytes(32)) is None
 
     assert advance_auth_generation(env.cursor, setup["user_id"], 1) == 2
-    stale = env.call("activation", select_account_activation, setup["process_digest"])
+    stale = env.call(LEGACY_ACTIVATION, select_account_activation, setup["process_digest"])
     assert stale["is_open"] is False
 
 
 @pytest.mark.parametrize("case", INVITER_CASES)
 def test_an_activation_process_is_not_open_when_its_inviter_can_no_longer_invite(env, case):
     setup = activation_setup(env)
-    found = env.call("activation", select_account_activation, setup["process_digest"])
+    found = env.call(LEGACY_ACTIVATION, select_account_activation, setup["process_digest"])
     assert found["is_open"] is True
 
     change_inviter(env.cursor, case, setup["organization_id"], setup["admin_id"])
 
-    stale = env.call("activation", select_account_activation, setup["process_digest"])
+    stale = env.call(LEGACY_ACTIVATION, select_account_activation, setup["process_digest"])
     assert stale["is_open"] is False
 
 
@@ -1395,9 +1396,9 @@ def test_completing_an_activation_activates_the_identity_once(env):
     setup = completion_setup(env)
     arguments = completion_arguments(env, setup)
 
-    first = env.call("activation", call_complete_account_activation, *arguments)
+    first = env.call(LEGACY_ACTIVATION, call_complete_account_activation, *arguments)
     counts = activation_counts(env.cursor)
-    second = env.call("activation", call_complete_account_activation, *arguments)
+    second = env.call(LEGACY_ACTIVATION, call_complete_account_activation, *arguments)
 
     assert first == setup["user_id"]
     assert second is None
@@ -1582,7 +1583,7 @@ def test_completing_an_activation_is_refused_and_writes_nothing(env, case):
     counts = activation_counts(env.cursor)
     state = rows(env.cursor, "SELECT is_active, lifecycle_state FROM users WHERE id = %s", (user_id,))
 
-    result = env.call("activation", call_complete_account_activation, *arguments)
+    result = env.call(LEGACY_ACTIVATION, call_complete_account_activation, *arguments)
 
     assert result is None
     assert activation_counts(env.cursor) == counts
@@ -1596,7 +1597,7 @@ def test_two_concurrent_completions_consume_the_process_once(env):
     arguments = completion_arguments(env, setup)
 
     results, errors = run_in_parallel(
-        env, "activation", call_complete_account_activation, [arguments, arguments]
+        env, LEGACY_ACTIVATION, call_complete_account_activation, [arguments, arguments]
     )
 
     assert errors == [None, None]
@@ -2277,7 +2278,7 @@ def test_two_bootstrap_completions_grant_the_permission_once(env):
 
     results, errors = run_in_parallel(
         env,
-        "activation",
+        LEGACY_ACTIVATION,
         call_complete_account_activation,
         [completion_arguments(env, first), completion_arguments(env, second)],
     )
@@ -2899,14 +2900,14 @@ def test_a_new_key_version_revokes_every_recovery_set_but_no_authenticator(env):
 
 
 def test_the_current_key_version_is_the_highest_version_and_nothing_else_is_read(env):
-    for capability in ("auth_state", "activation"):
+    for capability in ("auth_state", LEGACY_ACTIVATION):
         assert env.call(capability, select_current_recovery_key_version) is None
 
     insert_recovery_digest_key_row(env.cursor, 1)
     insert_recovery_digest_key_row(env.cursor, 3)
     insert_recovery_digest_key_row(env.cursor, 2)
 
-    for capability in ("auth_state", "activation", "recovery"):
+    for capability in ("auth_state", LEGACY_ACTIVATION, "recovery"):
         assert env.call(capability, select_current_recovery_key_version) == 3
 
 

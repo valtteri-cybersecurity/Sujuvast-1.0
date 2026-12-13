@@ -20,11 +20,12 @@ fail() {
 # carelog_migrator accounts are created by the administrator beforehand,
 # for example in a Docker container. See README.md. The optional runtime
 # capability accounts (carelog_auth, carelog_auth_state, carelog_credential,
-# carelog_identity, carelog_mfa, carelog_activation, carelog_recovery,
-# carelog_operator and the maintenance and rate-limit accounts) are also
-# created by the administrator; this script only sets their privileges. The
-# activation account needs the NOLOGIN role carelog_activation_definer (the
-# owner of the definer functions of migration v024, a role of which
+# carelog_identity, carelog_mfa, carelog_activation,
+# carelog_activation_verifier, carelog_recovery, carelog_operator and the
+# maintenance and rate-limit accounts) are also created by the administrator;
+# this script only sets their privileges. The activation and verifier
+# accounts need the NOLOGIN role carelog_activation_definer (the owner of the
+# definer functions of migrations v024 and v025, a role of which
 # carelog_migrator is a member WITH INHERIT TRUE, SET TRUE), the schema
 # carelog_definer owned by carelog_migrator, and the role settings
 # log_parameter_max_length = 0 and log_parameter_max_length_on_error = 0,

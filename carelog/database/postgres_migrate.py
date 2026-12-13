@@ -5,6 +5,7 @@ import re
 from psycopg import pq
 
 from carelog.database.postgres_connection import get_postgres_connection
+from carelog.database.postgres_migrations import activation_verifier_contract
 from carelog.database.postgres_migrations import (
     v001_users,
     v002_clients,
@@ -30,6 +31,7 @@ from carelog.database.postgres_migrations import (
     v022_organizations,
     v023_account_lifecycle,
     v024_activation_functions,
+    v025_activation_verifier,
 )
 from carelog.database.postgres_migrations.v022_organizations import (
     LegacyOrganizationBinding,
@@ -78,6 +80,7 @@ MIGRATIONS = [
     (22, ORGANIZATION_TABLES, v022_organizations.upgrade),
     (23, LIFECYCLE_TABLES, v023_account_lifecycle.upgrade),
     (24, None, v024_activation_functions.upgrade),
+    (25, "activation_authenticator_bindings", v025_activation_verifier.upgrade),
 ]
 
 # The migration that needs the operator's approval for existing data.
@@ -425,6 +428,10 @@ EXPECTED_COLUMNS = {
         ("activation_id", "bigint", "NO", None),
         ("completed_at", "timestamp without time zone", "NO", UTC_NOW),
     ],
+    "activation_authenticator_bindings": [
+        ("activation_id", "bigint", "NO", None),
+        ("authenticator_id", "bigint", "NO", None),
+    ],
     "password_resets": [
         ("id", "bigint", "NO", None),
         ("user_id", "integer", "NO", None),
@@ -607,6 +614,7 @@ EXPECTED_V023_CHANGED_DEFAULTS = {
 # other table has the primary key id.
 EXPECTED_PRIMARY_KEYS = {
     "account_fences": ["user_id"],
+    "activation_authenticator_bindings": ["authenticator_id"],
 }
 
 # The only generated (GENERATED ALWAYS ... STORED) columns: table, column.
@@ -819,6 +827,14 @@ EXPECTED_INDEXES = {
             23,
             "uq_account_activation_completions_activation_id",
             True,
+            ["activation_id"],
+        ),
+    ],
+    "activation_authenticator_bindings": [
+        (
+            25,
+            "idx_activation_authenticator_bindings_process",
+            False,
             ["activation_id"],
         ),
     ],
@@ -1066,6 +1082,10 @@ EXPECTED_FOREIGN_KEYS = {
     "account_activation_completions": [
         (23, "activation_id", "account_activations", "id", "CASCADE", "RESTRICT"),
     ],
+    "activation_authenticator_bindings": [
+        (25, "activation_id", "account_activations", "id", "CASCADE", "RESTRICT"),
+        (25, "authenticator_id", "mfa_authenticators", "id", "CASCADE", "RESTRICT"),
+    ],
     "password_resets": [
         (23, "user_id") + USER_REFERENCE,
         (23,) + GENERATION_REFERENCE,
@@ -1149,6 +1169,8 @@ DEFINER_SCHEMA = v024_activation_functions.DEFINER_SCHEMA
 # another name: only tests do, with the random role of their own fixture.
 DEFINER_ROLE = "carelog_activation_definer"
 DEFINER_FUNCTIONS_VERSION = 24
+# The verifier functions of F-R04 (SEC-V1-04F) join the schema in v025.
+ACTIVATION_VERIFIER_VERSION = 25
 DEFINER_SEARCH_PATH = ["search_path=pg_catalog, pg_temp"]
 EXPECTED_DEFINER_FUNCTIONS = {
     24: {
@@ -1169,6 +1191,13 @@ EXPECTED_DEFINER_FUNCTIONS = {
         ),
     },
 }
+EXPECTED_DEFINER_FUNCTIONS[ACTIVATION_VERIFIER_VERSION] = dict(
+    EXPECTED_DEFINER_FUNCTIONS[DEFINER_FUNCTIONS_VERSION]
+)
+for _name, _expected in activation_verifier_contract.EXPECTED_FUNCTIONS.items():
+    if _name in EXPECTED_DEFINER_FUNCTIONS[ACTIVATION_VERIFIER_VERSION]:
+        raise RuntimeError("Duplicate definer function")
+    EXPECTED_DEFINER_FUNCTIONS[ACTIVATION_VERIFIER_VERSION][_name] = _expected
 
 
 # CHECK constraints by the migration that creates them:
@@ -2076,7 +2105,9 @@ def get_table_owner_name(cursor):
     return cursor.fetchone()[0]
 
 
-def validate_definer_owner_role(cursor, definer_role, table_owner, *, verifier_mfa=False):
+def validate_definer_owner_role(
+    cursor, definer_role, table_owner, *, version=ACTIVATION_VERIFIER_VERSION
+):
     # The full shape of the definer role that owns the functions (design
     # 20.3), checked by the existing checks of postgres_permissions.py, where
     # the role rules and DEFINER_PRIVILEGES are defined:
@@ -2094,23 +2125,21 @@ def validate_definer_owner_role(cursor, definer_role, table_owner, *, verifier_m
     # would be circular). The checks are reused, not copied.
     from carelog.database import postgres_permissions
 
-    privileges = postgres_permissions.DEFINER_PRIVILEGES
-    if verifier_mfa:
-        from carelog.database.postgres_migrations import activation_verifier_contract
-
-        privileges = activation_verifier_contract.definer_privileges(privileges)
+    privileges = postgres_permissions.get_definer_privileges(version)
     postgres_permissions.check_definer_role(
-        cursor, definer_role, table_owner, verifier_mfa=verifier_mfa
+        cursor, definer_role, table_owner, version=version
     )
     postgres_permissions.check_exact_table_privileges(
         cursor, definer_role, privileges
     )
 
 
-def validate_definer_functions(cursor, *, definer_role=DEFINER_ROLE, verifier_mfa=False):
+def validate_definer_functions(
+    cursor, *, definer_role=DEFINER_ROLE, version=ACTIVATION_VERIFIER_VERSION
+):
     # The definer functions run with the rights of their owner, so every
     # property that decides what they do is checked (design 20.6):
-    # - exactly the three functions of EXPECTED_DEFINER_FUNCTIONS, no
+    # - exactly the functions of EXPECTED_DEFINER_FUNCTIONS[version], no
     #   overload and no other function in the schema,
     # - LANGUAGE sql, a plain function, SECURITY DEFINER, VOLATILE, STRICT,
     #   PARALLEL UNSAFE, not a set, not leakproof, no default argument, the
@@ -2137,11 +2166,10 @@ def validate_definer_functions(cursor, *, definer_role=DEFINER_ROLE, verifier_mf
     if definer_role == table_owner:
         raise RuntimeError("The definer role cannot be the owner of the tables")
 
-    expected = EXPECTED_DEFINER_FUNCTIONS[DEFINER_FUNCTIONS_VERSION]
-    if verifier_mfa:
-        from carelog.database.postgres_migrations import activation_verifier_contract
-
-        expected = {**expected, **activation_verifier_contract.EXPECTED_FUNCTIONS}
+    # version: the last definer version of the history (24 or 25).
+    if version not in EXPECTED_DEFINER_FUNCTIONS:
+        raise ValueError("Unknown definer functions version")
+    expected = EXPECTED_DEFINER_FUNCTIONS[version]
 
     cursor.execute("""
         SELECT p.proname,
@@ -2289,7 +2317,7 @@ def validate_definer_functions(cursor, *, definer_role=DEFINER_ROLE, verifier_mf
     # the inert state), the role itself is checked as well.
     if owners[0] == definer_role:
         validate_definer_owner_role(
-            cursor, definer_role, table_owner, verifier_mfa=verifier_mfa
+            cursor, definer_role, table_owner, version=version
         )
 
 
@@ -2380,7 +2408,12 @@ def validate_schema(cursor, applied_versions, *, definer_role=DEFINER_ROLE):
         validate_created_by_function(cursor)
 
     if DEFINER_FUNCTIONS_VERSION in applied_versions:
-        validate_definer_functions(cursor, definer_role=definer_role)
+        definer_version = DEFINER_FUNCTIONS_VERSION
+        if ACTIVATION_VERIFIER_VERSION in applied_versions:
+            definer_version = ACTIVATION_VERIFIER_VERSION
+        validate_definer_functions(
+            cursor, definer_role=definer_role, version=definer_version
+        )
 
     validate_business_constraints(cursor, applied_versions)
 

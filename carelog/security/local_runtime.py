@@ -89,6 +89,7 @@ LOCAL_CAPABILITIES = (
     "mfa",
     "rate_limit",
     "activation",
+    "activation_verifier",
     "recovery",
     "credential",
 )
@@ -247,6 +248,9 @@ def build_local_runtime_parts(
         "clock": system_clock,
         "recovery_digester": recovery_digester,
         "activation_connect": connects["activation"],
+        # The separate verifier login of v025 (F-R04): redemption, the bound
+        # MFA and the process read. Checked like every capability above.
+        "activation_verifier_connect": connects["activation_verifier"],
         "recovery_connect": connects["recovery"],
         "credential_connect": connects["credential"],
         "password_reset_limiter": make_limiter(DEVELOPMENT_PASSWORD_RESET_REQUEST_POLICY),

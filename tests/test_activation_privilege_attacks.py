@@ -51,6 +51,10 @@ from carelog.security.token_transport import require_safe_token_transport
 from carelog.security.tokens import decode_token
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION_FUNCTIONS
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION_PRIVILEGES
+from tests.legacy_activation_matrix import legacy_activation_registered
 from tests.api.auth_http_support import Browser
 from tests.api.auth_http_support import app_database
 from tests.api.auth_http_support import assert_generic_unavailable
@@ -283,7 +287,7 @@ def test_a_direct_select_of_every_table_of_the_old_matrix_is_refused(setting, lo
     connect = env.connect_activation
     if login == "verifier":
         connect = env.connect_verifier
-    matrix = postgres_permissions.get_runtime_privileges("activation")
+    matrix = LEGACY_ACTIVATION_PRIVILEGES
     assert len(matrix) > 0
     for table in matrix:
         count_state = sqlstate_of(connect, sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table)))
@@ -302,7 +306,7 @@ def test_a_direct_select_of_every_table_of_the_old_matrix_is_refused(setting, lo
 
 def old_matrix_columns():
     pairs = []
-    matrix = postgres_permissions.get_runtime_privileges("activation")
+    matrix = LEGACY_ACTIVATION_PRIVILEGES
     for table in matrix:
         for column in matrix[table].get("SELECT", ()):
             pairs.append((table, column))
@@ -2027,7 +2031,7 @@ def test_a_misconfigured_login_is_refused_by_validate_and_accepted_again_after_t
 # after an exact restore, and REAL statements on a real login connection that
 # prove the effect (so the grant is not a metadata-only illusion):
 #
-# - TABLES ONLY: the registered matrix granted column by column, function
+# - TABLES ONLY: the v024 matrix granted column by column, function
 #   grants untouched (the whole matrix, and each table alone);
 # - FUNCTIONS ONLY: one EXECUTE grant added or removed, the table privileges
 #   stay empty;
@@ -2074,15 +2078,15 @@ def live(migrated_cursor, runtime_roles):
 
 
 def activation_matrix_tables():
-    return sorted(postgres_permissions.get_runtime_privileges("activation").keys())
+    return sorted(LEGACY_ACTIVATION_PRIVILEGES.keys())
 
 
 def grant_registered_matrix(live_lab, only_table=None):
-    # The registered table matrix of the activation capability, granted to the
+    # The v024 table matrix of the activation capability, granted to the
     # activation login column by column with explicit GRANT statements (not
     # with grant_runtime_permissions, which would also touch the functions).
     # Returns the (table, column) pairs that were granted.
-    matrix = postgres_permissions.get_runtime_privileges("activation")
+    matrix = LEGACY_ACTIVATION_PRIVILEGES
     granted = []
     for table in sorted(matrix.keys()):
         if only_table is not None:
@@ -2105,7 +2109,7 @@ def grant_registered_matrix(live_lab, only_table=None):
 
 def revoke_registered_matrix(live_lab, only_table=None):
     # REVOKE ALL ON TABLE also removes the column privileges of the table
-    matrix = postgres_permissions.get_runtime_privileges("activation")
+    matrix = LEGACY_ACTIVATION_PRIVILEGES
     for table in sorted(matrix.keys()):
         if only_table is not None:
             if table != only_table:
@@ -2270,22 +2274,40 @@ def test_one_function_grant_alone_is_refused_by_validate_and_really_changes_the_
     assert sqlstate_of(connect, statement, values) == starting_state
 
 
-def test_the_helper_that_regrants_the_registered_permissions_is_refused_in_both_halves(live):
-    # F-R04 requirement: re-running the registered runtime permissions
-    # re-opens F-05 and F-03 until the registered matrix is replaced. The
-    # project's own grant helper re-creates the pre-R03D matrix: the table
-    # privileges AND (known finding F1) EXECUTE on the legacy functions of
-    # RUNTIME_FUNCTIONS["activation"]. It also revokes every other function
-    # privilege of the login first, which removes the three EXECUTE grants of
-    # the candidate. validate() (not upgrade) must refuse this state. The
-    # first check that fires is the TABLE check, and the function half is
-    # refused on its own as well (the tables are revoked and validate still
-    # raises).
+def test_rerunning_the_registered_grant_helper_keeps_f03_and_f05_closed(live):
+    # F1 closed by v025: install.sh re-runs grant_runtime_permissions for every
+    # capability. The registered matrix of "activation" holds no table and no
+    # legacy function, so a re-run leaves the login exactly as validate()
+    # requires: no table read, no legacy call, exactly the three functions.
     live.validate()
-    role = sql.Identifier(live.activation_role)
     postgres_permissions.grant_runtime_permissions(
         live.cursor, live.activation_role, live.owner, "activation"
     )
+    live.validate()
+    assert sqlstate_of(live.connect_activation, "SELECT count(*) FROM invitations") == (
+        INSUFFICIENT_PRIVILEGE
+    )
+    matrix = execute_matrix_of(live)
+    assert matrix["accept_invitation"][0] is False
+    assert matrix["accept_verified_invitation"][0] is True
+    assert matrix == expected_execute_matrix()
+    assert_no_privilege_on_any_table(live, live.activation_role)
+
+
+def test_the_helper_that_regrants_the_v024_permissions_is_refused_in_both_halves(live):
+    # The v024 matrix (tests/legacy_activation_matrix.py) given back by the
+    # project's own grant helper re-opens F-05 and F-03: the table privileges
+    # AND EXECUTE on the legacy functions. It also revokes every other
+    # function privilege of the login first, which removes the three EXECUTE
+    # grants of v025. validate() must refuse this state. The first check that
+    # fires is the TABLE check, and the function half is refused on its own
+    # as well (the tables are revoked and validate still raises).
+    live.validate()
+    role = sql.Identifier(live.activation_role)
+    with legacy_activation_registered():
+        postgres_permissions.grant_runtime_permissions(
+            live.cursor, live.activation_role, live.owner, LEGACY_ACTIVATION
+        )
     with pytest.raises(RuntimeError, match=TABLE_MESSAGE):
         live.validate()
     # Real effects of both halves: a table read and a legacy function call
@@ -2308,7 +2330,7 @@ def test_the_helper_that_regrants_the_registered_permissions_is_refused_in_both_
 
     # Restore: undo the EXECUTE grants of the legacy functions and give back
     # exactly the three EXECUTE grants of the candidate, nothing else
-    for name, argument_types in postgres_permissions.get_runtime_functions("activation"):
+    for name, argument_types in LEGACY_ACTIVATION_FUNCTIONS:
         signature = postgres_permissions.get_function_signature(name, argument_types)
         live.cursor.execute(
             sql.SQL("REVOKE EXECUTE ON FUNCTION {} FROM {}").format(signature, role)

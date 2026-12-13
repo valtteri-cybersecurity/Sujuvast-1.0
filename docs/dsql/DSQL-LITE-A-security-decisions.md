@@ -41,13 +41,40 @@ code judgement and lifecycle-token limiter before the process read at
 enrollment start and completion (6eaf722); no account may EXECUTE a SECURITY
 DEFINER function outside carelog_definer.
 
-Migration: v026 reserved for F-R04 (v025 = PROFILE). Prepared offline only,
-unregistered until targeted tests, independent review and the user's
-registration approval. PostgreSQL keeps the NOLOGIN definer owner; the DSQL
+Migration: F-R04 is v025, registered (numbering option B approved by the
+owner); PROFILE moved to the unregistered v026. No registered or applied
+history used 25 before (no ref registered it; the PROFILE file recorded no
+version). PostgreSQL keeps the NOLOGIN definer owner; the DSQL
 LOGIN-owner-without-IAM-mapping model waits for DF-03/DF-05.
 
-Behind an approval gate: registration, RUNTIME matrix switch, legacy removal,
-install.sh changes.
+Matrix (closes F-03 and F-05): `activation` holds no table privilege and
+executes accept_verified_invitation, read_verified_acceptance and
+read_invitation_summary; the new `activation_verifier` login (NOINHERIT,
+token logging settings 0) executes redeem_invitation, the three MFA functions
+and read_activation_process. The legacy accept_invitation and
+complete_account_activation of v024 stay in the schema, owned by the definer
+role, executable by no runtime role.
+
+### v025 failure and recovery
+
+- The migration runs in its own transaction. It stops before any change on a
+  missing v024 function, a definer owner that can log in or has an attribute,
+  or an existing activation_authenticator_bindings table; any later error
+  rolls back the table, the functions and the grants together. No version is
+  recorded, so the next run starts v025 again. Fix the cause (usually a
+  wrong definer role) and run install.sh again.
+- install.sh applies the matrix after the migrations: it revokes everything
+  of each runtime login, then grants the matrix, then runs the exact checks.
+  A missing `carelog_activation_verifier` login is skipped by install.sh and
+  activation stays 503 (production refuses it anyway). The local development
+  runtime instead refuses to start without it and without
+  `CARELOG_ACTIVATION_VERIFIER_DB_PASSWORD` (fail closed); create it (LOGIN NOINHERIT, no attributes, both
+  log_parameter settings 0) and run install.sh again. A failed check stops
+  install.sh; nothing is granted beyond the matrix.
+- There is no automatic downgrade. v025 only adds objects, so a rollback of
+  the application keeps the database as it is: the old code calls the
+  legacy functions or tables, gets 42501, and activation answers 503
+  (fail closed). Removing v025 by hand is not supported.
 
 ## 3. Runtime
 
@@ -55,8 +82,10 @@ install.sh changes.
 development and test (`CARELOG_LOCAL_RUNTIME=enabled`, accounts
 `carelog_<capability>`, passwords `CARELOG_<CAPABILITY>_DB_PASSWORD`), every
 account checked on its own connection at start. Production and staging never
-build it; their runtime routes stay 503. Activation steps stay 503 on the
-registered chain until F-R04 is registered.
+build it; their runtime routes stay 503. Since v025 the local runtime also
+checks and wires the verifier login (`carelog_activation_verifier`). The
+production runtime still refuses the activation factories (no workload
+isolation yet), so production activation stays 503.
 
 ## 4. C-15
 
