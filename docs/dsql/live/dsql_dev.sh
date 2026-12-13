@@ -25,6 +25,9 @@
 #                      --account ID (typed by the owner), then -- and the run_probes options
 #   dpu-window         TotalDPU sum of one UTC window (--since, --until), for record-calibration
 #   state-check        read-only: mappings, owner and privileges that access-checks relies on
+#   bootstrap-ci       DSQL-AUTO-01: GitHub OIDC provider and one exact trust statement on
+#                      the runtime role for the branch dsql-ci/run (--apply)
+#   bootstrap-ci-remove  the runtime role trusts the owner only again (--apply)
 #
 # --event-history-only  agent C E1-E6: without a trail, synthetic live_smoke work may run
 #                       with the 90-day CloudTrail event history as the only audit.
@@ -50,6 +53,11 @@ ADMIN_PROFILE="${SUJUVAST_AWS_PROFILE-sujuvast-dev}"
 IAM_PATH="/sujuvast-dev/"
 BOUNDARY_NAME="sujuvast-dev-dsql-boundary"
 RUNTIME_ROLE="sujuvast-dev-dsql-runtime"
+# DSQL-AUTO-01: the only GitHub workflow subject the runtime role may trust.
+# Exact values, never wildcards (agent C R3). Not options: a run cannot widen them.
+CI_OIDC_HOST="token.actions.githubusercontent.com"
+CI_AUDIENCE="sts.amazonaws.com"
+CI_SUBJECT="repo:valtteri-cybersecurity/CareLog:ref:refs/heads/dsql-ci/run"
 MIGRATOR_ROLE="sujuvast-dev-dsql-migrator"
 # Phase 0 probe roles (docs/dsql/phase0): run_probes.py accepts only this path.
 PHASE0_IAM_PATH="/dsql-phase0/"
@@ -1139,6 +1147,95 @@ try_sql_value_as() {
 
 # ---------------------------------------------------------------- phase 0 roles
 
+write_ci_trust() {
+  # $1 directory: the owner statement of trust.json plus one GitHub OIDC statement.
+  cat > "$1/ci-trust.json" <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Sid": "OwnerRoleOfThisAccountOnly", "Effect": "Allow", "Principal": {"AWS": "${TRUSTED_PRINCIPAL_ARN}"},
+     "Action": "sts:AssumeRole", "Condition": {"StringEquals": {"aws:PrincipalAccount": "${ACCOUNT_ID}"}}},
+    {"Sid": "GitHubDsqlCiBranchOnly", "Effect": "Allow",
+     "Principal": {"Federated": "arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${CI_OIDC_HOST}"},
+     "Action": "sts:AssumeRoleWithWebIdentity",
+     "Condition": {"StringEquals": {"${CI_OIDC_HOST}:aud": "${CI_AUDIENCE}", "${CI_OIDC_HOST}:sub": "${CI_SUBJECT}"}}}
+  ]
+}
+EOF
+}
+
+require_runtime_role_shape() {
+  # The runtime role must be exactly what bootstrap-iam made before CI may use it.
+  local inline attached boundary
+  boundary="$(aws_admin iam get-role --role-name "${RUNTIME_ROLE}" --query Role.PermissionsBoundary.PermissionsBoundaryArn --output text)"
+  if [ "${boundary}" != "${BOUNDARY_ARN}" ]; then fail "${RUNTIME_ROLE} lacks the boundary ${BOUNDARY_ARN}"; fi
+  inline="$(aws_admin iam list-role-policies --role-name "${RUNTIME_ROLE}" --query 'PolicyNames' --output text)"
+  if [ "${inline}" != "dsql-connect" ]; then fail "${RUNTIME_ROLE} inline policies are not exactly dsql-connect"; fi
+  attached="$(aws_admin iam list-attached-role-policies --role-name "${RUNTIME_ROLE}" --query 'AttachedPolicies[].PolicyArn' --output text)"
+  if [ -n "${attached}" ]; then fail "${RUNTIME_ROLE} has attached managed policies"; fi
+}
+
+set_runtime_trust() {
+  # $1 trust file; the trust is read back and must equal the file.
+  local current wanted
+  aws_admin iam update-assume-role-policy --role-name "${RUNTIME_ROLE}" --policy-document "file://$1"
+  current="$(aws_admin iam get-role --role-name "${RUNTIME_ROLE}" --query Role.AssumeRolePolicyDocument --output json | normalized_json)"
+  wanted="$(normalized_json < "$1")"
+  if [ "${current}" != "${wanted}" ]; then result "CI-TRUST" "FAIL" "the trust read back differs"; exit 1; fi
+}
+
+cmd_bootstrap_ci() {
+  resolve_account_and_cluster
+  require_trail
+  local provider_arn="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${CI_OIDC_HOST}" clients
+  say "plan: IAM OIDC provider ${CI_OIDC_HOST} (audience ${CI_AUDIENCE}; created only if missing, free)"
+  say "      and one trust statement on ${RUNTIME_ROLE}: AssumeRoleWithWebIdentity for exactly"
+  say "      sub=${CI_SUBJECT}"
+  say "      No new role, permission, access key or billed resource; the boundary stays."
+  need_apply
+  WORK_DIR="$(mktemp -d)"
+  trap remove_work_dir EXIT
+  write_policies "${WORK_DIR}"
+  require_boundary
+  require_runtime_role_shape
+  if aws_admin iam get-open-id-connect-provider --open-id-connect-provider-arn "${provider_arn}" >/dev/null 2>&1; then
+    clients="$(aws_admin iam get-open-id-connect-provider --open-id-connect-provider-arn "${provider_arn}" --query 'ClientIDList' --output text)"
+    if [ "${clients}" != "${CI_AUDIENCE}" ]; then fail "the existing GitHub OIDC provider has other audiences; review by hand"; fi
+    say "OIDC provider exists with the audience ${CI_AUDIENCE} only"
+  else
+    aws_admin iam create-open-id-connect-provider --url "https://${CI_OIDC_HOST}" \
+      --client-id-list "${CI_AUDIENCE}" --tags "${TAGS[@]}" >/dev/null
+    say "OIDC provider created"
+  fi
+  write_ci_trust "${WORK_DIR}"
+  set_runtime_trust "${WORK_DIR}/ci-trust.json"
+  result "CI-TRUST" "PASS" "${RUNTIME_ROLE}: owner + ${CI_SUBJECT}"
+  say "Repository variables for the workflow: DSQL_CI_ROLE_ARN=${RUNTIME_ROLE_ARN},"
+  say "DSQL_ACCOUNT_ID and DSQL_CLUSTER_ID. A later bootstrap-iam --apply resets the trust"
+  say "to the owner only, which turns CI off until bootstrap-ci runs again."
+}
+
+cmd_bootstrap_ci_remove() {
+  resolve_account_and_cluster
+  say "plan: ${RUNTIME_ROLE} trusts the owner only again (trust.json of bootstrap-iam)."
+  say "      The OIDC provider stays if it was not made by this script (tag managed-by)."
+  need_apply
+  local provider_arn="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${CI_OIDC_HOST}" tag
+  WORK_DIR="$(mktemp -d)"
+  trap remove_work_dir EXIT
+  write_policies "${WORK_DIR}"
+  set_runtime_trust "${WORK_DIR}/trust.json"
+  result "CI-TRUST" "PASS" "${RUNTIME_ROLE}: owner only"
+  tag="$(aws_admin iam list-open-id-connect-provider-tags --open-id-connect-provider-arn "${provider_arn}" \
+    --query "Tags[?Key=='managed-by'].Value" --output text 2>/dev/null || true)"
+  if [ "${tag}" = "dsql-live-01" ]; then
+    aws_admin iam delete-open-id-connect-provider --open-id-connect-provider-arn "${provider_arn}"
+    result "CI-OIDC" "PASS" "the OIDC provider made by this script was deleted"
+  else
+    result "CI-OIDC" "info" "the OIDC provider was not made by this script and stays"
+  fi
+}
+
 require_boundary() {
   # The boundary of bootstrap-iam must exist and match this script exactly.
   local version current wanted
@@ -1536,6 +1633,8 @@ case "${COMMAND}" in
   phase0-run) cmd_phase0_run ;;
   dpu-window) cmd_dpu_window ;;
   state-check) cmd_state_check ;;
+  bootstrap-ci) cmd_bootstrap_ci ;;
+  bootstrap-ci-remove) cmd_bootstrap_ci_remove ;;
   dpu) cmd_dpu ;;
   rollback) cmd_rollback ;;
   create-trail) cmd_create_trail ;;

@@ -41,6 +41,24 @@ arguments="$*"
 if [ "${STUB_MODE}" = "existing" ]; then
   # Rerun: the boundary and both roles exist from an earlier run.
   case "${arguments}" in
+    # DSQL-AUTO-01 bootstrap-ci: the runtime role, its trust and the OIDC provider.
+    *"iam get-role --role-name sujuvast-dev-dsql-runtime"*PermissionsBoundary*)
+      echo "arn:aws:iam::123456789012:policy/sujuvast-dev/sujuvast-dev-dsql-boundary"; exit 0 ;;
+    *"iam get-role --role-name sujuvast-dev-dsql-runtime"*AssumeRolePolicyDocument*)
+      if [ -f "${STUB_STATE}/trust_tamper" ]; then echo '{"Statement": []}'; else cat "${STUB_STATE}/trust.json"; fi; exit 0 ;;
+    *"iam list-role-policies"*) if [ -f "${STUB_STATE}/extra_inline" ]; then printf 'dsql-connect\tother\n'; else echo "dsql-connect"; fi; exit 0 ;;
+    *"iam update-assume-role-policy"*)
+      for argument in "$@"; do
+        case "${argument}" in file://*) cat "${argument#file://}" > "${STUB_STATE}/trust.json" ;; esac
+      done
+      exit 0 ;;
+    *"iam get-open-id-connect-provider"*ClientIDList*)
+      if [ -f "${STUB_STATE}/oidc_foreign_audience" ]; then printf 'sts.amazonaws.com\tother\n'; else echo "sts.amazonaws.com"; fi; exit 0 ;;
+    *"iam get-open-id-connect-provider"*)
+      if [ -f "${STUB_STATE}/oidc" ]; then exit 0; fi; exit 254 ;;
+    *"iam create-open-id-connect-provider"*) touch "${STUB_STATE}/oidc" "${STUB_STATE}/oidc_ours" "${STUB_STATE}/oidc_created"; exit 0 ;;
+    *"iam list-open-id-connect-provider-tags"*) if [ -f "${STUB_STATE}/oidc_ours" ]; then echo "dsql-live-01"; fi; exit 0 ;;
+    *"iam delete-open-id-connect-provider"*) rm -f "${STUB_STATE}/oidc" "${STUB_STATE}/oidc_ours"; exit 0 ;;
     *"iam get-role --role-name sujuvast-dev-dsql-"*) echo "arn:aws:iam::123456789012:role/sujuvast-dev/x"; exit 0 ;;
     *"iam get-policy "*"DefaultVersionId"*) echo "v1"; exit 0 ;;
     *"iam get-policy "*) exit 0 ;;
@@ -263,6 +281,47 @@ expect_verdict "B-DG-01 codes shifted" RECORDED dg01_verdict "OK" "ERROR:  23514
 expect_verdict "B-DG-01 valid refused" RECORDED dg01_verdict "ERROR:  23514" "ERROR:  23505" "ERROR:  23514" "ERROR:  22023" "ERROR:  23514"
 # Sourcing defines functions only: no command runs and nothing is printed.
 check "sourcing runs no command" "$([ -z "$(bash -c 'source "$1"' verdict "${SCRIPT}" 2>&1)" ]; echo $?)"
+
+# DSQL-AUTO-01 bootstrap-ci: exact subject, no wildcard, fail closed.
+ci_reset() {
+  rm -f "${TEST_ROOT}/state/oidc" "${TEST_ROOT}/state/oidc_ours" "${TEST_ROOT}/state/oidc_created" \
+    "${TEST_ROOT}/state/oidc_foreign_audience" "${TEST_ROOT}/state/extra_inline" \
+    "${TEST_ROOT}/state/trust_tamper" "${TEST_ROOT}/state/trust.json"
+}
+has_in_trust() {
+  # 0 when the trust file has the text $1.
+  if grep -q -F -- "$1" "${TEST_ROOT}/state/trust.json" 2>/dev/null; then echo 0; else echo 1; fi
+}
+ci_reset
+run_case bootstrap-ci 0 "CI-TRUST    PASS" "STOP" bootstrap-ci
+check "bootstrap-ci: provider created" "$([ -f "${TEST_ROOT}/state/oidc_created" ]; echo $?)"
+check "bootstrap-ci: exact subject" "$(has_in_trust '"token.actions.githubusercontent.com:sub": "repo:valtteri-cybersecurity/CareLog:ref:refs/heads/dsql-ci/run"')"
+check "bootstrap-ci: exact audience" "$(has_in_trust '"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"')"
+check "bootstrap-ci: owner statement kept" "$(has_in_trust 'OwnerRoleOfThisAccountOnly')"
+check "bootstrap-ci: no StringLike" "$([ "$(has_in_trust 'StringLike')" = "1" ]; echo $?)"
+check "bootstrap-ci: no wildcard" "$([ "$(has_in_trust '*')" = "1" ]; echo $?)"
+rm -f "${TEST_ROOT}/state/oidc_created"
+run_case bootstrap-ci-rerun 0 "OIDC provider exists" "STOP" bootstrap-ci
+check "bootstrap-ci-rerun: no second provider" "$([ ! -f "${TEST_ROOT}/state/oidc_created" ]; echo $?)"
+run_case bootstrap-ci-remove 0 "the OIDC provider made by this script was deleted" "STOP" bootstrap-ci-remove
+check "bootstrap-ci-remove: owner only" "$([ "$(has_in_trust 'Federated')" = "1" ]; echo $?)"
+check "bootstrap-ci-remove: provider gone" "$([ ! -f "${TEST_ROOT}/state/oidc" ]; echo $?)"
+ci_reset
+touch "${TEST_ROOT}/state/oidc" "${TEST_ROOT}/state/oidc_foreign_audience"
+run_case bootstrap-ci-foreign-provider nonzero "other audiences" "CI-TRUST    PASS" bootstrap-ci
+check "bootstrap-ci-foreign-provider: trust unchanged" "$([ ! -f "${TEST_ROOT}/state/trust.json" ]; echo $?)"
+ci_reset
+touch "${TEST_ROOT}/state/extra_inline"
+run_case bootstrap-ci-extra-inline nonzero "not exactly dsql-connect" "CI-TRUST    PASS" bootstrap-ci
+check "bootstrap-ci-extra-inline: trust unchanged" "$([ ! -f "${TEST_ROOT}/state/trust.json" ]; echo $?)"
+ci_reset
+touch "${TEST_ROOT}/state/trust_tamper"
+run_case bootstrap-ci-readback nonzero "CI-TRUST    FAIL" "CI-TRUST    PASS" bootstrap-ci
+ci_reset
+touch "${TEST_ROOT}/state/oidc"
+run_case bootstrap-ci-remove-foreign 0 "was not made by this script and stays" "deleted" bootstrap-ci-remove
+check "bootstrap-ci-remove-foreign: provider kept" "$([ -f "${TEST_ROOT}/state/oidc" ]; echo $?)"
+ci_reset
 
 # Agent C M1 and L1 (phase0-run): a fake bundle with a stub venv python.
 BUNDLE="${TEST_ROOT}/bundle"
