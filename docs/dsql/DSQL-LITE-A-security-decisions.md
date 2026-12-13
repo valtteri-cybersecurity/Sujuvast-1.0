@@ -76,6 +76,54 @@ role, executable by no runtime role.
   legacy functions or tables, gets 42501, and activation answers 503
   (fail closed). Removing v025 by hand is not supported.
 
+### F-R04 final (2026-12-13)
+
+The registered check now requires `carelog_activation_verifier` to be NOINHERIT
+(the candidate required it; the registered matrix had lost it). An existing
+installation with an inheriting verifier stops in install.sh until an
+administrator runs `ALTER ROLE carelog_activation_verifier NOINHERIT`. Every
+membership of a runtime account is refused anyway, so this is a second layer.
+Whether Aurora DSQL accepts NOINHERIT is not confirmed.
+
+## 2a. SEC-V1-05: AAD version 2
+
+- 111 bytes: the version 1 context plus organization id, client id, profile
+  type, blind index version and blind index (`carelog/security/aad.py`).
+- `seal_organization_field` / `open_organization_field` are version 2 only;
+  `seal_field` / `open_field` are version 1 only and unchanged. The caller's
+  trusted context chooses the version, never the stored value.
+- Client rule per resource: client = the record; visit, note revision, trip leg
+  and saved trip = its client; expense = none (its visit can change).
+- The KMS context gets `organization` only when the key context has one. One KEK
+  and one application role serve every organization: IAM does not isolate
+  organizations, the application authorization and this binding do. The
+  organization id appears in KMS audit logs.
+- No extra KMS call: version 2 costs the same as version 1.
+- Not supported yet: disaster recovery verification of version 2 values (they
+  are reported unreadable, fail closed) and replacing a bound blind index.
+- The application account can still update `visits.client_id` and
+  `trips.client_id` (table-wide UPDATE). A changed link makes the value
+  unreadable; restricting the privilege needs approval.
+
+### Blind index: no recalculation on read
+
+The stored digest is authenticated, so a changed or moved digest makes the
+nickname fail to open. Not detected: a writer that sealed a digest that does not
+match its nickname (a bug or a compromised writer), which would get around
+uniqueness. Recalculating on read would detect it and costs one more KMS Decrypt
+per request (the organization's lookup key): a single read goes from 1 to 2, a
+page of N from N to N+1. Decision for 1.0: do not recalculate on read; an
+offline consistency check can do it when needed.
+
+### Activating alias-lookup-digest (not done)
+
+The constant exists in `key_management.py`; the purpose is refused. Activation
+needs, in one approved step: the purpose in `APPROVED_KEY_PURPOSES` and runtime
+grants; a new KEK and one active entry in **every** registry, including the
+development keys (a KMS key costs money: owner approval);
+`create_alias_lookup_key` and `lookup_key_context` passing `organization_id`;
+rotation targets; then v027, grants and the client id privilege.
+
 ## 3. Runtime
 
 `carelog/security/local_runtime.py` (489c3cd): opt-in local runtime for
