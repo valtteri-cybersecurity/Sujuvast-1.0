@@ -12,7 +12,8 @@ def archive_client_record(
     sql = """
         UPDATE clients
         SET archived_at = CURRENT_TIMESTAMP AT TIME ZONE 'UTC',
-            updated_by_user_id = %s
+            updated_by_user_id = %s,
+            updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
         WHERE id = %s
         AND organization_id = %s
         AND archived_at IS NULL

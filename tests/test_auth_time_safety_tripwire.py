@@ -593,7 +593,39 @@ TIME_USES = {
         ],
     },
     REPO + "archive_client.py": {
-        "archive_client_record": [("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB)],
+        "archive_client_record": [
+            ("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB),
+            ("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB),
+        ],
+    },
+    # F15-F24 (Aurora DSQL has no trigger): the business UPDATE statements
+    # set updated_at from the database clock. No decision reads it.
+    REPO + "cancel_visit.py": {
+        "cancel_visit_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "complete_visit.py": {
+        "complete_visit_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_client.py": {
+        "update_client_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_expense.py": {
+        "update_expense_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_service.py": {
+        "update_service_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_trip.py": {
+        "update_trip_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_visit.py": {
+        "update_visit_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_visit_distance.py": {
+        "update_visit_distance": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_visit_worker.py": {
+        "update_visit_worker_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
     },
     REPO + "set_alias_client_archived.py": {
         "set_alias_client_archived": [("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB)],

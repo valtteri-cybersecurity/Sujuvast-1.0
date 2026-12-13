@@ -99,6 +99,10 @@ def update_expense_record(
     # created_by_user_id are never changed here.
     updates.append("updated_by_user_id = %s")
     values.append(updated_by_user_id)
+    # updated_at is set from the database clock in the statement (F15-F24):
+    # Aurora DSQL has no trigger. On PostgreSQL the trigger
+    # set_updated_at() writes the same clock value.
+    updates.append("updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')")
 
     sql = "UPDATE expenses SET "
     sql += ", ".join(updates)
