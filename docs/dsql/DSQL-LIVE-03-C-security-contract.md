@@ -547,6 +547,21 @@ in the child's environment, no profile or CLI cache, verify-full, admin token
 ≤ 300 s); the three `/dsql-phase0/` roles with the same boundary and trust as
 the dev roles, owner-approved, removed in P7; E1–E6 apply.
 
+A's 769ac26 (FIX-01;
+script `b385f53194388957…0cf0d367`, test `0fc94d13…a65cbab868`): GO. The EXIT
+traps of `bootstrap-iam` and `create-trail` named a local variable that no
+longer existed when the trap ran (`set -u` stopped it); the global
+`WORK_DIR` with `remove_work_dir` fixes it without removing any check. Every
+other trap uses globals set before it. Residual LOW: the OCC and race
+directories have no trap (psql output only, no token; CloudShell `/tmp` is not
+kept). The offline regression test reproduces the fault on d9ec9ac and passes
+on 769ac26.
+
+15-minute rounds in P5 do not weaken the H1 evidence for connections up to
+15 minutes old. They do not sample older connections: before C-15 can become
+GO for production, one more round with a connection at least 45 minutes old
+(owner present against the CloudShell idle limit) is required.
+
 ### 7.5.3 Digest constraints (security requirements for B's parity migration)
 
 | Requirement | Rule |
