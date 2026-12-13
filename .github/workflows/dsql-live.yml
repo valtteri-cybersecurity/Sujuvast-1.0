@@ -106,8 +106,9 @@ jobs:
           umask 077
           work="$(mktemp -d)"
           trap 'rm -rf "${work}"' EXIT
-          curl -sSf --max-time 20 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
+          # Agent C LOW-a: the request token goes to curl on stdin, never as an argument.
+          printf 'Authorization: bearer %s\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            | curl -sSf --max-time 20 -H @- "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
             | python3 -I -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' > "${work}/oidc"
           export AWS_WEB_IDENTITY_TOKEN_FILE="${work}/oidc" AWS_ROLE_ARN="${ROLE_ARN}"
           export AWS_ROLE_SESSION_NAME="gh-dsql-${GITHUB_RUN_ID}" AWS_REGION="${REGION}"
