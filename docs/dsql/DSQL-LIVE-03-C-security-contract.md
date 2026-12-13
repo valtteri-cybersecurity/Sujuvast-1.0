@@ -392,6 +392,23 @@ would add a cluster-wide kill switch and audit, not organization isolation.
 
 **7.** C does the independent final review of the joint report when A sends it.
 
+### 7.3 Independent final review of A's operator path and cost model (f674b63)
+
+`docs/dsql/live/dsql_dev.sh` SHA-256 `5d1c78ea…724cd2` matches the commit.
+
+| Item | Verdict |
+| --- | --- |
+| CloudShell path | **GO with conditions** R1–R3 |
+| R1 (MEDIUM) | `require_trail` counts trails only; it must require a trail with `IsLogging` true, multi-Region, management events read and write, KMS events not excluded |
+| R2 (LOW) | refuse to run with xtrace on (`case $- in *x*) fail …`), not only a comment |
+| R3 (LOW) | CI plan (needs owner approval): OIDC trust with `StringEquals` on the exact `sub` and `aud`, never `StringLike` wildcards |
+| Token and credential handling | GO: admin token 300 s; runtime and migrator credentials from a 900 s `assume-role` only in the child's environment; no profile, so no `~/.aws/cli/cache`; `umask 077`, `set -euo pipefail`; PG* refused; TLS-01 and TLS-HOST before any token |
+| IAM | GO: boundary allows only `DbConnect` on the cluster, denies everything else and `DbConnectAdmin`; trust is the owner's role ARN with `aws:PrincipalAccount`; attached managed policies refused |
+| Trail creation | GO: private bucket, TLS-only policy, SSE-S3, 365 days, multi-Region management events, log file validation |
+| (c) connect-check before a trail | allowed: read-only (`SELECT 1`, `\conninfo`), admin token 300 s, no DDL or data; the 90-day event history records it; record the time; nothing else before the trail (enforced by R1) |
+| Cost model (b) | no error found in the checked figures (4 KEKs, +8 USD for automatic rotation, 3 endpoints × AZ). Required in the joint report: option B labelled WEAKER and needing the owner's risk acceptance (not a recommendation); option A needs one more endpoint per AZ if the runtime reads SSM Parameter Store or Secrets Manager; staging adds its own 4 KEKs when it exists; DPU per request unmeasured |
+| Production | NO-GO (unchanged) |
+
 ## 8. Findings
 
 | Sev. | Id | Finding | State |
