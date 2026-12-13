@@ -16,7 +16,11 @@ OrganizationBinding of a version 2 value; None means version 1. The version
 is taken from the location, never from the stored envelope, and a stored
 envelope of the other version is refused. The organization id goes into the
 key context of the rewrap, and the verifier opens the new envelope with the
-same binding.
+same binding. A rewrap is not gated by envelope.ORGANIZATION_SEALING_ENABLED:
+it writes no new data (the DEK id, the payload, the revision and the binding
+stay the same, and only the wrapper of the same data key changes), so it can
+only keep an existing version 2 value readable during a KEK rotation. It can
+never create a version 2 value.
 
 One call handles one stored value in these steps:
 

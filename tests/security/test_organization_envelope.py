@@ -97,6 +97,18 @@ KNOWN_ANSWER_EXPENSE_HEX = (
 )
 
 
+# SEC-INTEGRATION-FINAL: sealing under version 2 is shipped closed
+# (envelope.ORGANIZATION_SEALING_ENABLED). These tests describe the passive
+# version 2 code, so this explicit fixture opens the gate for every test of
+# this module, and only for the length of one test. The closed gate is tested
+# in tests/security/test_organization_sealing_gate.py.
+
+
+@pytest.fixture(autouse=True)
+def open_organization_sealing(monkeypatch):
+    monkeypatch.setattr(env, "ORGANIZATION_SEALING_ENABLED", True)
+
+
 # Providers
 
 
@@ -1326,6 +1338,53 @@ def test_only_the_known_modules_use_seal_field():
             users.append(relative)
 
     assert users == list(SEAL_FIELD_CALLERS)
+
+
+# The modules that may call seal_organization_field (version 2). Every new
+# caller is a new way to write version 2 data and needs a review.
+SEAL_ORGANIZATION_FIELD_CALLERS = ("carelog/security/envelope_reseal.py",)
+
+
+def name_users(path, wanted):
+    # True when the module imports the name or uses it by any name or attribute
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == wanted:
+                    return True
+        if isinstance(node, ast.Attribute):
+            if node.attr == wanted:
+                return True
+        if isinstance(node, ast.Name):
+            if node.id == wanted:
+                return True
+    return False
+
+
+def test_only_the_known_modules_use_seal_organization_field():
+    users = []
+    for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+        relative = path.relative_to(PROJECT_ROOT).as_posix()
+        if relative == "carelog/security/envelope.py":
+            continue
+        if name_users(path, "seal_organization_field"):
+            users.append(relative)
+
+    assert users == list(SEAL_ORGANIZATION_FIELD_CALLERS)
+
+
+def test_the_organization_tripwire_finds_a_new_caller(tmp_path):
+    source = tmp_path / "new_business_code.py"
+    source.write_text(
+        "from carelog.security import envelope\n"
+        "def store(provider):\n"
+        "    return envelope.seal_organization_field(provider)\n",
+        encoding="utf-8",
+    )
+
+    assert name_users(source, "seal_organization_field") is True
+    assert seal_field_users(source) is False
 
 
 def test_the_tripwire_finds_a_new_caller(tmp_path):

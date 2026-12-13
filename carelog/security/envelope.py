@@ -83,6 +83,17 @@ FIELD_LENGTH_ERROR = "unsupported field context"
 ENVELOPE_TYPE_ERROR = "envelope must be EncryptedEnvelope"
 REJECTED_ENVELOPE_ERROR = "encrypted envelope was rejected"
 RANDOM_SOURCE_ERROR = "random source returned an unusable value"
+ORGANIZATION_SEALING_CLOSED_ERROR = "organization field sealing is not enabled"
+
+# The write gate of AAD version 2 (SEC-INTEGRATION-FINAL). Version 2 is
+# passive code: no value may be sealed under it until disaster recovery can
+# verify version 2 values and the other activation conditions are met. While
+# this is not exactly True, seal_organization_field refuses before any random
+# value, AAD or key provider call, and so does the reseal of a version 2
+# value. Opening a version 2 value is not gated. It is trusted code and never
+# comes from the environment or a setting: only a reviewed code change opens
+# it.
+ORGANIZATION_SEALING_ENABLED = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -245,8 +256,11 @@ def seal_organization_field(
     AAD version 2: the organization, the client, the profile type and the
     blind index of the binding are authenticated, and the key context carries
     the organization id. All input is checked before the provider is asked
-    for a key. Any error means that no envelope was produced.
+    for a key. Any error means that no envelope was produced. While the write
+    gate ORGANIZATION_SEALING_ENABLED is closed, every call is refused with
+    KeyUnavailableError before anything else happens.
     """
+    require_organization_sealing()
     _check_plaintext(plaintext)
     _check_field_shape(field)
     check_organization_binding(binding)
@@ -271,6 +285,16 @@ def seal_organization_field(
         wrapped=generated.wrapped,
         payload=payload,
     )
+
+
+def require_organization_sealing() -> None:
+    """Raise KeyUnavailableError unless the version 2 write gate is open.
+
+    Only the exact value True opens it; any other value, also a truthy one,
+    keeps it closed.
+    """
+    if ORGANIZATION_SEALING_ENABLED is not True:
+        raise KeyUnavailableError(ORGANIZATION_SEALING_CLOSED_ERROR)
 
 
 def open_organization_field(

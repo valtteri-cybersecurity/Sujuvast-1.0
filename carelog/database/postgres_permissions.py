@@ -1495,7 +1495,11 @@ RUNTIME_CAPABILITIES = {
             "SELECT": ("id", "email", "is_active", "lifecycle_state"),
             # F34: updated_at is written by the deactivation and the
             # reactivation from the database clock (Aurora DSQL has no
-            # trigger). On PostgreSQL the trigger overrides any value.
+            # trigger). On PostgreSQL the trigger overrides any value. On
+            # Aurora DSQL the operator can store any value, so updated_at is
+            # never a trusted audit time and no security decision reads it:
+            # no runtime role, the application and the definer role cannot
+            # even SELECT it (tests/security/test_users_updated_at_untrusted.py).
             "UPDATE": ("lifecycle_state", "is_active", "updated_at"),
         },
         "account_fences": {
