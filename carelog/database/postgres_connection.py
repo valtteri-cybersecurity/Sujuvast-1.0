@@ -20,6 +20,8 @@ from carelog.database.database_settings import ENGINES
 from carelog.database.database_settings import INVALID_SETTING_ERROR
 from carelog.database.database_settings import PRODUCTION_SSLMODE
 from carelog.database.database_settings import build_development_settings
+from carelog.database.database_settings import check_root_certificate_file
+from carelog.database.database_settings import get_dsql_endpoint_region
 from carelog.database.database_settings import load_production_database_settings
 from carelog.database.workload_credentials import DSQL_MAX_CREDENTIAL_LIFETIME
 from carelog.database.workload_credentials import MAX_CREDENTIAL_LIFETIME
@@ -169,22 +171,32 @@ def open_database_connection(
     uses_dsql = settings.engine == ENGINE_DSQL
 
     if uses_dsql:
-        # The settings loader already refuses these. The token, the verified
-        # TLS mode and the overrides are checked again here, whatever built
-        # the settings. The host and the root certificate file are checked by
-        # the settings loader only.
+        # The settings loader already refuses these. Everything is checked
+        # again here, whatever built the settings (S1/S2 of the security
+        # contract v2): open_database_connection accepts a settings object
+        # from its caller, so the token, the verified TLS mode, the
+        # overrides, the endpoint host and the root certificate file must
+        # never depend on the loader alone.
         if not uses_token:
             raise ConfigurationError(DSQL_AUTH_MODE_ERROR)
         if settings.sslmode != PRODUCTION_SSLMODE or settings.sslrootcert is None:
             raise ConfigurationError(DSQL_TLS_ERROR)
         if database is not None or user is not None or password is not None:
             raise ConfigurationError(DSQL_OVERRIDE_ERROR)
+        # Raises ConfigurationError unless the host is a cluster endpoint
+        # in an approved region.
+        get_dsql_endpoint_region(settings.host)
 
     if uses_token:
         # A token is sent only over a verified TLS connection, in every
         # runtime mode and with every engine.
         if settings.sslmode != PRODUCTION_SSLMODE or settings.sslrootcert is None:
             raise ConfigurationError(TOKEN_TLS_ERROR)
+        # The root certificate file is read and checked again (path, type,
+        # owner, permissions, size, certificate markers), so a hand-built
+        # settings object cannot point libpq at an unchecked trust store.
+        # The production fingerprint stays the loader's check.
+        check_root_certificate_file(settings.sslrootcert)
 
     if production:
         if database is not None or user is not None or password is not None:
