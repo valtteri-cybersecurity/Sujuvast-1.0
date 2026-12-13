@@ -57,8 +57,10 @@ from carelog.config.operation_budget import install_budget
 from carelog.config.operation_budget import remove_budget
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.config.runtime_mode import is_production_mode
+from carelog.services.receipt_files import MAX_FILE_BYTES as RECEIPT_FILE_MAX_BYTES
 
 BAD_REQUEST_DETAIL = "Bad request"
+LENGTH_REQUIRED_DETAIL = "Length required"
 NOT_FOUND_DETAIL = "Not Found"
 TOO_LARGE_DETAIL = "Request too large"
 UNAVAILABLE_DETAIL = "Service unavailable"
@@ -75,6 +77,15 @@ DOCUMENTATION_PATHS = (
 )
 
 API_PREFIX = "/api/"
+
+# RECEIPT-03 (R1): the only route with its own body limit is the upload of a
+# receipt file, PUT /api/v1/receipts/{id}/file. Every other request keeps the
+# global limit. The upload must name its exact size in Content-Length (no
+# chunked transfer), and the size is counted again while the body streams.
+# The route reads the body only after authentication, authorization and the
+# ownership check of the receipt.
+RECEIPT_FILE_PATH_PARTS = ("", "api", "v1", "receipts", None, "file")
+MAX_RECEIPT_ID_DIGITS = 10
 MAX_CONTENT_LENGTH_DIGITS = 12
 
 # Set on every response. The Content-Security-Policy is set too, except for the
@@ -92,6 +103,10 @@ STATIC_SECURITY_HEADERS = (
     ("Cross-Origin-Resource-Policy", "same-origin"),
 )
 CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'"
+# A stricter policy that a response may set itself (a downloaded receipt
+# file, RECEIPT-03 R4): the same policy in a sandbox. Only this exact value
+# is kept; any other value is replaced by CONTENT_SECURITY_POLICY.
+SANDBOX_CONTENT_SECURITY_POLICY = "sandbox; " + CONTENT_SECURITY_POLICY
 STRICT_TRANSPORT_SECURITY = "max-age=31536000; includeSubDomains"
 
 
@@ -137,7 +152,8 @@ def add_security_headers(message: dict, path: str, production: bool) -> None:
         headers[name] = value
 
     if production or path not in DOCUMENTATION_PATHS:
-        headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+        if headers.get("content-security-policy") != SANDBOX_CONTENT_SECURITY_POLICY:
+            headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
     if production:
         headers["Strict-Transport-Security"] = STRICT_TRANSPORT_SECURITY
 
@@ -252,6 +268,38 @@ def _check_content_length(scope, max_body_bytes: int) -> int | None:
     return None
 
 
+def is_receipt_file_upload(scope, path: str) -> bool:
+    """Tell whether the request is PUT /api/v1/receipts/{digits}/file."""
+    if scope.get("method") != "PUT":
+        return False
+    parts = path.split("/")
+    if len(parts) != len(RECEIPT_FILE_PATH_PARTS):
+        return False
+    index = 0
+    while index < len(parts):
+        expected = RECEIPT_FILE_PATH_PARTS[index]
+        part = parts[index]
+        if expected is None:
+            if len(part) == 0 or len(part) > MAX_RECEIPT_ID_DIGITS:
+                return False
+            if not part.isascii() or not part.isdecimal():
+                return False
+        elif part != expected:
+            return False
+        index = index + 1
+    return True
+
+
+def _check_upload_framing(scope) -> int | None:
+    """Return the refusal status of an upload without an exact length."""
+    headers = Headers(scope=scope)
+    if len(headers.getlist("transfer-encoding")) > 0:
+        return 400
+    if len(headers.getlist("content-length")) == 0:
+        return 411
+    return None
+
+
 class HttpSecurityMiddleware:
     """Host, TLS, size, time and header protection of every HTTP request."""
 
@@ -287,7 +335,18 @@ class HttpSecurityMiddleware:
             await send_refusal(scope, receive, send, 503, UNAVAILABLE_DETAIL)
             return
 
-        refusal = _check_content_length(scope, limits.max_body_bytes)
+        max_body_bytes = limits.max_body_bytes
+        if is_receipt_file_upload(scope, path):
+            max_body_bytes = RECEIPT_FILE_MAX_BYTES
+            framing = _check_upload_framing(scope)
+            if framing == 411:
+                await send_refusal(scope, receive, send, 411, LENGTH_REQUIRED_DETAIL)
+                return
+            if framing is not None:
+                await send_refusal(scope, receive, send, 400, BAD_REQUEST_DETAIL)
+                return
+
+        refusal = _check_content_length(scope, max_body_bytes)
         if refusal == 413:
             await send_refusal(scope, receive, send, 413, TOO_LARGE_DETAIL)
             return
@@ -301,7 +360,7 @@ class HttpSecurityMiddleware:
             send,
             path,
             production,
-            limits.max_body_bytes,
+            max_body_bytes,
             limits.request_timeout_seconds,
         )
 

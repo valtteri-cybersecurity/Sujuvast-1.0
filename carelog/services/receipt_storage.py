@@ -228,6 +228,26 @@ class LocalReceiptStorage:
         return directory
 
 
+class UnavailableReceiptStorage:
+    """The storage of a process without a configured receipt storage.
+
+    Every operation refuses, so receipts without files keep working and a
+    file operation fails closed.
+    """
+
+    def put_new(self, key: str, data: bytes) -> None:
+        raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
+
+    def read(self, key: str) -> bytes:
+        raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
+
+    def delete(self, key: str) -> None:
+        raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
+
+    def list_keys(self, after: str | None = None, limit: int = 100) -> list[str]:
+        raise ReceiptStorageError(S3_NOT_WIRED_ERROR)
+
+
 class S3ReceiptStorage:
     """Skeleton of the S3 adapter. Not wired: every operation refuses.
 

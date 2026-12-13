@@ -47,8 +47,13 @@ from carelog.security.rate_limiter import (
 from carelog.security.session_service import SessionCommitUnknownError
 from carelog.security.session_service import SessionUnavailableError
 from carelog.services.authorization import CommitUnknownError
+from carelog.services.receipt_files import ReceiptFileError
 from carelog.services.exceptions import (
     AliasNicknameTakenError,
+    ReceiptConflictError,
+    ReceiptFileUnavailableError,
+    ReceiptNotFoundError,
+    ReceiptProtectionUnavailableError,
     AliasStorageUnavailableError,
     CustomerProfileRefusedError,
     InactiveUserError,
@@ -377,6 +382,50 @@ async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResp
     return response
 
 
+# Receipt storage (RECEIPT-03). Fixed bodies: never a merchant, a note, an
+# amount, a file name or file content.
+async def receipt_not_found_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.warning("Request rejected: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND,
+        content={"detail": "Receipt not found"},
+        headers=NO_STORE_HEADERS,
+    )
+
+
+async def receipt_file_not_found_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.warning("Request rejected: %s", type(exc).__name__)
+    return JSONResponse(
+        status_code=status.HTTP_404_NOT_FOUND,
+        content={"detail": "Receipt file not found"},
+        headers=NO_STORE_HEADERS,
+    )
+
+
+# A refused upload: too large, a type other than JPEG, PNG or PDF, or a
+# broken or oversized image. The Finnish message is fixed and holds no
+# content of the file.
+RECEIPT_FILE_STATUS = {
+    "size": status.HTTP_413_CONTENT_TOO_LARGE,
+    "type": status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+    "structure": status.HTTP_422_UNPROCESSABLE_CONTENT,
+    "dimensions": status.HTTP_422_UNPROCESSABLE_CONTENT,
+}
+
+
+async def receipt_file_refused_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.warning("Request rejected: %s", type(exc).__name__)
+    reason = getattr(exc, "reason", None)
+    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    if reason in RECEIPT_FILE_STATUS:
+        status_code = RECEIPT_FILE_STATUS[reason]
+    return JSONResponse(
+        status_code=status_code,
+        content={"detail": "Invalid file", "message": str(exc)},
+        headers=NO_STORE_HEADERS,
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AuthenticationRequiredError, authentication_required_handler)
     app.add_exception_handler(CrossSiteRequestError, cross_site_request_handler)
@@ -436,6 +485,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(CustomerProfileRefusedError, forbidden_handler)
     app.add_exception_handler(AliasStorageUnavailableError, service_unavailable_handler)
     app.add_exception_handler(AliasNicknameTakenError, nickname_in_use_handler)
+    app.add_exception_handler(ReceiptNotFoundError, receipt_not_found_handler)
+    app.add_exception_handler(ReceiptFileUnavailableError, receipt_file_not_found_handler)
+    app.add_exception_handler(ReceiptConflictError, conflict_handler)
+    app.add_exception_handler(ReceiptProtectionUnavailableError, service_unavailable_handler)
+    app.add_exception_handler(ReceiptFileError, receipt_file_refused_handler)
     # PlatformAccessDeniedError is a subclass: the same 403, stated here so that a
     # change of the hierarchy cannot turn it into something else.
     app.add_exception_handler(PlatformAccessDeniedError, forbidden_handler)

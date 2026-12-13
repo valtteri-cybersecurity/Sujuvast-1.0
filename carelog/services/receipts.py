@@ -608,6 +608,24 @@ def set_receipt_client(access, expense_id: int, client_id: int | None) -> None:
 # Files
 
 
+def require_own_receipt(access, expense_id: int) -> None:
+    """Refuse unless the receipt exists and belongs to the actor.
+
+    The upload route calls this before it reads the request body (R1), so
+    a request for another worker's or another organization's receipt never
+    has its body read.
+    """
+    validate_access(access)
+    validate_positive_id(expense_id, EXPENSE_ID_ERROR)
+
+    def work(cursor):
+        actor = authorize_write(cursor, access)
+        read_receipt(cursor, actor, expense_id)
+        return None
+
+    run_protected_transaction(get_postgres_connection, work)
+
+
 def put_receipt_file(access, protection: ReceiptProtection, expense_id: int,
                      data: bytes) -> int:
     """Store a new file version of a receipt and make it the current one.
