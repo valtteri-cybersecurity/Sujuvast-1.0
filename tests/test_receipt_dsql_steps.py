@@ -1,30 +1,51 @@
-# RECEIPT-02: offline checks of the DSQL baseline steps of the receipt
-# storage. Nothing runs against a database here.
+# RECEIPT-02: offline checks of the additive DSQL baseline steps of the
+# receipt storage (A's decision B1). Nothing runs against a database here;
+# the reconcilers get a fake cursor.
+
+import pytest
 
 from carelog.database import dsql_receipt_steps
-from carelog.database.dsql_baseline import BaselineStep, check_steps
+from carelog.database.dsql_baseline import (
+    RECONCILE_ABSENT,
+    RECONCILE_DIFFERENT,
+    RECONCILE_PRESENT,
+    BaselineStep,
+    check_steps,
+)
+from carelog.database.postgres_migrate import normalize_check_condition
 from carelog.database.postgres_migrations import v028_receipts
 
 
 # PostgreSQL types of v028 that DSQL-ARCH-02 widens on DSQL
-DSQL_TYPE_CHANGES = {"integer": "bigint"}
 WIDENED_COLUMNS = (
     "id", "organization_id", "expense_id", "created_by_user_id",
     "client_id", "current_attachment_id",
 )
 
 
+class FakeCursor:
+    def __init__(self, rows):
+        self.rows = rows
+        self.executed = []
+
+    def execute(self, statement, parameters):
+        self.executed.append(parameters)
+
+    def fetchall(self):
+        return self.rows
+
+
 def dsql_type(name, postgres_type):
-    if name in WIDENED_COLUMNS and postgres_type in DSQL_TYPE_CHANGES:
-        return DSQL_TYPE_CHANGES[postgres_type]
+    if name in WIDENED_COLUMNS and postgres_type == "integer":
+        return "bigint"
     return postgres_type
 
 
-def expected_dsql_columns(postgres_columns):
-    expected = []
-    for name, column_type, nullable, default in postgres_columns:
-        expected.append((name, dsql_type(name, column_type), nullable == "NO"))
-    return tuple(expected)
+def steps_by_name():
+    found = {}
+    for step in dsql_receipt_steps.receipt_steps():
+        found[step.name] = step
+    return found
 
 
 def test_steps_are_valid_for_the_runner():
@@ -38,14 +59,61 @@ def test_steps_are_valid_for_the_runner():
 def test_one_ddl_statement_per_step():
     for step in dsql_receipt_steps.receipt_steps():
         assert step.statement.count(";") == 0
-        assert step.statement.strip().upper().startswith("CREATE ")
+        first_word = step.statement.strip().split(" ")[0]
+        assert first_word in ("CREATE", "ALTER")
+
+
+def test_expenses_step_of_the_head_baseline_is_not_changed():
+    # B1: no CREATE TABLE expenses here; only additive steps
+    for step in dsql_receipt_steps.receipt_steps():
+        assert "CREATE TABLE EXPENSES " not in step.statement.upper() + " "
+
+
+def test_added_columns_are_nullable_without_default_or_check():
+    for step in dsql_receipt_steps.receipt_steps():
+        if " ADD COLUMN " not in step.statement:
+            continue
+        upper = step.statement.upper()
+        assert "NOT NULL" not in upper
+        assert "DEFAULT" not in upper
+        assert "CHECK" not in upper
+        assert "CONSTRAINT" not in upper
+
+
+def test_every_expenses_check_is_added_not_valid_then_validated():
+    steps = dsql_receipt_steps.receipt_steps()
+    names = []
+    for step in steps:
+        names.append(step.name)
+
+    for name, condition, printed in dsql_receipt_steps.EXPENSES_RECEIPT_CHECKS:
+        add_index = names.index("receipt_add_" + name)
+        validate_index = names.index("receipt_validate_" + name)
+        assert validate_index == add_index + 1
+        assert steps[add_index].statement.endswith(" NOT VALID")
+        assert steps[add_index].async_index is False
+        assert steps[validate_index].statement == (
+            "ALTER TABLE ASYNC expenses VALIDATE CONSTRAINT " + name
+        )
+        assert steps[validate_index].async_index is True
+
+
+def test_columns_come_before_their_checks_and_indexes():
+    names = []
+    for step in dsql_receipt_steps.receipt_steps():
+        names.append(step.name)
+    last_column = names.index("receipt_add_expenses_details_payload")
+    first_check = names.index("receipt_add_chk_expenses_single_client")
+    first_index = names.index("receipt_uq_expenses_organization_id")
+    assert names[0] == "receipt_create_expense_attachments"
+    assert last_column < first_check < first_index
 
 
 def test_index_steps_are_asynchronous():
-    steps = dsql_receipt_steps.receipt_steps()
-    for step in steps[1:]:
-        assert step.async_index is True
-        assert " INDEX ASYNC " in step.statement
+    for step in dsql_receipt_steps.receipt_steps():
+        if " INDEX " in step.statement:
+            assert step.async_index is True
+            assert " INDEX ASYNC " in step.statement
 
 
 def test_no_foreign_keys_on_dsql():
@@ -55,23 +123,38 @@ def test_no_foreign_keys_on_dsql():
 
 
 def test_columns_match_the_postgres_migration():
-    assert dsql_receipt_steps.ATTACHMENT_COLUMNS == expected_dsql_columns(
-        v028_receipts.ATTACHMENT_COLUMNS
-    )
-    assert dsql_receipt_steps.EXPENSES_RECEIPT_COLUMNS == expected_dsql_columns(
-        v028_receipts.EXPENSE_COLUMNS
-    )
+    expected = []
+    for name, column_type, nullable, default in v028_receipts.ATTACHMENT_COLUMNS:
+        expected.append((name, dsql_type(name, column_type), nullable == "NO"))
+    assert dsql_receipt_steps.ATTACHMENT_COLUMNS == tuple(expected)
+
+    # Same names, order and types; every expenses column is nullable on DSQL
+    expected = []
+    for name, column_type, nullable, default in v028_receipts.EXPENSE_COLUMNS:
+        expected.append((name, dsql_type(name, column_type)))
+    found = []
+    for name, column_type, ddl_type in dsql_receipt_steps.EXPENSES_RECEIPT_COLUMNS:
+        found.append((name, column_type))
+    assert found == expected
 
 
-def test_column_definitions_follow_the_column_list():
-    columns = dsql_receipt_steps.EXPENSES_RECEIPT_COLUMNS
-    definitions = dsql_receipt_steps.EXPENSES_RECEIPT_COLUMN_DEFINITIONS
-    assert len(columns) == len(definitions)
-    index = 0
-    while index < len(columns):
-        assert definitions[index].startswith(columns[index][0] + " ")
-        assert ("NOT NULL" in definitions[index]) == columns[index][2]
-        index = index + 1
+def test_checks_match_the_postgres_migration():
+    # The same conditions as v028, except revision, which allows NULL here
+    for name, condition, printed in dsql_receipt_steps.EXPENSES_RECEIPT_CHECKS:
+        postgres = v028_receipts.CHECK_CONSTRAINTS[("expenses", name)]
+        if name == "chk_expenses_revision":
+            assert printed == "revision IS NULL OR revision >= 1"
+            continue
+        assert normalize_check_condition(printed) == normalize_check_condition(postgres)
+
+    postgres_names = set()
+    for table, name in v028_receipts.CHECK_CONSTRAINTS:
+        postgres_names.add(name)
+    text = dsql_receipt_steps.CREATE_ATTACHMENTS_STATEMENT
+    for name, condition, printed in dsql_receipt_steps.EXPENSES_RECEIPT_CHECKS:
+        text = text + " CONSTRAINT " + name + " "
+    for name in postgres_names:
+        assert "CONSTRAINT " + name + "\n" in text or "CONSTRAINT " + name + " " in text
 
 
 def test_every_postgres_index_has_a_dsql_step():
@@ -85,9 +168,51 @@ def test_every_postgres_index_has_a_dsql_step():
         assert (table, name, unique) in dsql_indexes
 
 
-def test_every_postgres_check_has_a_dsql_check():
-    texts = dsql_receipt_steps.CREATE_ATTACHMENTS_STATEMENT
-    for check in dsql_receipt_steps.EXPENSES_RECEIPT_CHECKS:
-        texts = texts + check
-    for table, name in v028_receipts.CHECK_CONSTRAINTS:
-        assert "CONSTRAINT " + name + "\n" in texts or "CONSTRAINT " + name + " " in texts
+@pytest.mark.parametrize(
+    "rows, expected",
+    [
+        ([], RECONCILE_ABSENT),
+        ([("bigint", False)], RECONCILE_PRESENT),
+        ([("bigint", True)], RECONCILE_DIFFERENT),
+        ([("integer", False)], RECONCILE_DIFFERENT),
+    ],
+)
+def test_column_reconcile(rows, expected):
+    reconcile = steps_by_name()["receipt_add_expenses_client_id"].reconcile
+    cursor = FakeCursor(rows)
+    assert reconcile(cursor) == expected
+    assert cursor.executed == [("expenses", "client_id")]
+
+
+CHECK_PRINTED = "CHECK (((revision IS NULL) OR (revision >= 1)))"
+
+
+@pytest.mark.parametrize(
+    "step_name, rows, expected",
+    [
+        ("receipt_add_chk_expenses_revision", [], RECONCILE_ABSENT),
+        ("receipt_add_chk_expenses_revision", [("c", CHECK_PRINTED, False)], RECONCILE_PRESENT),
+        ("receipt_add_chk_expenses_revision", [("c", CHECK_PRINTED, True)], RECONCILE_PRESENT),
+        ("receipt_add_chk_expenses_revision",
+         [("c", "CHECK ((revision >= 1))", False)], RECONCILE_DIFFERENT),
+        ("receipt_add_chk_expenses_revision", [("f", CHECK_PRINTED, False)], RECONCILE_DIFFERENT),
+        ("receipt_validate_chk_expenses_revision", [], RECONCILE_DIFFERENT),
+        ("receipt_validate_chk_expenses_revision",
+         [("c", CHECK_PRINTED, False)], RECONCILE_ABSENT),
+        ("receipt_validate_chk_expenses_revision",
+         [("c", CHECK_PRINTED, True)], RECONCILE_PRESENT),
+    ],
+)
+def test_check_reconcile(step_name, rows, expected):
+    reconcile = steps_by_name()[step_name].reconcile
+    assert reconcile(FakeCursor(rows)) == expected
+
+
+def test_cost_class_reconcile_accepts_the_printed_form():
+    printed = (
+        "CHECK (((cost_class)::text = ANY ((ARRAY['fuel'::character varying, "
+        "'groceries'::character varying, 'supplies'::character varying, "
+        "'parking'::character varying, 'other'::character varying])::text[])))"
+    )
+    reconcile = steps_by_name()["receipt_validate_chk_expenses_cost_class"].reconcile
+    assert reconcile(FakeCursor([("c", printed, True)])) == RECONCILE_PRESENT

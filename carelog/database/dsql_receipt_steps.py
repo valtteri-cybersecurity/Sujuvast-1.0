@@ -1,79 +1,67 @@
 """Aurora DSQL baseline steps of the receipt storage (v028 proposal).
 
-A draft for B's review, in B's dsql_baseline pattern: one DDL statement per
-step, a reconcile per step, unique indexes built with CREATE UNIQUE INDEX
-ASYNC. It matches postgres_migrations/v028_receipts.py with the DSQL
-differences of DSQL-ARCH-02:
+Additive steps for the end of B's step list (decision B1 of A, 2026-12-14):
+the receipt schedule must never change a journaled step of the head
+baseline, so B's CREATE TABLE expenses step stays as it is and the receipt
+columns are added after it. One DDL statement per step, a reconcile per
+step, indexes and constraint validations as asynchronous jobs.
+
+Differences from postgres_migrations/v028_receipts.py (DSQL-ARCH-02 and B1):
 
     - ids and references are BIGINT, identities use (CACHE 1);
-    - no foreign keys: the service keeps the organization, client and
-      current-version rules (RECEIPT-SEC-01, R5);
-    - the new expenses columns belong in the CREATE TABLE expenses step of
-      the head baseline (DSQL-ARCH-01: a column with NOT NULL or a CHECK is
-      not added with ALTER TABLE). EXPENSES_RECEIPT_COLUMNS and
-      EXPENSES_RECEIPT_CHECKS are the part that B appends to that step.
+    - ALTER TABLE expenses ADD COLUMN only adds nullable columns without a
+      default or a CHECK. expenses.revision is therefore nullable here
+      (NOT NULL DEFAULT 1 on PostgreSQL), its CHECK allows NULL, and the
+      receipt service always writes it;
+    - each CHECK of expenses is added NOT VALID in one step and validated
+      with ALTER TABLE ASYNC ... VALIDATE CONSTRAINT in the next one;
+    - no foreign keys. This is a choice until probe PR-05, not a DSQL
+      limit (DSQL documents foreign keys, F19). The service keeps the
+      organization, client and current-version rules (RECEIPT-SEC-01 N1):
+      the attachment state, expenses.current_attachment_id and the
+      organization and receipt checks are written in one transaction, so
+      the expenses row is the common OCC target.
 
 Not wired: no step list of the runner imports this module yet, and nothing
-here runs against a cluster. Unverified on DSQL and listed for the cloud
-probe list: ltrim() and char_length() inside CHECK, the uuid column type,
-and CHAR(n) in a table.
+here runs against a cluster. Cloud probes (A's CloudShell package): IDENTITY
+CACHE 1 (SEQ-01), uuid, CHAR(n), ltrim and char_length and CASE inside
+CHECK (valid key, 63 characters, non-hex and a trailing space -> 23514),
+and the job id of ALTER TABLE ASYNC ... VALIDATE CONSTRAINT.
 
-The grants are not steps here. The application role gets SELECT, INSERT,
-UPDATE and DELETE on expense_attachments (APPLICATION_PRIVILEGES of v028)
-in B's grant section, which stays last in the step list.
+The grants are not steps here; they stay in B's grant section, last in the
+step list (APPLICATION_PRIVILEGES of v028).
 """
 
 from carelog.database.dsql_baseline import (
+    RECONCILE_ABSENT,
+    RECONCILE_DIFFERENT,
+    RECONCILE_PRESENT,
     BaselineStep,
     make_index_reconciler,
     make_table_reconciler,
 )
+from carelog.database.postgres_migrate import normalize_check_condition
 
 
-# Columns appended to B's CREATE TABLE expenses step: name, type as
-# format_type prints it, not null. The DDL text of each column follows in
-# EXPENSES_RECEIPT_COLUMN_DEFINITIONS, in the same order.
+# Columns added to expenses: (name, type as format_type prints it, DDL type).
+# All of them are nullable on DSQL.
 EXPENSES_RECEIPT_COLUMNS = (
-    ("client_id", "bigint", False),
-    ("cost_class", "character varying(30)", False),
-    ("idempotency_key", "uuid", False),
-    ("deleted_at", "timestamp without time zone", False),
-    ("current_attachment_id", "bigint", False),
-    ("revision", "bigint", True),
-    ("details_aad_version", "integer", False),
-    ("details_dek_id", "bytea", False),
-    ("details_provider_id", "character varying(64)", False),
-    ("details_kek_id", "character varying(64)", False),
-    ("details_kek_version", "integer", False),
-    ("details_wrapped_key", "bytea", False),
-    ("details_payload", "bytea", False),
+    ("client_id", "bigint", "BIGINT"),
+    ("cost_class", "character varying(30)", "VARCHAR(30)"),
+    ("idempotency_key", "uuid", "UUID"),
+    ("deleted_at", "timestamp without time zone", "TIMESTAMP"),
+    ("current_attachment_id", "bigint", "BIGINT"),
+    ("revision", "bigint", "BIGINT"),
+    ("details_aad_version", "integer", "INT"),
+    ("details_dek_id", "bytea", "BYTEA"),
+    ("details_provider_id", "character varying(64)", "VARCHAR(64)"),
+    ("details_kek_id", "character varying(64)", "VARCHAR(64)"),
+    ("details_kek_version", "integer", "INT"),
+    ("details_wrapped_key", "bytea", "BYTEA"),
+    ("details_payload", "bytea", "BYTEA"),
 )
 
-EXPENSES_RECEIPT_COLUMN_DEFINITIONS = (
-    "client_id BIGINT NULL",
-    "cost_class VARCHAR(30) NULL",
-    "idempotency_key UUID NULL",
-    "deleted_at TIMESTAMP NULL",
-    "current_attachment_id BIGINT NULL",
-    "revision BIGINT NOT NULL DEFAULT 1",
-    "details_aad_version INT NULL",
-    "details_dek_id BYTEA NULL",
-    "details_provider_id VARCHAR(64) NULL",
-    "details_kek_id VARCHAR(64) NULL",
-    "details_kek_version INT NULL",
-    "details_wrapped_key BYTEA NULL",
-    "details_payload BYTEA NULL",
-)
-
-# Table constraints appended to the same CREATE TABLE expenses step. The
-# conditions are the ones of v028.
-EXPENSES_RECEIPT_CHECKS = (
-    "CONSTRAINT chk_expenses_single_client "
-    "CHECK (visit_id IS NULL OR client_id IS NULL)",
-    "CONSTRAINT chk_expenses_cost_class "
-    "CHECK (cost_class IN ('fuel', 'groceries', 'supplies', 'parking', 'other'))",
-    "CONSTRAINT chk_expenses_revision CHECK (revision >= 1)",
-    "CONSTRAINT chk_expenses_details_envelope CHECK ("
+DETAILS_ENVELOPE_CONDITION = (
     "(details_aad_version IS NULL AND details_dek_id IS NULL "
     "AND details_provider_id IS NULL AND details_kek_id IS NULL "
     "AND details_kek_version IS NULL AND details_wrapped_key IS NULL "
@@ -82,7 +70,26 @@ EXPENSES_RECEIPT_CHECKS = (
     "AND char_length(details_provider_id) > 0 AND char_length(details_kek_id) > 0 "
     "AND details_kek_version >= 1 AND octet_length(details_wrapped_key) >= 1 "
     "AND octet_length(details_wrapped_key) <= 4096 "
-    "AND octet_length(details_payload) >= 1))",
+    "AND octet_length(details_payload) >= 1)"
+)
+
+# CHECK constraints of expenses: (name, condition in the DDL, condition as
+# pg_get_constraintdef prints it, which writes IN as = ANY (ARRAY[...])).
+# revision differs from PostgreSQL: NULL is allowed because the column is
+# nullable here.
+EXPENSES_RECEIPT_CHECKS = (
+    ("chk_expenses_single_client",
+     "visit_id IS NULL OR client_id IS NULL",
+     "visit_id IS NULL OR client_id IS NULL"),
+    ("chk_expenses_cost_class",
+     "cost_class IN ('fuel', 'groceries', 'supplies', 'parking', 'other')",
+     "cost_class = ANY (ARRAY['fuel', 'groceries', 'supplies', 'parking', 'other'])"),
+    ("chk_expenses_revision",
+     "revision IS NULL OR revision >= 1",
+     "revision IS NULL OR revision >= 1"),
+    ("chk_expenses_details_envelope",
+     DETAILS_ENVELOPE_CONDITION,
+     DETAILS_ENVELOPE_CONDITION),
 )
 
 ATTACHMENT_COLUMNS = (
@@ -107,6 +114,7 @@ ATTACHMENT_COLUMNS = (
     ("stored_at", "timestamp without time zone", False),
 )
 
+# A new table may have its CHECKs inline.
 CREATE_ATTACHMENTS_STATEMENT = """
     CREATE TABLE expense_attachments (
         id BIGINT GENERATED BY DEFAULT AS IDENTITY (CACHE 1) PRIMARY KEY,
@@ -165,8 +173,7 @@ CREATE_ATTACHMENTS_STATEMENT = """
 # DSQL step.
 POSTGRES_ONLY_INDEXES = ("expense_attachments_pkey", "idx_expenses_current_attachment")
 
-# (step name, index, table, unique, statement). The expenses indexes run
-# after B's CREATE TABLE expenses step.
+# (step name, index, table, unique, statement)
 INDEX_STEPS = (
     ("receipt_uq_expenses_organization_id", "uq_expenses_organization_id", "expenses", True,
      "CREATE UNIQUE INDEX ASYNC uq_expenses_organization_id "
@@ -196,9 +203,75 @@ INDEX_STEPS = (
      "ON expense_attachments (state, created_at)"),
 )
 
+COLUMN_QUERY = """
+    SELECT format_type(a.atttypid, a.atttypmod), a.attnotnull
+    FROM pg_class AS c
+    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    JOIN pg_attribute AS a ON a.attrelid = c.oid
+    WHERE n.nspname = 'public'
+      AND c.relname = %s
+      AND c.relkind = 'r'
+      AND a.attname = %s
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+"""
+
+CHECK_QUERY = """
+    SELECT c.contype::text, pg_get_constraintdef(c.oid), c.convalidated
+    FROM pg_constraint AS c
+    JOIN pg_class AS t ON t.oid = c.conrelid
+    JOIN pg_namespace AS n ON n.oid = t.relnamespace
+    WHERE n.nspname = 'public'
+      AND t.relname = %s
+      AND c.conname = %s
+"""
+
+
+def make_column_reconciler(table, column, column_type):
+    """Reconcile an ADD COLUMN step: a nullable column of the given type."""
+    def reconcile(cursor):
+        cursor.execute(COLUMN_QUERY, (table, column))
+        rows = cursor.fetchall()
+        if len(rows) == 0:
+            return RECONCILE_ABSENT
+        if rows != [(column_type, False)]:
+            return RECONCILE_DIFFERENT
+        return RECONCILE_PRESENT
+
+    return reconcile
+
+
+def make_check_reconciler(table, name, printed_condition, require_validated):
+    """Reconcile an ADD CONSTRAINT ... NOT VALID step or its VALIDATE step.
+
+    For the add step a constraint with the expected condition is present,
+    validated or not. For the validate step a constraint that is not yet
+    validated is absent (validating again is safe), and a missing one is
+    different: the add step before it should have made it.
+    """
+    expected = normalize_check_condition(printed_condition)
+
+    def reconcile(cursor):
+        cursor.execute(CHECK_QUERY, (table, name))
+        rows = cursor.fetchall()
+        if len(rows) == 0:
+            if require_validated:
+                return RECONCILE_DIFFERENT
+            return RECONCILE_ABSENT
+        if len(rows) != 1:
+            return RECONCILE_DIFFERENT
+        row = rows[0]
+        if row[0] != "c" or normalize_check_condition(row[1]) != expected:
+            return RECONCILE_DIFFERENT
+        if require_validated and row[2] is not True:
+            return RECONCILE_ABSENT
+        return RECONCILE_PRESENT
+
+    return reconcile
+
 
 def receipt_steps():
-    """Return the receipt steps, in order, for B's step list."""
+    """Return the receipt steps, in order, for the end of B's step list."""
     steps = [
         BaselineStep(
             name="receipt_create_expense_attachments",
@@ -206,6 +279,36 @@ def receipt_steps():
             reconcile=make_table_reconciler("expense_attachments", ATTACHMENT_COLUMNS),
         ),
     ]
+
+    for name, column_type, ddl_type in EXPENSES_RECEIPT_COLUMNS:
+        steps.append(
+            BaselineStep(
+                name="receipt_add_expenses_" + name,
+                statement="ALTER TABLE expenses ADD COLUMN " + name + " " + ddl_type,
+                reconcile=make_column_reconciler("expenses", name, column_type),
+            )
+        )
+
+    for name, condition, printed_condition in EXPENSES_RECEIPT_CHECKS:
+        steps.append(
+            BaselineStep(
+                name="receipt_add_" + name,
+                statement=(
+                    "ALTER TABLE expenses ADD CONSTRAINT " + name
+                    + " CHECK (" + condition + ") NOT VALID"
+                ),
+                reconcile=make_check_reconciler("expenses", name, printed_condition, False),
+            )
+        )
+        steps.append(
+            BaselineStep(
+                name="receipt_validate_" + name,
+                statement="ALTER TABLE ASYNC expenses VALIDATE CONSTRAINT " + name,
+                reconcile=make_check_reconciler("expenses", name, printed_condition, True),
+                async_index=True,
+            )
+        )
+
     for step_name, index, table, unique, statement in INDEX_STEPS:
         steps.append(
             BaselineStep(

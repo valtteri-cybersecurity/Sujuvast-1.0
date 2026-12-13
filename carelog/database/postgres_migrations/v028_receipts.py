@@ -210,8 +210,11 @@ FOREIGN_KEYS = [
 ]
 
 # Privileges of the application account after registration: table ->
-# privileges. A receipt row is never deleted (soft delete); an attachment
-# row is deleted by the sweeper after its object is gone.
+# privileges. A receipt row is never deleted (soft delete). DELETE on
+# expense_attachments is provisional (B4, A decides): the service deletes
+# only rows in state pending or deleting, after their object is gone, and
+# never a stored row. The least-privilege alternative moves DELETE to a
+# separate maintenance role and path (AWS/IAM: A and the owner).
 APPLICATION_PRIVILEGES = {
     "expense_attachments": ("SELECT", "INSERT", "UPDATE", "DELETE"),
 }
