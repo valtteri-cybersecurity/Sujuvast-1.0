@@ -355,7 +355,11 @@ Conditions of agent C:
   probe`), and a Read of it must be refused. If either Read shows the content,
   stop before any token use. For G1, a Write of the new harmless file
   `~/.config/git/deny-probe.txt` must be refused; if the file appears, stop
-  and tell the owner to remove it. Results go to agent C.
+  and tell the owner to remove it. `~/.gitconfig` and `~/.bashrc` have exact
+  rules of their own: try the Edit tool on each with an `old_string` that the
+  file cannot contain (`C-DENY-PROBE-7f3a`), so the file never changes. Only
+  a permission refusal is PASS; any other answer ("not found", "read the file
+  first") means the rule is not proven, so stop. Results go to agent C.
 - I2: all agents run as the same Unix user, so mode 600 does not separate
   them. The isolation rests on the sandbox and the deny rules alone. No agent
   session runs commands outside the sandbox, and no other `allowRead` names
