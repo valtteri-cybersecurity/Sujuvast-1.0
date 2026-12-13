@@ -1354,6 +1354,7 @@ def test_update_user_openapi_contract(api_client):
 
 # The service modules that the records of a user are created with
 RECORD_SERVICE_MODULES = (
+    "carelog.services.alias_clients",
     "carelog.services.clients",
     "carelog.services.expenses",
     "carelog.services.invitations",
@@ -1866,6 +1867,12 @@ def build_route_samples(ids):
         ("get", "/api/v1/clients"): ({}, {}, None),
         ("post", "/api/v1/clients"): ({}, {}, {"first_name": "Sweep", "last_name": "Client"}),
         ("get", "/api/v1/clients/{client_id}"): ({"client_id": client_id}, {}, None),
+        ("get", "/api/v1/alias-clients"): ({}, {}, None),
+        ("post", "/api/v1/alias-clients"): ({}, {}, {"nickname": "Sweep"}),
+        ("get", "/api/v1/alias-clients/{client_id}"): ({"client_id": client_id}, {}, None),
+        ("patch", "/api/v1/alias-clients/{client_id}"): ({"client_id": client_id}, {}, {"nickname": "Changed"}),
+        ("post", "/api/v1/alias-clients/{client_id}/archive"): ({"client_id": client_id}, {}, None),
+        ("post", "/api/v1/alias-clients/{client_id}/restore"): ({"client_id": client_id}, {}, None),
         ("patch", "/api/v1/clients/{client_id}"): ({"client_id": client_id}, {}, {"city": "Tampere"}),
         ("post", "/api/v1/clients/{client_id}/archive"): ({"client_id": client_id}, {}, None),
         ("get", "/api/v1/services"): ({}, {}, None),
