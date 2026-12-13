@@ -861,6 +861,7 @@ TIME_USES = {
     },
     SEC + "postgres_rate_limit_store.py": {
         "PostgresRateLimitStore._reserve_in_transaction": [("to_database_time", 3, "RATE_WINDOW", "window ends and lease times of the rate limiter, from the limiter request")],
+        "PostgresRateLimitStore._reserve_counters_in_transaction": [("to_database_time", 1, "RATE_WINDOW", "window ends of the counters-only receipt limits (R7), from the limiter request")],
         "PostgresRateLimitMaintenance.purge_expired": [
             ("read_clock", 1, "CLEANUP", "retention cut of the purge"),
             ("to_database_time", 1, "CLEANUP", "retention cut of the purge"),

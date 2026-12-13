@@ -189,3 +189,11 @@ class ReceiptProtectionUnavailableError(RuntimeError):
 # partial content is ever given.
 class ReceiptFileUnavailableError(RuntimeError):
     pass
+
+
+# Raised when a receipt request is over a rate limit (R7). retry_after_seconds
+# tells only when to try again, never which limit applied.
+class ReceiptRateLimitedError(RuntimeError):
+    def __init__(self, retry_after_seconds: int):
+        super().__init__("Too many requests")
+        self.retry_after_seconds = retry_after_seconds

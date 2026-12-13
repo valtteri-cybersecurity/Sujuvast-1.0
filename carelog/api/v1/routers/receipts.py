@@ -12,8 +12,10 @@
 # R4: a file is sent with the type the server decided, nosniff, no-store, a
 # sandbox CSP and Cross-Origin-Resource-Policy same-origin; a PDF is always
 # an attachment, an image is shown inline.
-# R7 (rate limits) comes in a separate change; until then these routes are
-# for development only.
+# R7: counters-only rate limits (business purposes receipt_file and
+# receipt_list): per user, per source, per user and source, and global, one
+# reservation per request. The upload is counted after the ownership check
+# and before the body is read.
 #
 # NOT WIRED: carelog/api/v1/router.py does not include this router yet. The
 # routes need the columns of the unregistered migration v028, so the router
@@ -26,6 +28,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 
+from carelog.api.auth_errors import SecurityRuntimeUnavailableError
+from carelog.api.client_source import get_trusted_source
 from carelog.api.dependencies import get_current_access
 from carelog.api.errors import (
     AuthenticationRequiredResponse,
@@ -48,7 +52,9 @@ from carelog.api.v1.schemas.receipts import (
     ReceiptVisitLink,
 )
 from carelog.services.authorization import OrganizationAccess
-from carelog.services.exceptions import InputValidationError
+from carelog.config.errors import ConfigurationError
+from carelog.config.runtime_mode import get_runtime_mode, is_production_mode
+from carelog.services.exceptions import InputValidationError, ReceiptRateLimitedError
 from carelog.services.receipt_files import FILE_TYPE_ERROR, MEDIA_TYPES, ReceiptFileError
 from carelog.services.receipt_storage import UnavailableReceiptStorage
 from carelog.services.receipts import (
@@ -110,6 +116,50 @@ def get_receipt_protection(request: Request) -> ReceiptProtection:
     return ReceiptProtection(runtime.key_provider, runtime.scope_id, storage)
 
 
+def is_production_process() -> bool:
+    # An unreadable mode counts as production: fail closed.
+    try:
+        return is_production_mode(get_runtime_mode())
+    except ConfigurationError:
+        return True
+
+
+def admit_receipt_request(request: Request, access: OrganizationAccess, limiter_name: str) -> None:
+    # The subject is the user of the validated session (the session layer
+    # authenticated it), never a value of the request. Only that user's own
+    # budget can be spent. A rate limited request is 429 with Retry-After;
+    # any other refusal or a missing limiter in production is 503.
+    runtime = get_security_runtime(request)
+    limiter = getattr(runtime, limiter_name)
+    if limiter is None:
+        if is_production_process():
+            raise SecurityRuntimeUnavailableError()
+        return
+
+    source = get_trusted_source(request, runtime.trusted_proxy_networks)
+    decision = limiter.admit_counters(
+        account_key="receipt-user-" + str(access.user_id), source=source
+    )
+    if decision.allowed:
+        return
+    retry_after = decision.retry_after_seconds
+    if type(retry_after) is int:
+        raise ReceiptRateLimitedError(retry_after)
+    raise SecurityRuntimeUnavailableError()
+
+
+def admit_receipt_list(
+    request: Request, access: OrganizationAccess = Depends(get_current_access)
+) -> None:
+    admit_receipt_request(request, access, "receipt_list_limiter")
+
+
+def admit_receipt_file(
+    request: Request, access: OrganizationAccess = Depends(get_current_access)
+) -> None:
+    admit_receipt_request(request, access, "receipt_file_limiter")
+
+
 def parse_idempotency_key(text: str) -> UUID:
     if len(text) != 36 or not text.isascii():
         raise InputValidationError("Invalid input")
@@ -137,6 +187,7 @@ def list_receipts_route(
     after_id: int | None = Query(default=None, gt=0, le=MAX_INT_VALUE),
     limit: int = Query(default=20, ge=1, le=20),
     access: OrganizationAccess = Depends(get_current_access),
+    admitted: None = Depends(admit_receipt_list),
     protection: ReceiptProtection = Depends(get_receipt_protection),
 ):
     # Newest first; totals cover the whole filter, not only the page.
@@ -301,9 +352,19 @@ def require_owned_receipt(
     return expense_id
 
 
-async def read_receipt_upload(
+def admit_receipt_upload(
     request: Request,
     owned_expense_id: int = Depends(require_owned_receipt),
+    access: OrganizationAccess = Depends(get_current_access),
+) -> int:
+    # Counted after the ownership check, before the body is read
+    admit_receipt_request(request, access, "receipt_file_limiter")
+    return owned_expense_id
+
+
+async def read_receipt_upload(
+    request: Request,
+    owned_expense_id: int = Depends(admit_receipt_upload),
 ) -> bytes:
     # FastAPI resolves require_owned_receipt first, so a request for another
     # worker's or organization's receipt, or without a session, never has
@@ -354,6 +415,7 @@ def upload_receipt_file_route(
 def download_receipt_file_route(
     expense_id: int = Path(gt=0, le=MAX_INT_VALUE),
     access: OrganizationAccess = Depends(get_current_access),
+    admitted: None = Depends(admit_receipt_file),
     protection: ReceiptProtection = Depends(get_receipt_protection),
 ):
     # The whole file is authenticated before the first byte is sent.

@@ -52,8 +52,45 @@ def receipt_app():
     return build_app()
 
 
+class FakeDecision:
+    def __init__(self, allowed, retry_after_seconds=None):
+        self.allowed = allowed
+        self.retry_after_seconds = retry_after_seconds
+
+
+class FakeLimiter:
+    def __init__(self, purpose, decision=None):
+        self.purpose = purpose
+        self.calls = []
+        self.decision = decision
+        if decision is None:
+            self.decision = FakeDecision(True)
+
+    def admit_counters(self, *, account_key, source):
+        self.calls.append((account_key, source))
+        return self.decision
+
+
+class FakeRuntime:
+    def __init__(self, file_limiter, list_limiter):
+        self.receipt_file_limiter = file_limiter
+        self.receipt_list_limiter = list_limiter
+        self.trusted_proxy_networks = ()
+
+
 @pytest.fixture
-def signed_in(receipt_app):
+def limiters(monkeypatch):
+    runtime = FakeRuntime(FakeLimiter("receipt_file"), FakeLimiter("receipt_list"))
+
+    def fake_runtime(request):
+        return runtime
+
+    monkeypatch.setattr(receipt_routes, "get_security_runtime", fake_runtime)
+    return runtime
+
+
+@pytest.fixture
+def signed_in(receipt_app, limiters):
     def current_access():
         return make_access(USER_ID, ORGANIZATION_ID)
 
@@ -427,3 +464,79 @@ def test_receipt_of_another_user_is_a_plain_404(signed_in, monkeypatch):
     response = TestClient(signed_in).get("/api/v1/receipts/5")
     assert response.status_code == 404
     assert response.json() == {"detail": "Receipt not found"}
+
+
+# R7: rate limits
+
+
+def test_upload_is_counted_after_the_ownership_check(signed_in, limiters, monkeypatch):
+    order = []
+
+    def owner_check(access, expense_id):
+        order.append("owner")
+
+    original = limiters.receipt_file_limiter.admit_counters
+
+    def counted(*, account_key, source):
+        order.append("count")
+        return original(account_key=account_key, source=source)
+
+    monkeypatch.setattr(receipt_routes, "require_own_receipt", owner_check)
+    monkeypatch.setattr(limiters.receipt_file_limiter, "admit_counters", counted)
+    monkeypatch.setattr(receipt_routes, "put_receipt_file", Recorder())
+    response = TestClient(signed_in).put(
+        FILE_URL, content=b"\x89PNG", headers={"content-type": "image/png"}
+    )
+    assert response.status_code == 201
+    assert order == ["owner", "count"]
+    # The subject is the session user, never a header or body value
+    assert limiters.receipt_file_limiter.calls[0][0] == "receipt-user-" + str(USER_ID)
+    assert limiters.receipt_list_limiter.calls == []
+
+
+def test_rate_limited_upload_is_429_without_reading_the_body(signed_in, limiters, monkeypatch):
+    limiters.receipt_file_limiter.decision = FakeDecision(False, 42)
+    monkeypatch.setattr(receipt_routes, "require_own_receipt", Recorder())
+    store = Recorder()
+    monkeypatch.setattr(receipt_routes, "put_receipt_file", store)
+    state = call_asgi(
+        signed_in, "PUT", FILE_URL,
+        [("content-type", "image/png"), ("content-length", "4")], b"\x89PNG",
+    )
+    assert state["status"] == 429
+    assert state["body_read"] is False
+    assert store.calls == []
+
+
+def test_rate_limited_list_has_retry_after(signed_in, limiters, monkeypatch):
+    limiters.receipt_list_limiter.decision = FakeDecision(False, 30)
+    listing = Recorder()
+    monkeypatch.setattr(receipt_routes, "list_receipts", listing)
+    response = TestClient(signed_in).get("/api/v1/receipts")
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "30"
+    assert listing.calls == []
+
+
+def test_limiter_failure_is_503(signed_in, limiters, monkeypatch):
+    limiters.receipt_file_limiter.decision = FakeDecision(False, None)
+    opener = Recorder()
+    monkeypatch.setattr(receipt_routes, "open_receipt_file", opener)
+    response = TestClient(signed_in).get(FILE_URL)
+    assert response.status_code == 503
+    assert opener.calls == []
+
+
+def test_missing_limiter_is_allowed_only_outside_production(signed_in, limiters, monkeypatch):
+    limiters.receipt_list_limiter = None
+    page = {
+        "items": [],
+        "next_after": None,
+        "totals": {"count": 0, "sum": Decimal("0"), "customer_sum": Decimal("0"),
+                   "company_sum": Decimal("0")},
+    }
+    monkeypatch.setattr(receipt_routes, "list_receipts", Recorder(result=page))
+    assert TestClient(signed_in).get("/api/v1/receipts").status_code == 200
+
+    monkeypatch.setattr(receipt_routes, "is_production_process", Recorder(result=True))
+    assert TestClient(signed_in).get("/api/v1/receipts").status_code == 503

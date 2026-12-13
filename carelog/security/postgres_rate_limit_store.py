@@ -62,6 +62,7 @@ from carelog.database.repositories.release_capacity_slot import release_capacity
 from carelog.database.repositories.reserve_rate_limit_counter import (
     reserve_rate_limit_counter,
 )
+from carelog.security.rate_limit_policy import BUSINESS_PURPOSES
 from carelog.security.rate_limit_policy import MAX_RETENTION_GRACE_SECONDS
 from carelog.security.rate_limit_policy import MIN_RETENTION_GRACE_SECONDS
 from carelog.security.rate_limiter import STORE_ALLOWED
@@ -71,6 +72,7 @@ from carelog.security.rate_limiter import StoreCommitUnknownError
 from carelog.security.rate_limiter import StoreConflictError
 from carelog.security.rate_limiter import StoreDecision
 from carelog.security.rate_limiter import StoreUnavailableError
+from carelog.security.rate_limiter import CounterRequest
 from carelog.security.rate_limiter import ReservationRequest
 from carelog.security.session_policy import read_clock
 from carelog.security.session_policy import system_clock
@@ -170,6 +172,44 @@ class PostgresRateLimitStore:
             return self._reserve_in_transaction(cursor, request)
 
         return _run_transaction(self._connect, work)
+
+    def reserve_counters(self, request: CounterRequest) -> StoreDecision:
+        """Count a business request, all or nothing. No slot, no lease.
+
+        Only a CounterRequest of a business purpose is accepted; anything
+        else raises before a connection is opened.
+        """
+        if type(request) is not CounterRequest:
+            raise TypeError(SETTINGS_ERROR)
+        if request.purpose not in BUSINESS_PURPOSES:
+            raise TypeError(SETTINGS_ERROR)
+
+        def work(cursor: object) -> tuple:
+            return self._reserve_counters_in_transaction(cursor, request)
+
+        return _run_transaction(self._connect, work)
+
+    def _reserve_counters_in_transaction(
+        self, cursor: object, request: CounterRequest
+    ) -> tuple:
+        self._set_timeouts(cursor)
+        for counter in request.counters:
+            count = reserve_rate_limit_counter(
+                cursor,
+                counter.bucket_id,
+                to_database_time(counter.window_end),
+                counter.max_attempts,
+            )
+            if count is None:
+                retry_after = _get_retry_after(request.now, counter.window_end)
+                decision = StoreDecision(
+                    STORE_LIMITED,
+                    dimension=counter.dimension,
+                    retry_after_seconds=retry_after,
+                )
+                # Nothing stays counted.
+                return (decision, False)
+        return (StoreDecision(STORE_ALLOWED), True)
 
     def release(self, pool: str, lease_id: bytes) -> None:
         """Give back the slot of this lease. Only that slot is touched."""

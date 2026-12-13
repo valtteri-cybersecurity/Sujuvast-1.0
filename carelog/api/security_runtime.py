@@ -60,6 +60,11 @@ LIFECYCLE_METHODS = (
 )
 
 
+# The purposes of the receipt limiters (rate_limit_policy.BUSINESS_PURPOSES)
+RECEIPT_FILE_PURPOSE = "receipt_file"
+RECEIPT_LIST_PURPOSE = "receipt_list"
+
+
 @dataclass(frozen=True, slots=True)
 class SecurityRuntime:
     """The immutable wiring of the authentication layer."""
@@ -120,6 +125,12 @@ class SecurityRuntime:
     # connection factories, limiters, digester and notifier, and it is opaque
     # here. None: the lifecycle endpoints answer "unavailable" (503).
     lifecycle: object | None = None
+    # The counters-only limiters of the receipt routes (RECEIPT-03, R7): the
+    # business purposes receipt_file (upload and file open) and receipt_list.
+    # None: allowed only in development and test; production and staging
+    # refuse the receipt routes (503).
+    receipt_file_limiter: DistributedRateLimiter | None = None
+    receipt_list_limiter: DistributedRateLimiter | None = None
 
     def __post_init__(self) -> None:
         valid = True
@@ -178,11 +189,21 @@ class SecurityRuntime:
             self.lifecycle_token_limiter,
             self.reauthentication_limiter,
             self.recovery_limiter,
+            self.receipt_file_limiter,
+            self.receipt_list_limiter,
         )
         for limiter in limiters:
             if limiter is not None:
                 if type(limiter) is not DistributedRateLimiter:
                     return False
+
+        # A receipt limiter must have its own purpose
+        if self.receipt_file_limiter is not None:
+            if self.receipt_file_limiter.purpose != RECEIPT_FILE_PURPOSE:
+                return False
+        if self.receipt_list_limiter is not None:
+            if self.receipt_list_limiter.purpose != RECEIPT_LIST_PURPOSE:
+                return False
 
         # The gates come from trusted wiring. Only their shape is checked
         # here (the methods that the services call): this layer names no type

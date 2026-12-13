@@ -54,6 +54,7 @@ from carelog.services.exceptions import (
     ReceiptFileUnavailableError,
     ReceiptNotFoundError,
     ReceiptProtectionUnavailableError,
+    ReceiptRateLimitedError,
     AliasStorageUnavailableError,
     CustomerProfileRefusedError,
     InactiveUserError,
@@ -490,6 +491,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ReceiptConflictError, conflict_handler)
     app.add_exception_handler(ReceiptProtectionUnavailableError, service_unavailable_handler)
     app.add_exception_handler(ReceiptFileError, receipt_file_refused_handler)
+    app.add_exception_handler(ReceiptRateLimitedError, rate_limited_handler)
     # PlatformAccessDeniedError is a subclass: the same 403, stated here so that a
     # change of the hierarchy cannot turn it into something else.
     app.add_exception_handler(PlatformAccessDeniedError, forbidden_handler)
