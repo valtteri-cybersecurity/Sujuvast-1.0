@@ -463,6 +463,88 @@ About 57 statements and about 3,000 rows in T-LIM-01 (the only larger one; run
 it last and read `dpu` after it). Everything is dropped by the probe itself,
 and `rollback` proves nothing is left. RV-* (C-15) stay with phase 0 approval.
 
+## 7.5 DSQL-LIVE-03R work (2026-12-13)
+
+### 7.5.1 PostgreSQL regression run (owner, on the host)
+
+Test server of this worktree: `dsql-live-c`, port 5438 (6c606bb; B uses
+`live-b`, 5437). One command pair, run from `CareLog-DSQL-LIVE-C` with the
+project's virtual environment, outside the agent sandbox:
+
+```
+python -m devtools.carelog_test server start dsql-live-c
+python -m devtools.carelog_test run -- -q -rfE tests/test_rate_limit_store.py tests/test_engine_guard.py tests/test_capacity_slot_occ.py tests/test_mfa_flow.py tests/test_account_lifecycle_repositories.py tests/test_lifecycle_privileges.py tests/test_postgres_permissions.py tests/test_auth_fresh_clock_attacks.py tests/test_auth_time_safety_tripwire.py tests/test_cleanup_row_budget.py tests/test_validator_catalog_sources.py
+```
+
+It covers F32 (races, capacity, the bounded lock wait of order 2, the
+larger-pool race), C6 (four runners), F36 (bounded drains, caps, negative
+privilege probes) and the validator changes. Offline in the sandbox:
+7,689 passed, 0 failed; 5,381 errors are database connections only.
+
+### 7.5.2 C-15: what each step does to a hijacked connection
+
+| Step | New connections | Existing connection | Open transaction | Evidence |
+| --- | --- | --- | --- | --- |
+| IAM credential expiry (role session ≤ 1 h, token ≤ 15 min) | stop at expiry | **no effect**: a token is checked only at connect | no effect | AWS docs; TOKEN-02 smoke |
+| IAM explicit deny / remove `dsql:DbConnect` (O1) | refused (IAM propagation, seconds) | no effect | no effect | RV-01, RV-01M |
+| `AWS IAM REVOKE` mapping (O2) | refused | no effect | no effect | RV-01 |
+| SQL `REVOKE` of every table, column, function privilege and membership + `REVOKE USAGE` on the schema (O3+O4) | refused by privilege | H1: next statement/transaction refused; H2: up to 60 min | may keep its snapshot privileges until it ends (≤ 300 s); its COMMIT must fail if it wrote after the revoke | RV-02…RV-06, RV-08, RV-09, RV-10 |
+| Kill switch row (O5, `platform_guard` lock-down flag) | application and definer paths refuse | application and definer paths refuse; **direct SQL unaffected** | in-flight definer call aborts at commit (40001) | RV-12; needs a migration (F31), not implemented |
+| DSQL maximum connection duration | — | ends after at most 60 min | ends | AWS docs |
+
+Unusable for the attacker = O1+O2 stop reconnects, O3+O4 remove what the
+open connection can reach. Confidentiality is already narrowed: the sensitive
+fields are application-encrypted and KMS Decrypt needs IAM, which O1 denies
+for new KMS calls; a hijacked database connection reads ciphertext plus the
+unencrypted columns and can still write.
+
+**Simplest safe solution (decision rule).** One runbook, in this order, with a
+timestamp per step: O1, O2, O3 (every table, column and function privilege
+and every membership of the role), O4, then O5 once it exists. Then:
+
+- RV shows H1 in ≥ 10 samples (fresh and aged connections, idle and busy),
+  RV-06 shows that a COMMIT of writes made before the revoke fails, RV-10
+  finds no bypass: the residual window is the attacker's open transaction,
+  at most 300 s. C-15 becomes **GO for production only with the owner's
+  written acceptance of that ≤ 300 s window** (or AWS confirmation).
+- RV shows H2 (any success after the revoke): O3 is insufficient; C-15 stays
+  **BLOCKER**. The remaining option is the architecture change of ARCH-02
+  17.2 (every table privilege of the runtime roles behind definer functions,
+  so O5 covers all paths). No customer-managed key brake exists (AWS owned
+  key, 7.2 item 5).
+- Never a solution: shorter token or credential lifetimes, closing the
+  application's own connections, blocking HTTP.
+
+RV probes run from CloudShell with A, under their own phase 0 approval
+(P5: RV-01…06, RV-08…10, RV-12; RV-01M manual; RV-07 reduced only; no RV-11).
+
+### 7.5.3 Digest constraints (security requirements for B's parity migration)
+
+| Requirement | Rule |
+| --- | --- |
+| Representation | lowercase hexadecimal `text`, computed by the application from the digest bytes; never a value from the client |
+| Length and canonical form | `CHECK (char_length(x) = 64 AND encode(decode(x, 'hex'), 'hex') = x)`: exactly 32 bytes, lowercase only (no regular expression needed; invalid hex makes `decode` fail and the row is refused) |
+| Both engines | keep the `bytea` column where it is used and add the hex column with `CHECK (x = encode(<bytea column>, 'hex'))`, so the two can never differ; UNIQUE on the hex column only (DSQL cannot index `bytea`) |
+| Index | `CREATE UNIQUE INDEX ASYNC` on DSQL; the baseline runner proves `indisunique`, `indisvalid`, `indisready` before any grant |
+| Lookup | `WHERE x = %s` with the hex the application computed; the lookup never decodes on the server |
+| Organization isolation | alias nickname: `UNIQUE (organization_id, nickname_digest_hex)`; the HMAC key is organization-bound (`alias-lookup-digest`), so equal nicknames of two organizations give different digests anyway |
+| Concurrent writes | a duplicate is 23505 on PostgreSQL and 23505 or 40001 on DSQL; both mean refused, nothing written; `ON CONFLICT DO NOTHING` on DSQL only after DG-03 |
+| Gates | alias activation and the AAD v2 write gate stay closed; v026/v027 stay unregistered |
+
+Columns: the nine `bytea` UNIQUE digests of ARCH-01 5.4 (sessions,
+one-time tokens, MFA challenges, rate-limit buckets, invitations, activation
+processes, step-up proofs, password resets, recovery codes) and the alias
+nickname digest.
+
+### 7.5.4 Timeouts and token transport (prepared, waiting for TO-01/02, TT-01)
+
+| Result | Change (by C, then review by B) |
+| --- | --- |
+| TO-01 effective (57014) | no code change; open C6 for `dsql` in development only, then TO-02 under load |
+| TO-01 refused or ignored | contract 3.3: on `dsql` the helpers send nothing; the runners keep the budget gate and close the connection at the deadline; needs T-LIM-02 before C6 opens |
+| TT-01: `dsql_audit.log_parameter` readable and refused for runtime, no audit-admin membership | DSQL profile of `token_transport.REQUIRED_SETTINGS`: `dsql_audit.log_parameter = off` per call, isolation `repeatable read` accepted only on `dsql`, role setting rows counted per call; activation stays 503 until DF-* pass |
+| TT-01 unreadable | token transport stays refused on DSQL (fail closed); owner decision needed |
+
 ## 8. Findings
 
 | Sev. | Id | Finding | State |
