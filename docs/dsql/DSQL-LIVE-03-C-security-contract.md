@@ -710,6 +710,16 @@ whose old string cannot occur in the file (a permission refusal is PASS;
 "old string not found" means the rule is missing and stops the work; the file
 is unchanged either way).
 
+Joint PostgreSQL run (owner's decision, replaces C's own 5438 run): A's
+`pg_joint_run.sh` (e18741d) GO after J1 (every C commit an ancestor of HEAD:
+3f9b7a9, aa901fb, 6c606bb, c97a202, 5126822, 1a0b589; the presence of the
+test files alone proves nothing, they exist in the base), J2 (collect-only of
+C's 11 files, each at least one test) and J3 (no skipped, deselected, xfailed
+or error in the summary). A's settings merge helper: NO-GO until M3 (the new
+file keeps at most mode 0600, created exclusively), M4 (an allowRead entry
+that contains the agent-secrets directory, such as `~/.config` or the home
+directory, stops the merge) and L5 (`~/.netrc` read/edit/write denied).
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
