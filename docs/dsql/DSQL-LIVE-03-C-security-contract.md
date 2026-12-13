@@ -213,6 +213,11 @@ deleted). Reviewed: GO; the view's column names are verified on the first run
 | 01ba2cc B1–B4 | GO | exact ACL reconcilers (table, sequence, schema, default ACL, `has_function_privilege`); the role that stands for PUBLIC must have no membership |
 | 619bd4c admin connection | GO with LOW conditions | L1: also check the account id of the caller ARN against an approved account; L2: clear the connection arguments in `finally` (a failed connect keeps the token in a local dict); L3: pin the Amazon Root CA 1 SHA-256 for the admin connection (as `dsql_dev.sh` does). Note: credentials come only from the three variables, so in CloudShell they are exported for the run (`aws configure export-credentials --format env`), never typed. Integration: 619bd4c and 61181e7 both change `get_postgres_connection`; S1/S2 still apply |
 
+daf1061 closes L1–L3 and the probe-role condition: GO (account id must equal
+`CARELOG_DSQL_ADMIN_APPROVED_ACCOUNT`; arguments cleared in `finally`; root
+file must be exactly Amazon Root CA 1, DER SHA-256 `8ecde688…98196e`; the
+PUBLIC probe role is refused when it has any membership).
+
 OPT-11 ADR (B technical part, C security part, sent as messages, no file):
 **DEFERRED**, if reopened option C (names group + contact group), canonical
 length-prefixed encoding with a fixed field order and a group id in the AAD.
