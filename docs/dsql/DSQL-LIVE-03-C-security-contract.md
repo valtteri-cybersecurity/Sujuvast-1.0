@@ -628,6 +628,10 @@ A's 43d2615 (FIX-02) and 96fc0c3 (M1, L1): GO; `dsql_dev.sh` SHA-256
 access checks grant and revoke as the table owner, after a read-only state
 proof, and the restore runs once and is proven (no silent `|| true`).
 
+A's 311fbad adds the read-only STATE-SCHEMA check (CREATE on `live_smoke`:
+migrator yes, runtime no) and a rollback recovery note: GO; script SHA-256
+`4eda1a35…c1d282`, bundle `eae9d5bb…39b4b567` (replaces `5bfdb34d…`).
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
