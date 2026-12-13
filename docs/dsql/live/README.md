@@ -223,3 +223,87 @@ baseline validator passes.
 - Long-running backend on DSQL: the env-variable credentials of
   `DsqlCredentialProvider` are not renewed inside a running process; a renewing
   credential source is a design item for B and C.
+
+## 12. DSQL-AUTO-01: one-time setup, stop and restore (owner)
+
+Approved by the owner (DSQL-AUTO-01R) and reviewed by agent C. Cloud tests then
+run from GitHub Actions (`.github/workflows/dsql-live.yml`) on a push to
+`dsql-ci/run`; agents read the results themselves. Synthetic data only;
+production stays NO-GO. Admin and migrator probes stay in CloudShell.
+
+Residual risks accepted by C: the gate guards against mistakes, not against a
+pusher who changes the workflow or the gate (R1); both CI roles trust the same
+subject, so job separation rests on `infra/checks` (R2); the meter role can read
+every CloudWatch metric of the account (R3). The hard limits are IAM (runtime:
+`dsql:DbConnect` to this cluster; meter: `cloudwatch:GetMetricStatistics`), the
+DPU gate and the stop commands below.
+
+**Step 1, GitHub plan and branch protection** (workstation, owner's `gh`):
+
+    bash docs/dsql/live/github_setup.sh check
+    bash docs/dsql/live/github_setup.sh protect            # dry run
+    bash docs/dsql/live/github_setup.sh protect --apply
+
+`protect` makes `main` and `development` require a pull request (0 approvals),
+applies to admins, and forbids force pushes and deletion. It keeps the existing
+required status checks and settings. If it stops with "not available", the
+private repository's plan has no branch protection: stop here and choose either
+GitHub Pro (extra GitHub cost) or a separate CI-only repository (a new OIDC
+subject; needs C's review and the owner's approval).
+
+**Step 2, one fine-grained token per agent** (GitHub settings → Developer
+settings → Fine-grained tokens; repository `CareLog` only; 30 days):
+
+| Agent | Repository permissions | Why |
+| --- | --- | --- |
+| B | Contents read/write, Workflows read/write, Actions read, Metadata read | push `dsql-ci/run` (it contains the workflow file), read runs |
+| A | Actions read, Variables read/write, Metadata read | read runs and artifacts; kill switch `DSQL_CI_ENABLED` |
+| C | Actions read, Metadata read | read runs and artifacts |
+
+No token gets Pull requests, Administration or Secrets. Save each token in its
+own file with mode 600 (`~/.config/sujuvast/github/agent-a.token`, `-b`, `-c`).
+Make each file readable only to that agent's sandbox: in that agent's worktree,
+add the path to `sandbox.filesystem.allowRead` of `.claude/settings.local.json`
+(A: `CareLog`, B: `CareLog-DSQL-LIVE-B`, C: `CareLog-DSQL-LIVE-C`). Agents give
+the token to one `gh` or `git` process at a time (environment or credential
+helper), never as an argument, and never print it.
+
+**Step 3, AWS** (CloudShell, `dsql_dev.sh` of the reviewed commit, sha256
+checked; the first two lines also finish the interrupted admin run):
+
+    bash dsql_dev.sh state-check --cluster-id CLUSTER --event-history-only
+    bash dsql_dev.sh dev-suite --cluster-id CLUSTER --apply --event-history-only --from access-checks
+    bash dsql_dev.sh bootstrap-ci --cluster-id CLUSTER --event-history-only           # dry run
+    bash dsql_dev.sh bootstrap-ci --cluster-id CLUSTER --event-history-only --apply
+    bash dsql_dev.sh after-run --cluster-id CLUSTER --since START_OF_THIS_SESSION
+
+`bootstrap-ci` creates the free GitHub OIDC provider if it is missing, adds one
+exact trust statement to `sujuvast-dev-dsql-runtime`, and creates
+`sujuvast-dev-dsql-ci-meter` with its own boundary. It prints the role ARNs.
+
+**Step 4, repository variables** (workstation; the account id is typed, never
+committed):
+
+    gh variable set DSQL_CLUSTER_ID -R valtteri-cybersecurity/CareLog --body CLUSTER
+    gh variable set DSQL_ACCOUNT_ID -R valtteri-cybersecurity/CareLog
+    gh variable set DSQL_CI_ROLE_ARN -R valtteri-cybersecurity/CareLog --body RUNTIME_ROLE_ARN
+    gh variable set DSQL_CI_METER_ROLE_ARN -R valtteri-cybersecurity/CareLog --body METER_ROLE_ARN
+    gh variable set DSQL_CI_ENABLED -R valtteri-cybersecurity/CareLog --body true
+
+**Step 5, Actions quota:** GitHub Free includes $12 of Actions compute a month
+(about 2,000 Linux minutes); Pro includes $18. One run uses about 5 billable
+minutes, and the gate allows at most 6 runs a day. Check Settings → Billing and
+keep the Actions budget at $0, so that use over the quota stops rather than
+bills.
+
+**Stop and restore**
+
+- Fast stop (A or owner): `gh variable set DSQL_CI_ENABLED --body false` skips
+  every job of the next runs.
+- Hard stop (owner, CloudShell): `bootstrap-ci-remove --apply` makes the runtime
+  role trust the owner only again and deletes the meter role.
+  `bootstrap-iam --apply` also resets the runtime trust.
+- Revoking a token: GitHub settings → Fine-grained tokens → delete.
+- Restore: `bootstrap-ci --apply` and `DSQL_CI_ENABLED=true`.
+- A stops CI at once and tells C when the DPU of a CI day exceeds 2,000, use is
+  unexpected, or cost data is missing.

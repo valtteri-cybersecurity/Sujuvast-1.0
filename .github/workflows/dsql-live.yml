@@ -111,7 +111,7 @@ jobs:
 
   network:
     name: TCP 5432 and TLS without credentials
-    needs: gate
+    # No AWS call and no credentials: runs even before bootstrap-ci (owner item 1).
     if: github.repository == 'valtteri-cybersecurity/CareLog' && github.ref == 'refs/heads/dsql-ci/run' && vars.DSQL_CI_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

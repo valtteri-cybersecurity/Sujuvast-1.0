@@ -417,6 +417,61 @@ gate nonzero "runtime-ran without --job-name" '{"jobs": []}' runtime-ran
 check "gate completed-ids: other completed runs of today only" "$([ "$(gate_out "{\"workflow_runs\": [${SELF}, $(done_at 8 11:30), {\"id\": 1, \"status\": \"completed\", \"created_at\": \"2026-12-12T23:00:00Z\", \"updated_at\": \"2026-12-12T23:10:00Z\"}]}" completed-ids --run-id 9 --now 2026-12-13T12:00:00Z)" = "8" ]; echo $?)"
 gate nonzero "completed-ids with a text id" "{\"workflow_runs\": [{\"id\": \"8; rm\", \"status\": \"completed\", \"created_at\": \"2026-12-13T11:00:00Z\", \"updated_at\": \"2026-12-13T11:00:00Z\"}]}" completed-ids --run-id 9 --now 2026-12-13T12:00:00Z
 
+# DSQL-AUTO-01R github_setup.sh: protection keeps existing settings; fail closed.
+SETUP="$(dirname "${SCRIPT}")/github_setup.sh"
+cat > "${TEST_ROOT}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+arguments="$*"
+case "${arguments}" in
+  *"-X PUT"*) cat > "${STUB_STATE}/gh-put-$(basename "${arguments%%/protection*}").json"; exit 0 ;;
+  *"api user"*) echo "pro" ;;
+  *"/protection"*)
+    branch="$(basename "${arguments%%/protection*}")"
+    if [ -f "${STUB_STATE}/gh-put-${branch}.json" ]; then cat "${STUB_STATE}/gh-put-${branch}.json"; exit 0; fi
+    case "${GH_PROTECTION:-present}" in
+      present) echo '{"required_status_checks": {"strict": true, "contexts": ["Python 3.12 / PostgreSQL 16", "Infrastructure policy and gate checks"]}, "enforce_admins": {"enabled": false}, "required_linear_history": {"enabled": true}, "allow_force_pushes": {"enabled": true}}' ;;
+      none) echo '{"message": "Branch not protected"}'; echo "gh: Branch not protected (HTTP 404)" >&2; exit 1 ;;
+      unavailable) echo "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)" >&2; exit 1 ;;
+      broken) echo "gh: HTTP 500" >&2; exit 1 ;;
+    esac ;;
+  *) echo "private" ;;
+esac
+STUB
+chmod 700 "${TEST_ROOT}/bin/gh"
+setup_case() {
+  # $1 name, $2 GH_PROTECTION, $3 expected (0 or nonzero), $4 must appear; the rest the arguments.
+  local name="$1" mode="$2" expected="$3" must="$4" output status=0
+  shift 4
+  rm -f "${TEST_ROOT}"/state/gh-put-*.json
+  output="$(env -i GH_PROTECTION="${mode}" STUB_STATE="${TEST_ROOT}/state" PATH="${TEST_ROOT}/bin:/usr/bin:/bin" \
+    HOME="${TEST_ROOT}/home" TMPDIR="${TEST_ROOT}" bash "${SETUP}" "$@" 2>&1)" || status=$?
+  if [ "${expected}" = "0" ]; then
+    check "setup ${name}: exit 0 (got ${status})" "$([ "${status}" = "0" ]; echo $?)"
+  else
+    check "setup ${name}: stops (got ${status})" "$([ "${status}" != "0" ]; echo $?)"
+  fi
+  check "setup ${name}: output has '${must}'" "$(case "${output}" in *"${must}"*) echo 0 ;; *) echo 1 ;; esac)"
+}
+put_has() {
+  # 0 when the PUT body for branch $1 has the text $2.
+  if grep -q -F -- "$2" "${TEST_ROOT}/state/gh-put-$1.json" 2>/dev/null; then echo 0; else echo 1; fi
+}
+setup_case dry-run present 0 "DRY RUN" protect
+check "setup dry-run: no PUT" "$([ ! -f "${TEST_ROOT}/state/gh-put-main.json" ]; echo $?)"
+setup_case apply-present present 0 "PROTECT        PASS   development" protect --apply
+check "setup apply: required checks kept" "$(put_has main '"contexts": ["Python 3.12 / PostgreSQL 16", "Infrastructure policy and gate checks"]')"
+check "setup apply: admins included" "$(put_has main '"enforce_admins": true')"
+check "setup apply: no force push" "$(put_has development '"allow_force_pushes": false')"
+check "setup apply: no deletion" "$(put_has development '"allow_deletions": false')"
+check "setup apply: linear history kept" "$(put_has main '"required_linear_history": true')"
+check "setup apply: pull request required" "$(put_has main '"required_pull_request_reviews": {"required_approving_review_count": 0}')"
+setup_case apply-none none 0 "PROTECT" protect --apply
+check "setup none: no status checks invented" "$(put_has main '"required_status_checks": null')"
+setup_case unavailable unavailable nonzero "not available" protect --apply
+check "setup unavailable: no PUT" "$([ ! -f "${TEST_ROOT}/state/gh-put-main.json" ]; echo $?)"
+setup_case unreadable broken nonzero "cannot read the protection" protect --apply
+setup_case check present 0 "PROTECTION" check
+
 # Agent C M1 and L1 (phase0-run): a fake bundle with a stub venv python.
 BUNDLE="${TEST_ROOT}/bundle"
 mkdir -p "${BUNDLE}/docs/dsql/phase0" "${TEST_ROOT}/home/.venv-dsql/bin"
