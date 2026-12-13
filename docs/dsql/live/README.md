@@ -248,8 +248,11 @@ DPU gate and the stop commands below.
     bash docs/dsql/live/github_setup.sh protect --apply
 
 `protect` makes `main` and `development` require a pull request (0 approvals),
-applies to admins, and forbids force pushes and deletion. It keeps the existing
-required status checks and settings. If it stops with "not available", the
+applies to admins, forbids force pushes and deletion, and requires the status
+checks `Python 3.12 / PostgreSQL 16` (ci.yml) and `Infrastructure policy and gate
+checks` (cloud-checks.yml), added to any existing ones. It reads the protection
+back and stops if a rule is missing; `check` verifies the same rules (VERIFY
+PASS/FAIL). If it stops with "not available", the
 private repository's plan has no branch protection: stop here and choose either
 GitHub Pro (extra GitHub cost) or a separate CI-only repository (a new OIDC
 subject; needs C's review and the owner's approval).
@@ -267,13 +270,41 @@ No token gets Pull requests, Administration or Secrets. Agent C's conditions:
 tokens are never printed or written to memory, logs, commits or reports; they
 reach a process only through its environment or a credential helper; they are
 revoked after 30 days at the latest, or at once on suspicion (E-T1). The owner
-alone changes the sandbox settings; an agent never edits its own (E-T2). Save each token in its
-own file with mode 600 (`~/.config/sujuvast/github/agent-a.token`, `agent-b.token`).
-Make each file readable only to that agent's sandbox: in that agent's worktree,
-add the path to `sandbox.filesystem.allowRead` of `.claude/settings.local.json`
-(A: `CareLog`, B: `CareLog-DSQL-LIVE-B`). Agents give
-the token to one `gh` or `git` process at a time (environment or credential
-helper), never as an argument, and never print it.
+alone changes the sandbox settings; an agent never edits its own (E-T2).
+
+The tokens are stored in `/home/nordman/.config/carelog/agent-secrets/agent-a.token`
+and `agent-b.token` (mode 600; outside every repository).
+
+**Isolation, two layers per agent** (the owner merges these keys into the
+agent's own `.claude/settings.local.json`; existing keys stay):
+
+- the Bash sandbox may read the agent's own token file only;
+- the Read, Edit and Write tools may read none of the token files, because a
+  tool read would put the token into the conversation.
+
+Agent A, in `/home/nordman/Development/CareLog/.claude/settings.local.json`:
+
+    "sandbox": {"filesystem": {"allowRead": ["/home/nordman/.config/carelog/agent-secrets/agent-a.token"]}},
+    "permissions": {"deny": ["Read(//home/nordman/.config/carelog/agent-secrets/**)",
+                             "Edit(//home/nordman/.config/carelog/agent-secrets/**)",
+                             "Write(//home/nordman/.config/carelog/agent-secrets/**)"]}
+
+Agent B, in B's worktree `.claude/settings.local.json`: the same with
+`agent-b.token`. Agent C gets no entry. The two worktrees are different projects,
+so A's settings never apply to B's sessions and B's never to A's. After the
+change each agent checks, without reading the content, that `test -r` is true
+for its own file and false for the other one, and reports it.
+
+**How an agent uses its token** (no argument, no file, no output):
+
+    GH_TOKEN="$(cat /home/nordman/.config/carelog/agent-secrets/agent-a.token)" gh run list -R valtteri-cybersecurity/CareLog -w dsql-live.yml
+
+    git -c credential.helper= \
+        -c 'credential.helper=!f() { test "$1" = get || exit 0; echo username=x-access-token; printf "password=%s\n" "$(cat /home/nordman/.config/carelog/agent-secrets/agent-b.token)"; }; f' \
+        push origin dsql-ci/run
+
+The empty `credential.helper=` first disables any stored helper, so the token is
+never saved to `~/.git-credentials` or a keyring. No `set -x`, no `env` dump.
 
 **Step 3, AWS** (CloudShell, `dsql_dev.sh` of the reviewed commit, sha256
 checked; the first two lines also finish the interrupted admin run):

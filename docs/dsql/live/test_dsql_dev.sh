@@ -423,13 +423,41 @@ cat > "${TEST_ROOT}/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 arguments="$*"
 case "${arguments}" in
-  *"-X PUT"*) cat > "${STUB_STATE}/gh-put-$(basename "${arguments%%/protection*}").json"; exit 0 ;;
+  *"-X PUT"*)
+    branch="$(basename "${arguments%%/protection*}")"
+    cat > "${STUB_STATE}/gh-put-${branch}.json"
+    # GitHub answers a GET in another shape: booleans become {"enabled": ...}.
+    python3 -I -c '
+import json
+import sys
+body = json.load(open(sys.argv[1]))
+out = {}
+for key in body:
+    value = body[key]
+    if isinstance(value, bool):
+        out[key] = {"enabled": value}
+    elif value is not None:
+        out[key] = value
+print(json.dumps(out))
+' "${STUB_STATE}/gh-put-${branch}.json" > "${STUB_STATE}/gh-get-${branch}.json"
+    if [ -f "${STUB_STATE}/gh-drop-checks" ]; then
+      python3 -I -c '
+import json
+import sys
+body = json.load(open(sys.argv[1]))
+body["required_status_checks"] = {"strict": False, "contexts": []}
+print(json.dumps(body))
+' "${STUB_STATE}/gh-get-${branch}.json" > "${STUB_STATE}/gh-get-${branch}.tmp"
+      mv "${STUB_STATE}/gh-get-${branch}.tmp" "${STUB_STATE}/gh-get-${branch}.json"
+    fi
+    exit 0 ;;
   *"api user"*) echo "pro" ;;
   *"/protection"*)
     branch="$(basename "${arguments%%/protection*}")"
-    if [ -f "${STUB_STATE}/gh-put-${branch}.json" ]; then cat "${STUB_STATE}/gh-put-${branch}.json"; exit 0; fi
+    if [ -f "${STUB_STATE}/gh-get-${branch}.json" ]; then cat "${STUB_STATE}/gh-get-${branch}.json"; exit 0; fi
     case "${GH_PROTECTION:-present}" in
       present) echo '{"required_status_checks": {"strict": true, "contexts": ["Python 3.12 / PostgreSQL 16", "Infrastructure policy and gate checks"]}, "enforce_admins": {"enabled": false}, "required_linear_history": {"enabled": true}, "allow_force_pushes": {"enabled": true}}' ;;
+      complete) echo '{"required_status_checks": {"strict": false, "contexts": ["Python 3.12 / PostgreSQL 16", "Infrastructure policy and gate checks"]}, "enforce_admins": {"enabled": true}, "required_pull_request_reviews": {"required_approving_review_count": 0}, "allow_force_pushes": {"enabled": false}, "allow_deletions": {"enabled": false}}' ;;
       none) echo '{"message": "Branch not protected"}'; echo "gh: Branch not protected (HTTP 404)" >&2; exit 1 ;;
       unavailable) echo "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)" >&2; exit 1 ;;
       broken) echo "gh: HTTP 500" >&2; exit 1 ;;
@@ -442,7 +470,7 @@ setup_case() {
   # $1 name, $2 GH_PROTECTION, $3 expected (0 or nonzero), $4 must appear; the rest the arguments.
   local name="$1" mode="$2" expected="$3" must="$4" output status=0
   shift 4
-  rm -f "${TEST_ROOT}"/state/gh-put-*.json
+  rm -f "${TEST_ROOT}"/state/gh-put-*.json "${TEST_ROOT}"/state/gh-get-*.json
   output="$(env -i GH_PROTECTION="${mode}" STUB_STATE="${TEST_ROOT}/state" PATH="${TEST_ROOT}/bin:/usr/bin:/bin" \
     HOME="${TEST_ROOT}/home" TMPDIR="${TEST_ROOT}" bash "${SETUP}" "$@" 2>&1)" || status=$?
   if [ "${expected}" = "0" ]; then
@@ -460,17 +488,23 @@ setup_case dry-run present 0 "DRY RUN" protect
 check "setup dry-run: no PUT" "$([ ! -f "${TEST_ROOT}/state/gh-put-main.json" ]; echo $?)"
 setup_case apply-present present 0 "PROTECT        PASS   development" protect --apply
 check "setup apply: required checks kept" "$(put_has main '"contexts": ["Python 3.12 / PostgreSQL 16", "Infrastructure policy and gate checks"]')"
+check "setup apply: existing strict kept" "$(put_has main '"strict": true')"
 check "setup apply: admins included" "$(put_has main '"enforce_admins": true')"
 check "setup apply: no force push" "$(put_has development '"allow_force_pushes": false')"
 check "setup apply: no deletion" "$(put_has development '"allow_deletions": false')"
 check "setup apply: linear history kept" "$(put_has main '"required_linear_history": true')"
 check "setup apply: pull request required" "$(put_has main '"required_pull_request_reviews": {"required_approving_review_count": 0}')"
 setup_case apply-none none 0 "PROTECT" protect --apply
-check "setup none: no status checks invented" "$(put_has main '"required_status_checks": null')"
+check "setup none: exactly the two required checks" "$(put_has main '"required_status_checks": {"contexts": ["Python 3.12 / PostgreSQL 16", "Infrastructure policy and gate checks"], "strict": false}')"
 setup_case unavailable unavailable nonzero "not available" protect --apply
 check "setup unavailable: no PUT" "$([ ! -f "${TEST_ROOT}/state/gh-put-main.json" ]; echo $?)"
 setup_case unreadable broken nonzero "cannot read the protection" protect --apply
-setup_case check present 0 "PROTECTION" check
+setup_case check complete 0 "VERIFY         PASS   development" check
+setup_case check-incomplete present nonzero "VERIFY         FAIL   main: run protect --apply" check
+setup_case check-unprotected none nonzero "VERIFY         FAIL   main: not protected" check
+touch "${TEST_ROOT}/state/gh-drop-checks"
+setup_case apply-checks-lost none nonzero "read back is incomplete" protect --apply
+rm -f "${TEST_ROOT}/state/gh-drop-checks"
 
 # Agent C M1 and L1 (phase0-run): a fake bundle with a stub venv python.
 BUNDLE="${TEST_ROOT}/bundle"
