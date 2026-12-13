@@ -721,7 +721,9 @@ that contains the agent-secrets directory, such as `~/.config` or the home
 directory, stops the merge) and L5 (`~/.netrc` read/edit/write denied).
 e09ffe5 closes J1–J3: GO. The revised helper closes M3 and L5; M4 still needs
 N1 (`realpath` keeps a leading `//`, so normalise leading slashes first) and N2
-(cut a glob entry at its first `*`, `?` or `[` and check the prefix).
+(cut a glob entry at its first `*`, `?` or `[` and check the prefix). Helper
+`67ef0499…` closes N1 and N2: GO for the owner's run, followed by I1 proofs
+from both agents and I3 before B's token is used.
 
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
