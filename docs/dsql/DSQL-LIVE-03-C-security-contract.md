@@ -723,7 +723,13 @@ e09ffe5 closes J1–J3: GO. The revised helper closes M3 and L5; M4 still needs
 N1 (`realpath` keeps a leading `//`, so normalise leading slashes first) and N2
 (cut a glob entry at its first `*`, `?` or `[` and check the prefix). Helper
 `67ef0499…` closes N1 and N2: GO for the owner's run, followed by I1 proofs
-from both agents and I3 before B's token is used.
+from both agents and I3 before B's token is used. A's I1 (2026-12-13): PASS
+(own token readable, B's not; probe files, `gh/hosts.yml` and `.netrc`
+unreadable; `.gitconfig` and `.bashrc` refused for Edit; Read/Write/Edit denied;
+`gh auth` denied). `test -w` on hidden directories is not evidence; the
+sandbox write allow-list is the control. A combined write attempt that
+included the agent's own token was blocked by the auto-mode check before
+anything was written; probes write only to dedicated harmless files.
 
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
