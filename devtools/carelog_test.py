@@ -303,6 +303,12 @@ def is_test_path(argument, root):
 
 
 def check_pytest_arguments(arguments, root):
+    # pytest reads more arguments from a file named after "@", also in the
+    # place of an option value
+    for argument in arguments:
+        if argument.startswith("@"):
+            raise CommandError(f"pytest argument not allowed: {argument}")
+
     index = 0
 
     while index < len(arguments):

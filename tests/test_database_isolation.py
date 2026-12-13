@@ -350,7 +350,9 @@ def test_missing_env_file_gives_no_application_target(tmp_path):
     assert read_application_target(tmp_path / ".env") is None
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
+@pytest.mark.parametrize(
+    "host", ["127.0.0.1", "localhost", "::1", "0.0.0.0", "127.1", "db.example.invalid"]
+)
 def test_development_database_port_is_refused_in_test_settings(host):
     environment = {
         "CARELOG_TEST_PG_HOST": host,

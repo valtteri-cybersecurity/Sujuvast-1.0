@@ -368,6 +368,9 @@ def test_short_traceback_is_the_default(root, home, arguments):
         ["tests/../../other"],
         ["carelog/app.py"],
         ["--", "tests"],
+        ["-k", "@/etc/hostname"],
+        ["@devtools/../tests/conftest.py"],
+        ["tests", "@tests/args.txt"],
     ],
 )
 def test_other_pytest_arguments_are_refused(root, home, arguments, capsys):

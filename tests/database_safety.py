@@ -191,9 +191,11 @@ def read_test_server_settings(environment):
     if port < 1 or port > 65535:
         raise UnsafeTestServerError("CARELOG_TEST_PG_PORT must be between 1 and 65535")
 
-    if port == DEVELOPMENT_DATABASE_PORT and normalize_host(host) == "localhost":
+    # Refused for every host: 127.1, 0.0.0.0 or a host name can all reach
+    # the real database of this machine
+    if port == DEVELOPMENT_DATABASE_PORT:
         raise UnsafeTestServerError(
-            f"CARELOG_TEST_PG_PORT {DEVELOPMENT_DATABASE_PORT} on this machine is the "
+            f"CARELOG_TEST_PG_PORT {DEVELOPMENT_DATABASE_PORT} is the port of the "
             "real CareLog database"
         )
 
