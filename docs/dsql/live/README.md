@@ -349,6 +349,24 @@ denied, so no agent can log in or read a stored credential. The sandbox may
 never be turned off for a command (`dangerouslyDisableSandbox` stays
 disabled).
 
+**Settings scope (I1 finding, 2026-12-13).** The main worktree's
+`.claude/settings.local.json` is inherited by sessions in the other worktrees
+of this repository (B, C, `.claude/worktrees/gps`), but a worktree's own file
+is not inherited by the others. The first I1 run therefore found A's token
+readable in B's and C's sessions, while B's token stayed isolated. Rules:
+
+- an `agent-secrets` path may appear only in the own `settings.local.json`
+  of a worktree that no other session inherits; never in the main worktree,
+  the user settings or managed settings;
+- any allow entry in the main worktree's settings applies to every worktree
+  session (P1), so entries that widen access for A alone move out of it; deny
+  rules may stay;
+- A works without a token until it runs from a worktree of its own or with a
+  session-only `--settings` file (P2), each after agent C's review and a new
+  I1 run;
+- a token that another session could read is revoked and replaced, even if
+  nothing shows that it was read.
+
 Conditions of agent C:
 
 - I1, proof before use: in its sandbox each agent checks that `test -r` is
