@@ -13,7 +13,7 @@ import pytest
 
 from carelog.database import postgres_migrate
 from carelog.database.postgres_migrations import alias_storage_candidate
-from carelog.database.postgres_migrations import v025_customer_profile_type
+from carelog.database.postgres_migrations import v026_customer_profile_type
 from carelog.database.repositories.insert_client import (
     insert_client as repository_insert_client,
 )
@@ -53,7 +53,7 @@ class AliasDatabase:
 @pytest.fixture
 def alias_database(migrated_cursor, connect_to_test_postgres, monkeypatch):
     cursor = migrated_cursor
-    v025_customer_profile_type.upgrade(cursor)
+    v026_customer_profile_type.upgrade(cursor)
     alias_storage_candidate.upgrade(cursor)
     alias_storage_candidate.validate(cursor)
 

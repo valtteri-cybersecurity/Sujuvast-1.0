@@ -6,7 +6,7 @@
 # file. Never apply it by hand to a real database.
 #
 # Order: after the profile migration (v026, clients.profile_type, today the
-# file v025_customer_profile_type.py), which it changes.
+# file v026_customer_profile_type.py), which it changes.
 #
 # What it adds to clients, in the columns of the existing envelope (the same
 # shape as mfa_authenticators of v020):
