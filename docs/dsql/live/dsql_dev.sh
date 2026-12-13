@@ -20,6 +20,10 @@
 #   after-run          15 min after a run: DPU and the CloudTrail event history of the run (--since)
 #   phase0-iam         the three phase 0 probe roles under /dsql-phase0/ (C-15, P1C/P5) (--apply)
 #   phase0-iam-remove  P7: catalog proof, then delete the three phase 0 roles (--apply)
+#   phase0-env         CloudShell bundle: Python 3.12 venv from the hash-pinned requirements
+#   phase0-run         run_probes.py --cloudshell with this cluster and the phase 0 roles;
+#                      --account ID (typed by the owner), then -- and the run_probes options
+#   dpu-window         TotalDPU sum of one UTC window (--since, --until), for record-calibration
 #
 # --event-history-only  agent C E1-E6: without a trail, synthetic live_smoke work may run
 #                       with the 90-day CloudTrail event history as the only audit.
@@ -92,6 +96,9 @@ parse_arguments() {
   # Never taken from the environment: only the explicit flag changes them (E4).
   AUDIT_MODE="trail"
   SINCE=""
+  UNTIL=""
+  CONFIRM_ACCOUNT=""
+  PASS_ARGS=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --cluster-id) CLUSTER_ID="${2:-}"; shift 2 ;;
@@ -102,6 +109,9 @@ parse_arguments() {
       --cloudshell) CLOUDSHELL="yes"; shift ;;
       --event-history-only) AUDIT_MODE="event-history"; shift ;;
       --since) SINCE="${2:-}"; shift 2 ;;
+      --until) UNTIL="${2:-}"; shift 2 ;;
+      --account) CONFIRM_ACCOUNT="${2:-}"; shift 2 ;;
+      --) shift; PASS_ARGS=("$@"); break ;;
       -h|--help) usage ;;
       *) fail "unknown option $1" ;;
     esac
@@ -1114,6 +1124,60 @@ cmd_phase0_iam_remove() {
   fi
 }
 
+# ---------------------------------------------------------------- phase 0 in CloudShell
+
+BUNDLE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PHASE0_DIR="${BUNDLE_DIR}/docs/dsql/phase0"
+VENV_DIR="${HOME}/.venv-dsql"
+
+cmd_phase0_env() {
+  # Agent B's hash-pinned requirements (devtools/requirements-dsql-live.txt).
+  local requirements="${BUNDLE_DIR}/devtools/requirements-dsql-live.txt"
+  if [ ! -f "${requirements}" ]; then fail "run this from the extracted CloudShell bundle (no ${requirements})"; fi
+  if [ "$(uname -m)" != "x86_64" ]; then fail "the hash pins are for x86_64 wheels; this machine is $(uname -m)"; fi
+  if ! command -v python3.12 >/dev/null 2>&1; then
+    fail "python3.12 is missing: run  sudo dnf install -y python3.12  and repeat (not kept between sessions)"
+  fi
+  if [ ! -x "${VENV_DIR}/bin/python" ]; then python3.12 -m venv "${VENV_DIR}"; fi
+  "${VENV_DIR}/bin/python" -m pip install --quiet --require-hashes --no-deps --only-binary=:all: -r "${requirements}"
+  result "PHASE0-ENV" "PASS" "psycopg $("${VENV_DIR}/bin/python" -I -c 'import psycopg; print(psycopg.__version__)') in ${VENV_DIR}"
+}
+
+cmd_phase0_run() {
+  # The owner types the account id: --confirm-account stays a real check.
+  check_cluster_id
+  if [ "${CLOUDSHELL}" != "yes" ]; then fail "phase0-run is for AWS CloudShell"; fi
+  case "${CONFIRM_ACCOUNT}" in
+    ''|*[!0-9]*) fail "--account must be the 12 digit account id, typed by the owner" ;;
+  esac
+  if [ "${#CONFIRM_ACCOUNT}" != "12" ]; then fail "--account must be the 12 digit account id"; fi
+  if [ ! -x "${VENV_DIR}/bin/python" ]; then fail "run phase0-env first"; fi
+  if [ ! -f "${PHASE0_DIR}/run_probes.py" ]; then fail "run this from the extracted CloudShell bundle"; fi
+  refuse_libpq_variables
+  ensure_root_cert
+  local prefix="arn:aws:iam::${CONFIRM_ACCOUNT}:role${PHASE0_IAM_PATH}"
+  ( cd "${BUNDLE_DIR}" && "${VENV_DIR}/bin/python" -I docs/dsql/phase0/run_probes.py --cloudshell \
+      --region "${REGION}" --endpoint "${ENDPOINT}" --confirm-cluster-id "${CLUSTER_ID}" \
+      --root-cert "${ROOT_CERT}" --confirm-account "${CONFIRM_ACCOUNT}" --i-have-approval \
+      --runtime-a-role-arn "${prefix}runtime-a" --runtime-b-role-arn "${prefix}runtime-b" \
+      --owner-role-arn "${prefix}owner-probe" "${PASS_ARGS[@]}" )
+}
+
+cmd_dpu_window() {
+  # TotalDPU of the cluster between --since and --until (UTC), one-minute data.
+  check_cluster_id
+  local value
+  for value in "${SINCE}" "${UNTIL}"; do
+    case "${value}" in
+      ''|*[!0-9TZ:.-]*) fail "--since and --until must be UTC times such as 2026-12-13T10:00:00Z" ;;
+    esac
+    date -u -d "${value}" >/dev/null 2>&1 || fail "${value} is not a valid time"
+  done
+  result "DPU-WINDOW" "info" "$(aws_admin cloudwatch get-metric-statistics --namespace AWS/AuroraDSQL --metric-name TotalDPU \
+    --dimensions "Name=ClusterId,Value=${CLUSTER_ID}" --start-time "${SINCE}" --end-time "${UNTIL}" \
+    --period 60 --statistics Sum --query 'sum(Datapoints[].Sum)' --output text) DPU ${SINCE} .. ${UNTIL}"
+}
+
 # ---------------------------------------------------------------- dev suite
 
 cmd_dev_suite() {
@@ -1347,6 +1411,9 @@ case "${COMMAND}" in
   after-run) cmd_after_run ;;
   phase0-iam) cmd_phase0_iam ;;
   phase0-iam-remove) cmd_phase0_iam_remove ;;
+  phase0-env) cmd_phase0_env ;;
+  phase0-run) cmd_phase0_run ;;
+  dpu-window) cmd_dpu_window ;;
   dpu) cmd_dpu ;;
   rollback) cmd_rollback ;;
   create-trail) cmd_create_trail ;;
