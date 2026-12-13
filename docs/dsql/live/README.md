@@ -111,13 +111,23 @@ so the shell history holds none. The uploaded file is checked by its SHA-256.
 ```
 C=<cluster id>
 bash dsql_dev.sh connect-check --cluster-id $C               # read-only (done 2026-12-13: PASS)
-bash dsql_dev.sh create-trail --cluster-id $C --apply        # only if connect-check shows TRAIL MISSING (owner approval)
-bash dsql_dev.sh dev-suite --cluster-id $C --apply           # connect-check, bootstrap-iam, bootstrap-db,
-                                                             # access-checks, smoke-sql; results file in $HOME
-bash dsql_dev.sh dpu --cluster-id $C --hours 1               # 15 minutes later: measured DPU
+bash dsql_dev.sh dev-suite --cluster-id $C --apply --event-history-only
+        # synthetic data without a trail (agent C E1-E6); with a trail, leave the flag out.
+        # connect-check, bootstrap-iam, bootstrap-db, access-checks, smoke-sql,
+        # live04-probes (agents B and C, DSQL-LIVE-04); results file in $HOME
+bash dsql_dev.sh after-run --cluster-id $C --since <start printed by dev-suite>
+        # 15 minutes later: DPU of the run and its CloudTrail event history (E2, E3)
 ```
 
 Every step is idempotent; the mutating ones change nothing without `--apply`.
+
+`--event-history-only` (agent C, contract 7.4): without a trail, synthetic
+`live_smoke` work may run with the free 90-day event history as the only audit
+(E1). `after-run` must show DbConnectAdmin and IAM events of the window, or no
+further run is made (E2, E3). The flag is never a default (E4). A trail that
+passes R1 is required before real data, a business baseline, staging or
+production (E5). Accepted residual risk for synthetic data only: no log file
+validation and no retention over 90 days (E6).
 
 **Backend tests in the future without local 5432** (agent B's plan, needs the
 owner's approval of CI files): a GitHub Actions workflow with `workflow_dispatch`

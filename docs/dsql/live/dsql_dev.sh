@@ -15,7 +15,13 @@
 #   bootstrap-db       database roles, IAM mappings, synthetic schema (--apply)
 #   access-checks      IAM and privilege negative tests (--apply; restores itself)
 #   smoke-sql          runtime role: CRUD, organization scope, privileges, OCC, token expiry
-#   dev-suite          all of connect-check .. smoke-sql in one run, results to a file (--apply)
+#   live04-probes      agent B's DSQL-LIVE-04 driver probes (timeouts, read only, catalog, DDL, OCC) (--apply)
+#   dev-suite          all of connect-check .. live04-probes in one run, results to a file (--apply)
+#   after-run          15 min after a run: DPU and the CloudTrail event history of the run (--since)
+#
+# --event-history-only  agent C E1-E6: without a trail, synthetic live_smoke work may run
+#                       with the 90-day CloudTrail event history as the only audit.
+#                       Never for a baseline, real data, staging or production.
 #   dpu                TotalDPU of the cluster from CloudWatch (free API)
 #   rollback           remove everything bootstrap made, with a catalog proof (--apply)
 #   create-trail       management-event CloudTrail trail + private S3 bucket (--apply)
@@ -75,6 +81,9 @@ parse_arguments() {
   if [ "$#" -lt 1 ]; then usage; fi
   COMMAND="$1"
   shift
+  # Never taken from the environment: only the explicit flag changes them (E4).
+  AUDIT_MODE="trail"
+  SINCE=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --cluster-id) CLUSTER_ID="${2:-}"; shift 2 ;;
@@ -83,6 +92,8 @@ parse_arguments() {
       --hours) HOURS="${2:-}"; shift 2 ;;
       --no-third-party) THIRD_PARTY="no"; shift ;;
       --cloudshell) CLOUDSHELL="yes"; shift ;;
+      --event-history-only) AUDIT_MODE="event-history"; shift ;;
+      --since) SINCE="${2:-}"; shift 2 ;;
       -h|--help) usage ;;
       *) fail "unknown option $1" ;;
     esac
@@ -118,10 +129,17 @@ need_apply() {
 }
 
 aws_admin() {
+  aws_admin_in "${REGION}" "$@"
+}
+
+aws_admin_in() {
+  # $1 Region; IAM events are recorded in us-east-1.
+  local region="$1"
+  shift
   if [ -n "${ADMIN_PROFILE}" ]; then
-    aws --profile "${ADMIN_PROFILE}" --region "${REGION}" "$@"
+    aws --profile "${ADMIN_PROFILE}" --region "${region}" "$@"
   else
-    aws --region "${REGION}" "$@"
+    aws --region "${region}" "$@"
   fi
 }
 
@@ -318,9 +336,14 @@ require_trail() {
   # Agent C (R1): before anything beyond the read-only connect-check there must
   # be a logging, multi-Region trail of this Region with all management events
   # (read and write) and no KMS exclusion. A stopped or shadow trail is not enough.
-  if ! trail_ready >/dev/null; then
-    fail "no logging multi-Region management-event trail: run create-trail (owner approval) first"
+  if trail_ready >/dev/null; then return 0; fi
+  if [ "${AUDIT_MODE}" = "event-history" ]; then
+    # Agent C E1-E6: synthetic live_smoke data only, the run window is checked
+    # afterwards with after-run (E2, E3).
+    say "AUDIT: event history only (synthetic)"
+    return 0
   fi
+  fail "no logging multi-Region management-event trail: run create-trail (owner approval) first, or --event-history-only for synthetic data (agent C E1-E6)"
 }
 
 prepare_database_access() {
@@ -522,6 +545,18 @@ cmd_bootstrap_db() {
 
   local admin_token migrator_token role arn count
   admin_token="$(make_token owner admin)"
+  # Agent C CT-02: the real columns of the mapping view, before they are used.
+  result "CT-02a" "RECORDED" "$(run_sql admin "${admin_token}" "SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema = 'sys' AND table_name = 'iam_pg_role_mappings'")"
+  # Agent C NI-01: is NOINHERIT accepted?
+  local ni_out ni_inherit
+  ni_out="$(try_sql admin "${admin_token}" "CREATE ROLE c_probe_ni WITH LOGIN NOINHERIT")"
+  ni_inherit="$(run_sql admin "${admin_token}" "SELECT rolinherit FROM pg_roles WHERE rolname = 'c_probe_ni'")"
+  run_sql admin "${admin_token}" "DROP ROLE IF EXISTS c_probe_ni" >/dev/null 2>&1 || true
+  if [ "${ni_out}" = "OK" ] && [ "${ni_inherit}" = "f" ]; then
+    result "NI-01" "PASS" "NOINHERIT accepted, rolinherit=f"
+  else
+    result "NI-01" "RECORDED" "create: ${ni_out}; rolinherit=${ni_inherit:-none}"
+  fi
   for role in "${MIGRATOR_DB_ROLE}" "${RUNTIME_DB_ROLE}"; do
     count="$(run_sql admin "${admin_token}" "SELECT count(*) FROM pg_roles WHERE rolname = '${role}'")"
     if [ "${count}" = "0" ]; then
@@ -735,11 +770,235 @@ cmd_smoke_sql() {
   result "CLEAN-01" "PASS" "rows of run ${run_id} removed"
 }
 
+# ---------------------------------------------------------------- DSQL-LIVE-04 probes
+
+session_sql() {
+  # $1 database user, $2 token; a SQL script on stdin runs in one session and
+  # does not stop at an error. Prints the output on one line (values, \echo
+  # markers and SQLSTATEs only).
+  PGPASSWORD="$2" psql "$(conninfo "$1")" -X -q -A -t -v ON_ERROR_STOP=0 -v VERBOSITY=sqlstate 2>&1 \
+    | tr '\n' '|' | cut -c1-220
+}
+
+race() {
+  # $1 user, $2 token, $3 SQL of the slow session before its pause, $4 SQL of
+  # the fast session, $5 SQL of the slow session after the pause. The fast
+  # session commits while the slow one is open. Prints "slow=<output> fast=<output>".
+  local dir pid fast
+  dir="$(mktemp -d)"
+  { printf '%s\n' "$3"; sleep 4; printf '%s\n' "$5"; } | session_sql "$1" "$2" >"${dir}/slow" &
+  pid=$!
+  sleep 1
+  fast="$(printf '%s\n' "$4" | session_sql "$1" "$2")"
+  wait "${pid}" || true
+  printf 'slow=%s fast=%s' "$(cat "${dir}/slow")" "${fast}"
+  rm -rf "${dir}"
+}
+
+cmd_live04_probes() {
+  # Agent B's list for DSQL-LIVE-04. Synthetic objects in ${SMOKE_SCHEMA} only;
+  # no admin token. Outcomes the driver needs as facts are RECORDED.
+  prepare_database_access
+  say "plan on ${ENDPOINT}: runtime probes (session settings, timeouts, read only, clock,"
+  say "      catalog), migrator DDL probes on ${SMOKE_SCHEMA}.b_probe (dropped at the end),"
+  say "      two OCC races on synthetic rows (deleted at the end)."
+  need_apply
+  local table out token id run_id org
+  table="${SMOKE_SCHEMA}.smoke_items"
+  run_id="$(cat /proc/sys/kernel/random/uuid)"
+  org="$(cat /proc/sys/kernel/random/uuid)"
+  PROBE_RUNTIME_TOKEN="$(make_token runtime user)"
+  PROBE_MIGRATOR_TOKEN="$(make_token migrator user)"
+  PROBE_RUN_ID="${run_id}"
+  clean_probes() {
+    run_sql "${RUNTIME_DB_ROLE}" "${PROBE_RUNTIME_TOKEN}" "DELETE FROM ${SMOKE_SCHEMA}.smoke_items WHERE run_id = '${PROBE_RUN_ID}'" >/dev/null 2>&1 || true
+    run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe2" >/dev/null 2>&1 || true
+    run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe" >/dev/null 2>&1 || true
+  }
+  trap clean_probes EXIT INT TERM
+  token="${PROBE_RUNTIME_TOKEN}"
+
+  # B-CONN-01: the backend's connection options.
+  out="$(PGPASSWORD="${token}" psql "$(conninfo "${RUNTIME_DB_ROLE}") ssl_min_protocol_version=TLSv1.2 keepalives=1 options='-c timezone=UTC'" \
+    -X -q -A -t -v VERBOSITY=sqlstate -c 'SHOW timezone' -c 'SHOW ssl' 2>&1 | tr '\n' '|' | cut -c1-120)"
+  if [ "${out}" = "UTC|on|" ]; then result "B-CONN-01" "PASS" "${out}"; else result "B-CONN-01" "RECORDED" "${out}"; fi
+
+  # B-TO-01: transaction-local timeouts (data for agent C's decision tree).
+  result "TO-01a" "RECORDED" "$(printf '%s\n' "BEGIN;" "SELECT set_config('statement_timeout', '100ms', true);" \
+    "\\echo sleep" "SELECT pg_sleep(1);" "ROLLBACK;" | session_sql "${RUNTIME_DB_ROLE}" "${token}")"
+  result "TO-01b" "RECORDED" "$(printf '%s\n' "BEGIN;" "SELECT set_config('lock_timeout', '100ms', true);" \
+    "SHOW lock_timeout;" "ROLLBACK;" | session_sql "${RUNTIME_DB_ROLE}" "${token}")"
+
+  # B-F8-01: read-only repeatable read transactions.
+  out="$(printf '%s\n' "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" "SELECT count(*) >= 0 FROM ${table};" \
+    "\\echo insert" "INSERT INTO ${table} (run_id, organization_id, label) VALUES ('${run_id}', '${org}', 'f8');" \
+    "ROLLBACK;" | session_sql "${RUNTIME_DB_ROLE}" "${token}")"
+  case "${out}" in
+    *insert*25006*) result "B-F8-01a" "PASS" "${out}" ;;
+    *) result "B-F8-01a" "FAIL" "${out}" ;;
+  esac
+  result "B-F8-01b" "RECORDED" "$(printf '%s\n' "BEGIN;" "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
+    "SELECT 'set-ok';" "ROLLBACK;" | session_sql "${RUNTIME_DB_ROLE}" "${token}")"
+
+  # B-CLK-01: clock type.
+  out="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "SELECT pg_typeof(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')")"
+  if [ "${out}" = "timestamp without time zone" ]; then result "B-CLK-01" "PASS" "${out}"; else result "B-CLK-01" "FAIL" "${out}"; fi
+
+  # B-CAT-01: catalog reads of the baseline reconcilers, as the runtime role.
+  result "B-CAT-01a" "RECORDED" "$(try_sql_value "${token}" "SELECT string_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod), ',' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = '${table}'::regclass AND a.attnum > 0 AND NOT a.attisdropped")"
+  result "B-CAT-01b" "RECORDED" "$(try_sql_value "${token}" "SELECT i.indisunique || '/' || i.indisvalid || '/' || i.indisready FROM pg_index i WHERE i.indrelid = '${table}'::regclass AND i.indisprimary")"
+  result "B-CAT-01c" "RECORDED" "$(try_sql_value "${token}" "SELECT c.relacl::text[] FROM pg_class c WHERE c.oid = '${table}'::regclass")"
+  result "B-CAT-01d" "RECORDED" "$(try_sql_value "${token}" "SELECT n.nspacl::text[] FROM pg_namespace n WHERE n.nspname = '${SMOKE_SCHEMA}'")"
+  result "B-CAT-01e" "RECORDED" "$(try_sql_value "${token}" "SELECT count(*) || ':' || coalesce(string_agg(d.defaclacl::text, ' '), '') FROM pg_default_acl d")"
+  result "B-CAT-01f" "RECORDED" "$(try_sql_value "${token}" "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = '${RUNTIME_DB_ROLE}'")"
+  result "B-CAT-01g" "RECORDED" "$(try_sql_value "${token}" "SELECT has_function_privilege('${RUNTIME_DB_ROLE}', 'pg_catalog.now()', 'EXECUTE')")"
+
+  # B-DDL-01: driver primitives, as the migrator.
+  local mtoken job
+  mtoken="${PROBE_MIGRATOR_TOKEN}"
+  result "B-DDL-01a" "RECORDED" "$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.b_probe (id int PRIMARY KEY, v text)")"
+  result "B-DDL-01b" "RECORDED" "repeat: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.b_probe (id int PRIMARY KEY, v text)")"
+  result "B-DDL-01c" "RECORDED" "$(printf '%s\n' "BEGIN;" "CREATE TABLE ${SMOKE_SCHEMA}.b_probe2 (id int);" \
+    "\\echo insert" "INSERT INTO ${SMOKE_SCHEMA}.b_probe VALUES (1, 'x');" "ROLLBACK;" | session_sql "${MIGRATOR_DB_ROLE}" "${mtoken}")"
+  job="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE UNIQUE INDEX ASYNC b_probe_v ON ${SMOKE_SCHEMA}.b_probe (v)" 2>&1 | tail -1 | cut -c1-90)"
+  result "B-DDL-01d" "RECORDED" "job_id=${job}"
+  out="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT pg_typeof('${job}'::text) || ':' || sys.wait_for_job('${job}')")"
+  out="${out} valid=$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_probe_v'")"
+  case "${out}" in
+    *:t\ valid=t) result "B-DDL-01e" "PASS" "${out}" ;;
+    *) result "B-DDL-01e" "RECORDED" "${out}" ;;
+  esac
+  result "B-DDL-01f" "RECORDED" "drop index: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_probe_v"); drop table: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.b_probe")"
+
+  # B-OCC-03: two inserts of one primary key; where and how does the loser fail?
+  id="$(cat /proc/sys/kernel/random/uuid)"
+  result "B-OCC-03" "RECORDED" "$(race "${RUNTIME_DB_ROLE}" "${token}" \
+    "BEGIN; INSERT INTO ${table} (id, run_id, organization_id, label) VALUES ('${id}', '${run_id}', '${org}', 'occ3-slow'); \\echo slow-inserted" \
+    "BEGIN; INSERT INTO ${table} (id, run_id, organization_id, label) VALUES ('${id}', '${run_id}', '${org}', 'occ3-fast'); COMMIT; \\echo fast-committed" \
+    "\\echo slow-commit
+COMMIT;")"
+
+  # B-OCC-04: SELECT FOR UPDATE in two sessions; the later commit must get 40001.
+  id="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "INSERT INTO ${table} (run_id, organization_id, label) VALUES ('${run_id}', '${org}', 'occ4') RETURNING id")"
+  out="$(race "${RUNTIME_DB_ROLE}" "${token}" \
+    "BEGIN; SELECT version FROM ${table} WHERE id = '${id}' FOR UPDATE; UPDATE ${table} SET version = version + 1 WHERE id = '${id}';" \
+    "BEGIN; SELECT version FROM ${table} WHERE id = '${id}' FOR UPDATE; UPDATE ${table} SET version = version + 1 WHERE id = '${id}'; COMMIT; \\echo fast-committed" \
+    "\\echo slow-commit
+COMMIT;")"
+  case "${out}" in
+    *slow-commit*40001*fast=*fast-committed*) result "B-OCC-04" "PASS" "${out}" ;;
+    *) result "B-OCC-04" "RECORDED" "${out}" ;;
+  esac
+
+  # ---- agent C's list (contract chapter 7.4)
+  clean_c_probes() {
+    local probe_table
+    clean_probes
+    for probe_table in c_colpriv c_slots c_child c_parent; do
+      run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.${probe_table}" >/dev/null 2>&1 || true
+    done
+  }
+  trap clean_c_probes EXIT INT TERM
+
+  # CT-01: catalog sources of the L6 validator, as the runtime role.
+  result "CT-01a" "RECORDED" "$(try_sql_value "${token}" "SELECT c.relname || ':' || c.relkind || ':' || c.relowner::regrole FROM pg_class c WHERE c.oid = '${table}'::regclass")"
+  result "CT-01b" "RECORDED" "S/I/U/D/T/R: $(try_sql_value "${token}" "SELECT has_table_privilege('${table}', 'SELECT') || '/' || has_table_privilege('${table}', 'INSERT') || '/' || has_table_privilege('${table}', 'UPDATE') || '/' || has_table_privilege('${table}', 'DELETE') || '/' || has_table_privilege('${table}', 'TRUNCATE') || '/' || has_table_privilege('${table}', 'REFERENCES')")"
+  result "CT-01c" "RECORDED" "super/createrole/createdb/bypassrls/inherit: $(try_sql_value "${token}" "SELECT rolsuper || '/' || rolcreaterole || '/' || rolcreatedb || '/' || rolbypassrls || '/' || rolinherit FROM pg_roles WHERE rolname = current_user")"
+  result "CT-01d" "RECORDED" "pg_auth_members: $(try_sql_value "${token}" "SELECT count(*) FROM pg_auth_members")"
+  result "CT-01e" "RECORDED" "pg_proc: $(try_sql_value "${token}" "SELECT count(*) FROM pg_proc")"
+  result "CT-01f" "RECORDED" "information_schema.routines: $(try_sql_value "${token}" "SELECT count(*) FROM information_schema.routines")"
+  result "CT-01g" "RECORDED" "pg_get_functiondef: $(try_sql_value "${token}" "SELECT length(pg_get_functiondef('pg_catalog.now()'::regprocedure)) > 0")"
+  result "CT-02b" "RECORDED" "runtime reads sys.iam_pg_role_mappings: $(try_sql_value "${token}" "SELECT count(*) FROM sys.iam_pg_role_mappings")"
+
+  # TT-01: audit settings cannot be changed by the runtime role.
+  result "TT-01a" "RECORDED" "$(try_sql_value "${token}" "SELECT coalesce(current_setting('dsql_audit.log_parameter', true), '-') || '|' || coalesce(current_setting('dsql_audit.log_parameter_max_size', true), '-') || '|' || coalesce(current_setting('log_parameter_max_length', true), '-') || '|' || coalesce(current_setting('transaction_isolation', true), '-') || '|' || coalesce(current_setting('default_transaction_isolation', true), '-') || '|' || coalesce(current_setting('statement_timeout', true), '-') || '|' || coalesce(current_setting('lock_timeout', true), '-')")"
+  result "TT-01b" "RECORDED" "pg_db_role_setting rows: $(try_sql_value "${token}" "SELECT count(*) FROM pg_db_role_setting")"
+  local tt_set tt_member
+  tt_set="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "SET dsql_audit.log_parameter = on")"
+  tt_member="$(try_sql_value "${token}" "SELECT pg_has_role(current_user, 'pg_dsql_audit_admin', 'MEMBER')")"
+  case "${tt_set}:${tt_member}" in
+    OK:*) result "TT-01" "FAIL" "the runtime role changed dsql_audit.log_parameter" ;;
+    *:"f "|*:*42704*) result "TT-01" "PASS" "SET refused (${tt_set}); audit admin member: ${tt_member}" ;;
+    *) result "TT-01" "FAIL" "SET: ${tt_set}; audit admin member: ${tt_member}" ;;
+  esac
+
+  # SQL-F: SKIP LOCKED (the read-only path is B-F8-01, the options B-CONN-01).
+  result "SQL-F" "RECORDED" "FOR UPDATE SKIP LOCKED: $(try_sql_value "${token}" "SELECT count(*) FROM (SELECT id FROM ${table} WHERE run_id = '${run_id}' FOR UPDATE SKIP LOCKED) s")"
+
+  # PRIV-X: no truncate, no role switch.
+  expect_refused "PRIV-X1" "${token}" "TRUNCATE ${table}"
+  expect_refused "PRIV-X2" "${token}" "SELECT set_config('role', '${MIGRATOR_DB_ROLE}', false)"
+  expect_refused "PRIV-X3" "${token}" "SET SESSION AUTHORIZATION ${MIGRATOR_DB_ROLE}"
+
+  # CP-01: column privileges (F34, C-16).
+  local cp_grant cp_a cp_b cp_has
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_colpriv (id int PRIMARY KEY, a text, b text)" >/dev/null
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_colpriv VALUES (1, 'a', 'b')" >/dev/null
+  cp_grant="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "GRANT SELECT, UPDATE (a) ON ${SMOKE_SCHEMA}.c_colpriv TO ${RUNTIME_DB_ROLE}")"
+  cp_a="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${SMOKE_SCHEMA}.c_colpriv SET a = 'a2' WHERE id = 1")"
+  cp_b="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${SMOKE_SCHEMA}.c_colpriv SET b = 'b2' WHERE id = 1")"
+  cp_has="$(try_sql_value "${token}" "SELECT has_column_privilege('${SMOKE_SCHEMA}.c_colpriv', 'b', 'UPDATE')")"
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.c_colpriv" >/dev/null 2>&1 || true
+  case "${cp_grant}|${cp_a}|${cp_b}|${cp_has}" in
+    "OK|OK|"*42501*"|f ") result "CP-01" "PASS" "column limit holds: a allowed, b 42501" ;;
+    *) result "CP-01" "FAIL" "grant=${cp_grant}; a=${cp_a}; b=${cp_b}; has b=${cp_has}" ;;
+  esac
+
+  # T-CON-04: two sessions take the same free slot; exactly one may commit.
+  local lease_a lease_b out_slots leases
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_slots (pool text, slot_number int, lease_id uuid, expires_at timestamptz, PRIMARY KEY (pool, slot_number))" >/dev/null
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_slots VALUES ('p', 1, NULL, NULL), ('p', 2, NULL, NULL)" >/dev/null
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "GRANT SELECT, UPDATE ON ${SMOKE_SCHEMA}.c_slots TO ${RUNTIME_DB_ROLE}" >/dev/null
+  lease_a="$(cat /proc/sys/kernel/random/uuid)"
+  lease_b="$(cat /proc/sys/kernel/random/uuid)"
+  out_slots="$(race "${RUNTIME_DB_ROLE}" "${token}" \
+    "BEGIN; SELECT slot_number FROM ${SMOKE_SCHEMA}.c_slots WHERE pool = 'p' AND (lease_id IS NULL OR expires_at < now()) ORDER BY slot_number LIMIT 1; UPDATE ${SMOKE_SCHEMA}.c_slots SET lease_id = '${lease_a}', expires_at = now() + interval '1 minute' WHERE pool = 'p' AND slot_number = 1 AND (lease_id IS NULL OR expires_at < now());" \
+    "BEGIN; SELECT slot_number FROM ${SMOKE_SCHEMA}.c_slots WHERE pool = 'p' AND (lease_id IS NULL OR expires_at < now()) ORDER BY slot_number LIMIT 1; UPDATE ${SMOKE_SCHEMA}.c_slots SET lease_id = '${lease_b}', expires_at = now() + interval '1 minute' WHERE pool = 'p' AND slot_number = 1 AND (lease_id IS NULL OR expires_at < now()); COMMIT; \\echo fast-committed" \
+    "\\echo slow-commit
+COMMIT;")"
+  leases="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT count(*) FROM ${SMOKE_SCHEMA}.c_slots WHERE lease_id IS NOT NULL")"
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.c_slots" >/dev/null 2>&1 || true
+  case "${out_slots}" in
+    *slow-commit*40001*fast=*fast-committed*)
+      if [ "${leases}" = "1" ]; then result "T-CON-04" "PASS" "one lease; ${out_slots}"; else result "T-CON-04" "FAIL" "leases=${leases}"; fi
+      ;;
+    *) result "T-CON-04" "FAIL" "leases=${leases}; ${out_slots}" ;;
+  esac
+
+  # T-LIM-01 (last): does an ON DELETE CASCADE count against the row limit? (F36)
+  local fk
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_parent (id int PRIMARY KEY)" >/dev/null
+  fk="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_child (id int PRIMARY KEY, parent_id int REFERENCES ${SMOKE_SCHEMA}.c_parent (id) ON DELETE CASCADE)")"
+  if [ "${fk}" = "OK" ]; then
+    run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_parent VALUES (1)" >/dev/null
+    result "T-LIM-01a" "RECORDED" "2999 children: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_child SELECT g, 1 FROM generate_series(1, 2999) g")"
+    result "T-LIM-01" "RECORDED" "DELETE parent: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DELETE FROM ${SMOKE_SCHEMA}.c_parent WHERE id = 1") (54000 = cascade counted)"
+  else
+    result "T-LIM-01" "RECORDED" "foreign key refused: ${fk}; cascade not applicable"
+  fi
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.c_child" >/dev/null 2>&1 || true
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.c_parent" >/dev/null 2>&1 || true
+}
+
+try_sql_value() {
+  # Runtime role: the value of one query, or its refusal.
+  try_sql_value_as "${RUNTIME_DB_ROLE}" "$1" "$2"
+}
+
+try_sql_value_as() {
+  local output
+  if output="$(PGPASSWORD="$2" psql "$(conninfo "$1")" "${PSQL_OPTIONS[@]}" -c "$3" 2>&1)"; then
+    printf '%s\n' "${output}" | tr '\n' ' ' | cut -c1-200
+  else
+    printf 'refused: %s\n' "$(printf '%s\n' "${output}" | tail -1 | cut -c1-90)"
+  fi
+}
+
 # ---------------------------------------------------------------- dev suite
 
 cmd_dev_suite() {
   check_cluster_id
-  say "plan: connect-check, bootstrap-iam, bootstrap-db, access-checks and smoke-sql"
+  say "plan: connect-check, bootstrap-iam, bootstrap-db, access-checks, smoke-sql and live04-probes"
   say "      on ${ENDPOINT}, each as its own process; results (no secret) to \$HOME."
   say "      Every step is idempotent; bootstrap needs a CloudTrail trail (R1)."
   need_apply
@@ -747,7 +1006,9 @@ cmd_dev_suite() {
   log="${HOME}/sujuvast-dsql-results-$(date -u +%Y%m%dT%H%M%SZ).txt"
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [ "${CLOUDSHELL}" = "yes" ]; then extra+=(--cloudshell); fi
-  for step in connect-check bootstrap-iam bootstrap-db access-checks smoke-sql; do
+  # E4: passed on only when the owner gave it; never a default.
+  if [ "${AUDIT_MODE}" = "event-history" ]; then extra+=(--event-history-only); fi
+  for step in connect-check bootstrap-iam bootstrap-db access-checks smoke-sql live04-probes; do
     say "== ${step}" | tee -a "${log}"
     if ! bash "${BASH_SOURCE[0]}" "${step}" --cluster-id "${CLUSTER_ID}" --apply \
         --root-cert "${ROOT_CERT}" "${extra[@]}" 2>&1 | tee -a "${log}"; then
@@ -760,8 +1021,41 @@ cmd_dev_suite() {
   recorded="$(grep -c -E '^[A-Z0-9-]+ +RECORDED ' "${log}" || true)"
   say "== summary: PASS=${passes} FAIL=${failures} RECORDED=${recorded}" | tee -a "${log}"
   say "window ${started} .. $(date -u +%Y-%m-%dT%H:%M:%SZ) UTC; results in ${log}" | tee -a "${log}"
-  say "In 15 minutes: bash dsql_dev.sh dpu --cluster-id ${CLUSTER_ID} --hours 1"
+  say "In 15 minutes: bash dsql_dev.sh after-run --cluster-id ${CLUSTER_ID} --since ${started} | tee -a ${log}"
   if [ "${failures}" != "0" ]; then exit 1; fi
+}
+
+# ---------------------------------------------------------------- after-run
+
+cmd_after_run() {
+  # DPU of the run and the CloudTrail event history of its window (agent C E2,
+  # E3). Free APIs; prints counts only. Event history lags up to 15 minutes.
+  check_cluster_id
+  case "${SINCE}" in
+    ''|*[!0-9TZ:-]*) fail "--since must be a UTC time such as 2026-12-13T10:00:00Z" ;;
+  esac
+  date -u -d "${SINCE}" >/dev/null 2>&1 || fail "--since is not a valid time"
+  local now hour admin_events connect_events iam_events kms_events
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  hour="$(date -u -d "${SINCE}" +%Y-%m-%dT%H:00:00Z)"
+  result "DPU-RUN" "info" "$(aws_admin cloudwatch get-metric-statistics --namespace AWS/AuroraDSQL --metric-name TotalDPU \
+    --dimensions "Name=ClusterId,Value=${CLUSTER_ID}" --start-time "${hour}" --end-time "${now}" \
+    --period 3600 --statistics Sum --query 'sum(Datapoints[].Sum)' --output text) DPU since ${hour} (free: 100000 DPU/month)"
+  admin_events="$(aws_admin cloudtrail lookup-events --start-time "${SINCE}" --end-time "${now}" \
+    --lookup-attributes AttributeKey=EventName,AttributeValue=DbConnectAdmin --query 'length(Events)' --output text)"
+  connect_events="$(aws_admin cloudtrail lookup-events --start-time "${SINCE}" --end-time "${now}" \
+    --lookup-attributes AttributeKey=EventName,AttributeValue=DbConnect --query 'length(Events)' --output text)"
+  kms_events="$(aws_admin cloudtrail lookup-events --start-time "${SINCE}" --end-time "${now}" \
+    --lookup-attributes AttributeKey=EventSource,AttributeValue=kms.amazonaws.com --query 'length(Events)' --output text)"
+  iam_events="$(aws_admin_in us-east-1 cloudtrail lookup-events --start-time "${SINCE}" --end-time "${now}" \
+    --lookup-attributes AttributeKey=EventSource,AttributeValue=iam.amazonaws.com --query 'length(Events)' --output text)"
+  result "AUDIT-WINDOW" "info" "${SINCE} .. ${now} UTC"
+  result "AUDIT-EVENTS" "info" "DbConnectAdmin=${admin_events} DbConnect=${connect_events} IAM(us-east-1)=${iam_events} KMS=${kms_events}"
+  if [ "${admin_events}" = "0" ] || [ "${iam_events}" = "0" ]; then
+    result "AUDIT-E2" "STOP" "DbConnectAdmin or IAM events missing from the event history; do not run again (agent C E2). If the run ended under 15 min ago, wait and repeat."
+    exit 1
+  fi
+  result "AUDIT-E2" "PASS" "DbConnectAdmin and IAM events are in the event history"
 }
 
 # ---------------------------------------------------------------- cost
@@ -794,6 +1088,12 @@ cmd_rollback() {
   local admin_token role arn left_roles left_mappings left_schema
   admin_token="$(make_token owner admin)"
   run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.smoke_items"
+  run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe"
+  run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe2"
+  for probe_table in c_colpriv c_slots c_child c_parent; do
+    run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.${probe_table}"
+  done
+  run_sql admin "${admin_token}" "DROP ROLE IF EXISTS c_probe_ni"
   run_sql admin "${admin_token}" "DROP SCHEMA IF EXISTS ${SMOKE_SCHEMA}"
   for role in "${RUNTIME_DB_ROLE}" "${MIGRATOR_DB_ROLE}"; do
     if [ "${role}" = "${RUNTIME_DB_ROLE}" ]; then arn="${RUNTIME_ROLE_ARN}"; else arn="${MIGRATOR_ROLE_ARN}"; fi
@@ -922,7 +1222,9 @@ case "${COMMAND}" in
   bootstrap-db) cmd_bootstrap_db ;;
   access-checks) cmd_access_checks ;;
   smoke-sql) cmd_smoke_sql ;;
+  live04-probes) cmd_live04_probes ;;
   dev-suite) cmd_dev_suite ;;
+  after-run) cmd_after_run ;;
   dpu) cmd_dpu ;;
   rollback) cmd_rollback ;;
   create-trail) cmd_create_trail ;;
