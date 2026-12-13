@@ -316,6 +316,11 @@ Agent A, in `/home/nordman/Development/CareLog/.claude/settings.local.json`:
                              "Write(//home/nordman/.zshrc)",
                              "Edit(//home/nordman/.zprofile)",
                              "Write(//home/nordman/.zprofile)",
+                             "Read(//home/nordman/.netrc)",
+                             "Edit(//home/nordman/.netrc)",
+                             "Write(//home/nordman/.netrc)",
+                             "Edit(//home/nordman/.local/bin/**)",
+                             "Write(//home/nordman/.local/bin/**)",
                              "Bash(gh auth *)",
                              "Bash(git credential *)"]}
 
