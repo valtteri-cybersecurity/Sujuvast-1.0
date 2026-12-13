@@ -218,6 +218,22 @@ daf1061 closes L1–L3 and the probe-role condition: GO (account id must equal
 file must be exactly Amazon Root CA 1, DER SHA-256 `8ecde688…98196e`; the
 PUBLIC probe role is refused when it has any membership).
 
+Merged connection layer (B, `feature/dsql-live-database`: f76d03a = A's
+61181e7, e877a61, 153784b): **GO**. `get_postgres_connection` → loader →
+`open_database_connection` → `build_connection_arguments`; on `dsql` the
+token mode, verify-full with a root file, no override and the endpoint host
+are checked again before any token; every token connection re-reads and
+checks the root file (the production fingerprint stays with the loader); the
+password path of PostgreSQL is unchanged; `_connect_with_fixed_error` is
+unchanged; `DSQL_RUNTIME_PROVIDER_ENABLED = False`; the admin connection keeps
+its own gates and shares only the argument builder; an AST test allows the
+opener only in `postgres_connection.py` and `devtools/dsql_live_smoke.py`
+(S1/S2 closed). LOW (before the runtime provider gate opens): the PG*
+environment check of the loader is not repeated for a hand-built settings
+object; add `contains_libpq_variables(os.environ)` for token connections in
+`open_database_connection`. Clearing Python references shortens their
+lifetime only; it is no memory wipe (as B states).
+
 OPT-11 ADR (B technical part, C security part, sent as messages, no file):
 **DEFERRED**, if reopened option C (names group + contact group), canonical
 length-prefixed encoding with a fixed field order and a group id in the AAD.
