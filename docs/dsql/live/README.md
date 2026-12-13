@@ -5,9 +5,9 @@ database layer and backend integration, agent C the security layer.
 Base commit: `development` 9053102 (PR #92 merged). Branch:
 `feature/dsql-live-integration`. Written 2026-12-13.
 
-**Status: prepared, not yet run against AWS.** The agent sandbox hides the AWS
-credentials and has no route to TCP 5432, so every AWS step below is run by the
-owner on the workstation. Production stays NO-GO.
+**Status: prepared, not yet run against AWS (cloud steps run in CloudShell, section 6).**
+The agent sandbox has no AWS credentials, and the owner's network blocks outgoing
+TCP 5432, so the owner runs every AWS step in CloudShell. Production stays NO-GO.
 
 ## 1. Architecture (development only)
 
@@ -75,73 +75,84 @@ credential variables and never a profile, so it does not depend on botocore's
 support for the login provider. `inventory` prints `BOTO-LOGIN` to show
 whether botocore itself can read the login session.
 
-## 5. Network problem: diagnosis
+## 5. Network problem: root cause and solution
 
-Symptom: TCP to port 5432 times out from both home machines; DNS and 443 work;
-the Query Editor works (it connects from inside AWS).
+Owner's runs on both home machines (2026-12-13): TCP 443 works, TCP 5432 times
+out both to the DSQL endpoint **and to the control host portquiz.net**, which
+answers on every port. **Root cause: outgoing TCP 5432 is blocked on the home
+network path (router or ISP), for every destination. AWS and the cluster are not
+the cause.** A phone hotspot is not available. Inbound ports, the firewall and
+the cluster policy are not changed.
 
-`dsql_dev.sh diagnose-network` separates the causes with controls:
+**Solution: run the cloud steps in AWS CloudShell** (eu-north-1, free, psql
+preinstalled, outgoing internet allowed, `$HOME` kept 120 days). The console
+session gives the AWS identity, so no local credential, `.env` or secret file
+leaves the workstation. Only `dsql_dev.sh` is uploaded; it is self-contained
+(the IAM policies are built inside it; `iam/*.json` are reference copies only).
 
-| EP-443 | EP-5432 | CTRL-5432 (portquiz.net) | Root cause |
-| --- | --- | --- | --- |
-| OPEN | CLOSED | CLOSED (443 OPEN) | outgoing TCP 5432 blocked on the home network path (router firewall or "security" feature, ISP); not AWS |
-| OPEN | CLOSED | OPEN | endpoint-specific: check `CLUSTER-POLICY` of `inventory` (public access block) and the route |
-| OPEN | OPEN | any | fixed; TLS-01 and TLS-HOST then verify the certificate and the host name |
+Agent C's CloudShell conditions, applied in the script: admin tokens live 300 s
+and are used only for bootstrap, access checks and rollback; runtime and migrator
+tokens come from 15-minute `sts assume-role` credentials passed to one `aws` child
+process through its environment (nothing is written to `~/.aws/cli/cache`, no
+profile is needed); TLS `verify-full` with Amazon Root CA 1 pinned by SHA-256;
+the first step is read-only (`connect-check`: SELECT 1 and `\conninfo`); every
+step beyond it needs a CloudTrail trail (`require_trail`); no token is typed,
+so the shell history holds none. The uploaded file is checked by its SHA-256.
 
-Both machines failing the same way points to the shared path (router or ISP)
-until the control says otherwise. Use `--no-third-party` to skip portquiz.net.
-Never fix it by opening inbound 5432 or disabling the firewall: only an
-outgoing rule is needed. If the ISP blocks the port, test from a phone hotspot
-or CloudShell (`timeout 5 bash -c '</dev/tcp/ENDPOINT/5432' && echo open`).
+## 6. Procedure in CloudShell (owner)
 
-**Root cause: not yet confirmed** (needs the owner's run).
-
-## 6. Procedure (owner, from the repository root)
+1. Console, region **eu-north-1**, open CloudShell. Actions, Upload file:
+   `docs/dsql/live/dsql_dev.sh` of the reviewed commit.
+2. `sha256sum dsql_dev.sh`, compare with the value in the agent's report.
+3. Then:
 
 ```
-S=docs/dsql/live/dsql_dev.sh; C=<cluster id>
-$S diagnose-network --cluster-id $C            # 1. network
-$S root-cert                                   # 2. TLS root (~/.config/sujuvast/dsql/)
-$S diagnose-network --cluster-id $C            #    again: TLS-01 / TLS-HOST
-$S inventory --cluster-id $C                   # 3. read-only AWS state
-$S bootstrap-iam --cluster-id $C               #    dry run, then:
-$S bootstrap-iam --cluster-id $C --apply       # 4. IAM roles and profiles
-$S bootstrap-db  --cluster-id $C --apply       # 5. DB roles, mappings, smoke schema
-$S access-checks --cluster-id $C --apply       # 6. IAM and revoke negative tests
-CARELOG_ENV=development CARELOG_DSQL_LIVE_APPROVED_CLUSTER=$C \
-  .venv/bin/python -m devtools.dsql_live_smoke --cluster-id $C \
-  --root-cert ~/.config/sujuvast/dsql/AmazonRootCA1.pem --i-have-approval
-                                               # 7. backend path: CRUD, org, PRIV, OCC, TOKEN
-$S dpu --cluster-id $C --hours 3               # 8. DPU, 10-15 min after the run
+C=<cluster id>
+bash dsql_dev.sh connect-check --cluster-id $C           # read-only
+bash dsql_dev.sh inventory --cluster-id $C               # read-only
+bash dsql_dev.sh create-trail --cluster-id $C --apply    # only if TRAILS shows 0 (owner approval)
+bash dsql_dev.sh bootstrap-iam --cluster-id $C --apply
+bash dsql_dev.sh bootstrap-db --cluster-id $C --apply
+bash dsql_dev.sh access-checks --cluster-id $C --apply
+bash dsql_dev.sh smoke-sql --cluster-id $C
+bash dsql_dev.sh dpu --cluster-id $C --hours 3           # 10-15 min later
 ```
 
-Every step is idempotent; steps 4–6 change nothing without `--apply`.
+Every step is idempotent; the mutating ones change nothing without `--apply`.
+
+**Backend tests in the future without local 5432** (agent B's plan, needs the
+owner's approval of CI files): a GitHub Actions workflow with `workflow_dispatch`
+only, a GitHub Environment `dsql-dev` with the owner as required reviewer, OIDC
+trust limited to `repo:valtteri-cybersecurity/CareLog:environment:dsql-dev` and
+audience `sts.amazonaws.com`, assuming only `sujuvast-dev-dsql-runtime`; one run
+at a time, 15 minute timeout, hash-pinned actions, no artifacts; it runs
+`devtools/dsql_live_smoke.py` outside pytest. Hosted runners have outgoing 5432.
+No admin or migrator role is given to CI. CloudShell stays the operator path.
 
 ## 7. Testing rules
 
 - The local suite never reaches the cloud: `tests/database_safety.py` refuses
   `*.on.aws` and `*.amazonaws.com` as the test server, `psycopg.connect` is
   guarded in `tests/conftest.py`, and the smoke tool refuses to run under pytest.
-- Cloud tests need `--i-have-approval`, `CARELOG_ENV=development` and the same
-  cluster id in `CARELOG_DSQL_LIVE_APPROVED_CLUSTER` and `--cluster-id`; the
-  identity must be the runtime role.
-- Test data: random `run_id` and organization ids; the tool deletes its rows.
-- The full 13,015-test suite never runs against DSQL. The deeper phase 0 probes
+- Cloud tests need explicit commands with the cluster id; the Python smoke tool
+  also needs `--i-have-approval`, `CARELOG_ENV=development` and
+  `CARELOG_DSQL_LIVE_APPROVED_CLUSTER`, and refuses any identity but the runtime role.
+- Test data: random `run_id` and organization ids; both tools delete their rows.
+- The full 13,015-test suite never runs against DSQL. The phase 0 probes
   (`../phase0`) stay behind their own approvals.
 
 ## 8. Cost
 
-Prices read 2026-12-13 (aws.amazon.com/rds/aurora/dsql/pricing): first
-100,000 DPU and 1 GB storage per month free (per management account of the
-organization); after that $8 per 1M DPU and $0.33 per GB-month (US East; eu-north-1
-not listed). An idle cluster uses 0 DPU. PITR is billed and stays off. IAM,
-the boundary policy and `GetMetricStatistics` are free; `GetMetricData`, CloudWatch
-alarms, dashboards and S3 audit delivery are not used.
+`cost_model.py` (run `python3 -I docs/dsql/live/cost_model.py`) reuses the
+eu-north-1 prices of `infra/cost/cost_model.py` and adds Aurora DSQL and KMS
+(pricing pages read 2026-12-13): DSQL 100,000 DPU and 1 GB free a month, then
+$8 per 1M DPU and $0.33 per GB-month (US East; eu-north-1 not listed); KMS $1 per
+key, +$1 for each of the first two rotations, 20,000 requests free, then $3 per
+million. The DPU per request (5) is an estimate until `smoke-sql` + `dpu` measure it.
 
-Expected use: the smoke run opens about 12 connections and runs about 60
-statements; bootstrap about 30 statements. Both are expected to be far below 1,000
-DPU, which `dpu` must confirm after the first run before any larger run. Budget
-alerts are notifications only, not a spending cap; the owner's limit is 15 USD a month.
+Development stays near $0: the cluster is idle at 0 DPU, the dev keyring is local
+(no KMS key), CloudShell and IAM are free, the trail's S3 storage is cents.
+PITR stays off. Budget alerts notify; they are not a cap.
 
 ## 9. Rollback
 
