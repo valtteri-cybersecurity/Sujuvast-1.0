@@ -109,7 +109,12 @@ EXIT_INTERRUPTED = 130
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Aurora DSQL phase 0 probes (synthetic data only)")
-    parser.add_argument("--profile", required=True, help="the approved AWS CLI profile")
+    parser.add_argument("--profile", default="", help="the approved AWS CLI profile (not with --cloudshell)")
+    parser.add_argument(
+        "--cloudshell",
+        action="store_true",
+        help="AWS CloudShell: the console session is the identity, no profile",
+    )
     parser.add_argument("--region", required=True, help="must be " + APPROVED_REGION)
     parser.add_argument("--confirm-cluster-id", default="", help="cluster id; must equal the first label of --endpoint")
     parser.add_argument("--endpoint", required=True, help="cluster endpoint host name")
@@ -268,7 +273,15 @@ def safety_gate(args):
     for character in account_text:
         if character not in "0123456789":
             refuse("--confirm-account must be a 12 digit account id")
-    check_characters(args.profile, PROFILE_CHARACTERS, "--profile")
+    if args.cloudshell:
+        # The default credentials are used only where AWS says this is CloudShell,
+        # never by accident on a workstation.
+        if args.profile != "":
+            refuse("--profile and --cloudshell cannot be used together")
+        if os.environ.get("AWS_EXECUTION_ENV", "") != "CloudShell":
+            refuse("--cloudshell works only in AWS CloudShell")
+    else:
+        check_characters(args.profile, PROFILE_CHARACTERS, "--profile")
     check_characters(args.endpoint, ENDPOINT_CHARACTERS, "--endpoint")
     check_characters(args.region, REGION_CHARACTERS, "--region")
     if args.region != APPROVED_REGION:

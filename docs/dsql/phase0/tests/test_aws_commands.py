@@ -137,8 +137,35 @@ def test_admin_token_command_uses_the_profile(fake_subprocess):
     assert command[1:3] == ["dsql", "generate-db-connect-admin-auth-token"]
     assert value_after(command, "--hostname") == ENDPOINT
     assert value_after(command, "--region") == REGION
-    assert value_after(command, "--expires-in") == str(lib.TOKEN_EXPIRES_SECONDS)
+    assert value_after(command, "--expires-in") == str(lib.ADMIN_TOKEN_EXPIRES_SECONDS)
     assert value_after(command, "--profile") == PROFILE
+
+
+def test_admin_token_lives_at_most_five_minutes_and_is_cached_for_less():
+    """Agent C, CloudShell condition: admin tokens live 300 s at most."""
+    assert lib.ADMIN_TOKEN_EXPIRES_SECONDS <= 300
+    assert lib.ADMIN_TOKEN_CACHE_SECONDS < lib.ADMIN_TOKEN_EXPIRES_SECONDS
+
+
+def test_cloudshell_commands_use_the_console_identity_without_a_profile(fake_subprocess):
+    """An empty profile means CloudShell: no --profile anywhere, the rest is unchanged."""
+    assert lib.get_caller_account("") == ACCOUNT
+    environment = lib.assume_role_environment("", REGION, ARN_A)
+    assert environment["AWS_SESSION_TOKEN"] == FAKE_SESSION_TOKEN
+    lib.generate_token("", REGION, ENDPOINT, None)
+    assert len(fake_subprocess.calls) == 3
+    subcommands = []
+    for call in fake_subprocess.calls:
+        check_common_rules(call)
+        assert "--profile" not in call[0]
+        subcommands.append((call[0][1], call[0][2]))
+    assert subcommands == [
+        ("sts", "get-caller-identity"),
+        ("sts", "assume-role"),
+        ("dsql", "generate-db-connect-admin-auth-token"),
+    ]
+    assert value_after(fake_subprocess.calls[1][0], "--role-arn") == ARN_A
+    assert value_after(fake_subprocess.calls[2][0], "--expires-in") == "300"
 
 
 def test_role_token_command_gets_the_credentials_only_through_the_child_environment(fake_subprocess):
