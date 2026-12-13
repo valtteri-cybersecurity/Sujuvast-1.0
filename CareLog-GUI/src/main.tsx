@@ -11,6 +11,7 @@ import './styles/directory.css';
 import './styles/calendar.css';
 import './styles/routes.css';
 import './styles/reports.css';
+import './styles/receipts.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

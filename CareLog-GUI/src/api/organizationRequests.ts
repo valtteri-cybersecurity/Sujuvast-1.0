@@ -79,7 +79,9 @@ export interface OrganizationRequests {
   /** Reads a resource. A failure is never a save, so it is unavailable unless refused. */
   read<T>(path: string): Promise<T>;
   /** Sends a state-changing request with the CSRF token. */
-  write<T>(path: string, method: string, body: unknown): Promise<T>;
+  write<T>(path: string, method: string, body: unknown, extraHeaders?: Record<string, string>): Promise<T>;
+  /** Sends a file as the raw body of a state-changing request, with the CSRF token. */
+  upload(path: string, body: Blob, contentType: string): Promise<void>;
   /** Downloads a file. A failure is never a save, so it is unavailable unless refused. */
   download(path: string): Promise<Blob>;
 }
@@ -93,6 +95,28 @@ export function createOrganizationRequests(organizationId: number): Organization
     throw new Error('Virheellinen organisaatio.');
   }
   const headers = { 'X-Organization-Id': String(organizationId) };
+
+  async function writeWithToken<T>(path: string, init: RequestInit, extraHeaders: Record<string, string>): Promise<T> {
+    let token = '';
+    try {
+      token = await ensureCsrfToken();
+    } catch (error) {
+      // Nothing was sent yet, so this failure cannot have saved anything.
+      throw new VisitGatewayError(errorKind(error, false));
+    }
+    if (!token) {
+      throw new VisitGatewayError('unavailable');
+    }
+
+    try {
+      return await apiClient<T>(path, {
+        ...init,
+        headers: { ...headers, ...extraHeaders, 'X-CSRF-Token': token },
+      });
+    } catch (error) {
+      throw new VisitGatewayError(errorKind(error, true));
+    }
+  }
 
   async function ensureCsrfToken(): Promise<string> {
     if (!readCookie(CSRF_COOKIE_NAME)) {
@@ -112,27 +136,12 @@ export function createOrganizationRequests(organizationId: number): Organization
       }
     },
 
-    async write<T>(path: string, method: string, body: unknown): Promise<T> {
-      let token = '';
-      try {
-        token = await ensureCsrfToken();
-      } catch (error) {
-        // Nothing was sent yet, so this failure cannot have saved anything.
-        throw new VisitGatewayError(errorKind(error, false));
-      }
-      if (!token) {
-        throw new VisitGatewayError('unavailable');
-      }
+    async write<T>(path: string, method: string, body: unknown, extraHeaders: Record<string, string> = {}): Promise<T> {
+      return writeWithToken<T>(path, { method, body: JSON.stringify(body) }, extraHeaders);
+    },
 
-      try {
-        return await apiClient<T>(path, {
-          method,
-          headers: { ...headers, 'X-CSRF-Token': token },
-          body: JSON.stringify(body),
-        });
-      } catch (error) {
-        throw new VisitGatewayError(errorKind(error, true));
-      }
+    async upload(path: string, body: Blob, contentType: string): Promise<void> {
+      await writeWithToken<unknown>(path, { method: 'PUT', body }, { 'Content-Type': contentType });
     },
 
     async download(path: string): Promise<Blob> {

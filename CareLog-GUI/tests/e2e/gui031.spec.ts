@@ -130,7 +130,7 @@ test('the visit view has no bottom bar and shows the whole form at once', async 
 test('the header menu of the visit view reaches every destination it lists', async ({ page }) => {
   // Every viewport opens each implemented view, the visits view included.
   test.setTimeout(120000);
-  const labels = ['Etusivu', 'Käynnit', 'Asiakkaat', 'Palvelut', 'Reitit', 'Raportit', 'Asetukset', 'Kirjaudu ulos'];
+  const labels = ['Etusivu', 'Käynnit', 'Asiakkaat', 'Palvelut', 'Reitit', 'Kuittivarasto', 'Raportit', 'Asetukset', 'Kirjaudu ulos'];
   for (const viewport of viewports) {
     const label = `${viewport.width}x${viewport.height}`;
     await page.setViewportSize(viewport);

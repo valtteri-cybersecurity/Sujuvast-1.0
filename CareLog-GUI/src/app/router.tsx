@@ -4,6 +4,7 @@ import { VisitsPage } from '../features/calendar/VisitsPage';
 import { AliasClientsPage } from '../features/clients/alias/AliasClientsPage';
 import { ClientsPage } from '../features/clients/ClientsPage';
 import { HomePage } from '../features/home/HomePage';
+import { ReceiptsPage } from '../features/receipts/ReceiptsPage';
 import { ReportsPage } from '../features/reports/ReportsPage';
 import { RoutesPage } from '../features/routes/RoutesPage';
 import { ServicesPage } from '../features/services/ServicesPage';
@@ -19,6 +20,7 @@ import {
 } from '../mocks/visitFixtures';
 import { previewAliasClientGateway } from '../mocks/aliasFixtures';
 import { previewHomeGateway } from '../mocks/homeData';
+import { previewReceiptGateway } from '../mocks/receiptPreview';
 import { previewReportGateway } from '../mocks/reportPreview';
 import { isBusinessPreviewEnabled } from './clientProfile';
 import { isDevPreviewEnabled } from './env';
@@ -55,6 +57,7 @@ function renderPreviewRoutes() {
       <Route path="/asiakkaat/*" element={clientsElement} />
       <Route path="/palvelut/*" element={<ServicesPage gateway={previewServiceGateway} />} />
       <Route path="/reitit/*" element={<RoutesPage gateway={previewRouteGateway} />} />
+      <Route path="/kuitit" element={<ReceiptsPage gateway={previewReceiptGateway} />} />
       <Route path="/raportit" element={<ReportsPage gateway={previewReportGateway} />} />
     </Route>
   );

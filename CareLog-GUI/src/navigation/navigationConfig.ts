@@ -8,6 +8,7 @@ import {
   Info,
   Layers3,
   LogOut,
+  ReceiptText,
   Route,
   Search,
   Settings,
@@ -25,6 +26,14 @@ const visitsItem: NavigationItem = {
   icon: CalendarDays,
   implemented: true,
   path: '/kaynnit',
+};
+
+const receiptsItem: NavigationItem = {
+  id: 'receipts',
+  label: 'Kuittivarasto',
+  icon: ReceiptText,
+  implemented: true,
+  path: '/kuitit',
 };
 
 const reportsItem: NavigationItem = {
@@ -48,6 +57,7 @@ export const authenticatedPrimaryItems: NavigationItem[] = [
   { id: 'customers', label: 'Asiakkaat', icon: Users, implemented: true, path: '/asiakkaat' },
   { id: 'services', label: 'Palvelut', icon: Layers3, implemented: true, path: '/palvelut' },
   { id: 'routes', label: 'Reitit', icon: Route, implemented: true, path: '/reitit' },
+  receiptsItem,
   reportsItem,
 ];
 
