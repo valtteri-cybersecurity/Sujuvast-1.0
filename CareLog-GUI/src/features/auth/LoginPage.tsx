@@ -1,5 +1,6 @@
+import { ArrowRight, LogIn } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { isDevPreviewEnabled } from '../../app/env';
+import { isDemoBuild, isDevPreviewEnabled } from '../../app/env';
 import mobileLoginHeadingUrl from '../../assets/decorations/mobile-kirjaudu-heading.webp';
 import { BrandLogo } from '../../components/BrandLogo';
 import { Button } from '../../components/Button';
@@ -18,6 +19,24 @@ export function LoginPage() {
         onClick={() => navigate('/etusivu')}
       >
         Kehitysesikatselu: Siirry etusivulle (synteettinen data)
+      </Button>
+    );
+  }
+
+  // The demo build replaces the credential fields with an entry button. The static mode check
+  // lets other builds drop the button.
+  let signIn = <LoginForm />;
+  if (import.meta.env.MODE === 'demo' && isDemoBuild()) {
+    signIn = (
+      <Button
+        icon={LogIn}
+        trailingIcon={ArrowRight}
+        fullWidth
+        className="login-form__submit"
+        data-testid="demo-entry-button"
+        onClick={() => navigate('/etusivu')}
+      >
+        Tutustu esittelyversioon
       </Button>
     );
   }
@@ -45,7 +64,7 @@ export function LoginPage() {
           </h1>
           <p>Tervetuloa takaisin Sujuvasti arkeen.</p>
         </div>
-        <LoginForm />
+        {signIn}
       </Card>
       {previewButton}
     </div>

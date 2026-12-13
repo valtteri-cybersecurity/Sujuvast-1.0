@@ -17,19 +17,20 @@ import {
   previewVisitGateway,
 } from '../mocks/visitFixtures';
 import { previewReportGateway } from '../mocks/reportPreview';
-import { isDevPreviewEnabled } from './env';
+import { isDemoBuild, isDevPreviewEnabled } from './env';
 
 function HomeAccess() {
-  if (!isDevPreviewEnabled()) {
+  if (!isDevPreviewEnabled() && !isDemoBuild()) {
     return <Navigate to="/kirjaudu" replace />;
   }
 
   return <AppLayout />;
 }
 
-// The static check lets the production build drop the preview pages and their demo data.
+// The static check lets the production build drop the preview pages and their demo data. Only
+// the separate demo build (Vite mode "demo") keeps them.
 function renderPreviewRoutes() {
-  if (import.meta.env.PROD) {
+  if (import.meta.env.PROD && import.meta.env.MODE !== 'demo') {
     return null;
   }
 

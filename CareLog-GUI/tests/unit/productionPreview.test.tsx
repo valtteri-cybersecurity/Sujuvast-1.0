@@ -5,6 +5,7 @@ import { AppRoutes } from '../../src/app/router';
 
 vi.mock('../../src/app/env', () => ({
   isDevPreviewEnabled: () => false,
+  isDemoBuild: () => false,
 }));
 
 describe('production preview isolation', () => {
