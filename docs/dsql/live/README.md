@@ -275,8 +275,10 @@ alone changes the sandbox settings; an agent never edits its own (E-T2).
 The tokens are stored in `/home/nordman/.config/carelog/agent-secrets/agent-a.token`
 and `agent-b.token` (mode 600; outside every repository).
 
-**Isolation, two layers per agent** (the owner merges these keys into the
-agent's own `.claude/settings.local.json`; existing keys stay):
+**Isolation, two layers per agent.** Only the owner edits these files (E-T2):
+the owner merges the keys into the agent's own `.claude/settings.local.json`,
+and existing keys stay. An agent never edits its own settings, nor any other
+agent's.
 
 - the Bash sandbox may read the agent's own token file only;
 - the Read, Edit and Write tools may read none of the token files, because a
@@ -294,6 +296,26 @@ Agent A, in `/home/nordman/Development/CareLog/.claude/settings.local.json`:
                              "Read(//home/nordman/.git-credentials)",
                              "Read(//home/nordman/.config/git/credentials)",
                              "Read(//home/nordman/.local/share/keyrings/**)",
+                             "Edit(//home/nordman/.config/carelog/**)",
+                             "Write(//home/nordman/.config/carelog/**)",
+                             "Edit(//home/nordman/.gitconfig)",
+                             "Write(//home/nordman/.gitconfig)",
+                             "Edit(//home/nordman/.config/git/**)",
+                             "Write(//home/nordman/.config/git/**)",
+                             "Edit(//home/nordman/.ssh/**)",
+                             "Write(//home/nordman/.ssh/**)",
+                             "Edit(//home/nordman/.aws/**)",
+                             "Write(//home/nordman/.aws/**)",
+                             "Edit(//home/nordman/.bashrc)",
+                             "Write(//home/nordman/.bashrc)",
+                             "Edit(//home/nordman/.bash_profile)",
+                             "Write(//home/nordman/.bash_profile)",
+                             "Edit(//home/nordman/.profile)",
+                             "Write(//home/nordman/.profile)",
+                             "Edit(//home/nordman/.zshrc)",
+                             "Write(//home/nordman/.zshrc)",
+                             "Edit(//home/nordman/.zprofile)",
+                             "Write(//home/nordman/.zprofile)",
                              "Bash(gh auth *)",
                              "Bash(git credential *)"]}
 
@@ -314,7 +336,10 @@ sandbox on 2026-12-13, without reading any content:
   ("Operation not permitted").
 
 The Read, Edit and Write tools do not run in the sandbox, so the deny rules
-above also close those files to them. `gh auth` and `git credential` are
+above also close those files to them. G1: they also forbid writes to the
+owner's git and shell start files (a `credential.helper`, `core.sshCommand`,
+`core.hooksPath` or `url.*.insteadOf` line, or a shell command, would run
+outside the sandbox the next time the owner uses git or a shell). `gh auth` and `git credential` are
 denied, so no agent can log in or read a stored credential. The sandbox may
 never be turned off for a command (`dangerouslyDisableSandbox` stays
 disabled).
@@ -328,7 +353,9 @@ Conditions of agent C:
   proves the deny rule without risking a token. The same proof covers the
   owner's login: the owner creates `~/.config/gh/deny-probe.txt` (`echo
   probe`), and a Read of it must be refused. If either Read shows the content,
-  stop before any token use. Results go to agent C.
+  stop before any token use. For G1, a Write of the new harmless file
+  `~/.config/git/deny-probe.txt` must be refused; if the file appears, stop
+  and tell the owner to remove it. Results go to agent C.
 - I2: all agents run as the same Unix user, so mode 600 does not separate
   them. The isolation rests on the sandbox and the deny rules alone. No agent
   session runs commands outside the sandbox, and no other `allowRead` names
