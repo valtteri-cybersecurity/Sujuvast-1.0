@@ -814,6 +814,7 @@ cmd_live04_probes() {
     run_sql "${RUNTIME_DB_ROLE}" "${PROBE_RUNTIME_TOKEN}" "DELETE FROM ${SMOKE_SCHEMA}.smoke_items WHERE run_id = '${PROBE_RUN_ID}'" >/dev/null 2>&1 || true
     run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe2" >/dev/null 2>&1 || true
     run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe" >/dev/null 2>&1 || true
+    run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_digest" >/dev/null 2>&1 || true
   }
   trap clean_probes EXIT INT TERM
   token="${PROBE_RUNTIME_TOKEN}"
@@ -852,6 +853,9 @@ cmd_live04_probes() {
   result "B-CAT-01e" "RECORDED" "$(try_sql_value "${token}" "SELECT count(*) || ':' || coalesce(string_agg(d.defaclacl::text, ' '), '') FROM pg_default_acl d")"
   result "B-CAT-01f" "RECORDED" "$(try_sql_value "${token}" "SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = '${RUNTIME_DB_ROLE}'")"
   result "B-CAT-01g" "RECORDED" "$(try_sql_value "${token}" "SELECT has_function_privilege('${RUNTIME_DB_ROLE}', 'pg_catalog.now()', 'EXECUTE')")"
+  result "B-CAT-01h" "RECORDED" "$(try_sql_value "${token}" "SELECT a.attacl::text[] FROM pg_attribute a WHERE a.attrelid = '${table}'::regclass AND a.attnum > 0")"
+  result "B-CAT-01i" "RECORDED" "$(try_sql_value "${token}" "SELECT pg_has_role(current_user, r.oid, 'MEMBER') FROM pg_roles r WHERE r.rolname = current_user")"
+  result "B-CAT-01j" "RECORDED" "$(try_sql_value "${token}" "SELECT (to_regprocedure('pg_catalog.now()') IS NOT NULL) || '/' || (pg_get_functiondef('pg_catalog.now()'::regprocedure) IS NOT NULL)")"
 
   # B-DDL-01: driver primitives, as the migrator.
   local mtoken job
@@ -869,6 +873,28 @@ cmd_live04_probes() {
     *) result "B-DDL-01e" "RECORDED" "${out}" ;;
   esac
   result "B-DDL-01f" "RECORDED" "drop index: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_probe_v"); drop table: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.b_probe")"
+
+  # B-DG-01: digest columns with CHECK constraints that use encode/decode.
+  local dg_table dg_create dg_job dg_out dg_ok dg_dup dg_upper dg_bad dg_mix
+  dg_table="${SMOKE_SCHEMA}.b_digest"
+  dg_create="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${dg_table} (id int PRIMARY KEY, d bytea NOT NULL, d_hex text NOT NULL, CHECK (char_length(d_hex) = 64 AND encode(decode(d_hex, 'hex'), 'hex') = d_hex), CHECK (d_hex = encode(d, 'hex')))")"
+  result "B-DG-01a" "RECORDED" "create with CHECK encode/decode: ${dg_create}"
+  if [ "${dg_create}" = "OK" ]; then
+    dg_job="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE UNIQUE INDEX ASYNC b_digest_hex ON ${dg_table} (d_hex)" 2>&1 | tail -1 | cut -c1-90)"
+    dg_out="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT sys.wait_for_job('${dg_job}')")"
+    dg_out="${dg_out} valid=$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_digest_hex'")"
+    result "B-DG-01b" "RECORDED" "job_id=${dg_job} wait=${dg_out}"
+    dg_ok="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 1, d, encode(d, 'hex') FROM (SELECT decode(md5('a') || md5('b'), 'hex') AS d) s")"
+    dg_dup="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 2, d, encode(d, 'hex') FROM (SELECT decode(md5('a') || md5('b'), 'hex') AS d) s")"
+    dg_upper="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 3, d, upper(encode(d, 'hex')) FROM (SELECT decode(md5('c') || md5('d'), 'hex') AS d) s")"
+    dg_bad="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} VALUES (4, '\x00'::bytea, repeat('zz', 32))")"
+    dg_mix="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 5, decode(md5('e') || md5('f'), 'hex'), encode(decode(md5('g') || md5('h'), 'hex'), 'hex')")"
+    case "${dg_ok}|${dg_dup}|${dg_upper}|${dg_bad}|${dg_mix}" in
+      "OK|"*23505*"|"*23514*"|"*22023*"|"*23514*) result "B-DG-01" "PASS" "valid OK, duplicate 23505, upper 23514, bad hex 22023, mismatch 23514" ;;
+      *) result "B-DG-01" "RECORDED" "valid=${dg_ok}; duplicate=${dg_dup}; upper=${dg_upper}; bad hex=${dg_bad}; mismatch=${dg_mix}" ;;
+    esac
+    result "B-DG-01c" "RECORDED" "drop index: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_digest_hex"); drop table: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${dg_table}")"
+  fi
 
   # B-OCC-03: two inserts of one primary key; where and how does the loser fail?
   id="$(cat /proc/sys/kernel/random/uuid)"
@@ -1090,7 +1116,7 @@ cmd_rollback() {
   run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.smoke_items"
   run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe"
   run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe2"
-  for probe_table in c_colpriv c_slots c_child c_parent; do
+  for probe_table in c_colpriv c_slots c_child c_parent b_digest; do
     run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.${probe_table}"
   done
   run_sql admin "${admin_token}" "DROP ROLE IF EXISTS c_probe_ni"
