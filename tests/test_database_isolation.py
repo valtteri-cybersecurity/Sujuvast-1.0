@@ -1,13 +1,17 @@
 import asyncio
+import os
 
 import psycopg
 import pytest
 
 from carelog.database import postgres_connection, postgres_migrate
 from carelog.services import services
+from tests import conftest
 from tests.postgres_helpers import make_access
 from tests.postgres_helpers import start_in_thread
 from tests.database_safety import (
+    MAX_PASSWORD_FILE_BYTES,
+    HiddenPassword,
     TEST_SERVER_MARKER,
     DatabaseConnectionBlocked,
     UnsafeTestServerError,
@@ -216,6 +220,49 @@ def test_blocked_connection_cannot_be_swallowed_by_except_exception():
         connect_and_hide_errors()
 
 
+# A failed connection must not leave the password in a traceback
+
+LEAK_MARKER = "leak-marker-password-0123456789"
+
+
+def fake_psycopg_connect(**connection_arguments):
+    # Like psycopg, keeps the whole connection string in a frame local
+    conninfo = f"host=127.0.0.1 port=5434 password={LEAK_MARKER}"
+    raise psycopg.OperationalError(f"connection failed: {len(conninfo)}")
+
+
+def test_failed_connection_traceback_holds_no_password(monkeypatch):
+    monkeypatch.setattr(conftest, "REAL_PSYCOPG_CONNECT", fake_psycopg_connect)
+    settings = dict(DISPOSABLE_SETTINGS)
+    settings["password"] = HiddenPassword(LEAK_MARKER)
+
+    with pytest.raises(psycopg.OperationalError) as error:
+        conftest.connect_to_server_check_database(settings)
+
+    assert type(error.value) is psycopg.OperationalError
+    assert str(error.value).startswith("connection failed: ")
+    assert error.value.__context__ is None
+    assert error.value.__cause__ is None
+
+    traceback = error.value.__traceback__
+    frame_count = 0
+
+    while traceback is not None:
+        frame = traceback.tb_frame
+        frame_count = frame_count + 1
+        assert frame.f_code is not fake_psycopg_connect.__code__
+
+        # A snapshot: the frame of this test changes while it is walked
+        local_values = dict(frame.f_locals)
+
+        for name in local_values:
+            assert LEAK_MARKER not in repr(local_values[name])
+
+        traceback = traceback.tb_next
+
+    assert frame_count > 0
+
+
 # Test settings
 
 
@@ -301,6 +348,183 @@ def test_application_target_is_read_without_password(tmp_path):
 
 def test_missing_env_file_gives_no_application_target(tmp_path):
     assert read_application_target(tmp_path / ".env") is None
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
+def test_development_database_port_is_refused_in_test_settings(host):
+    environment = {
+        "CARELOG_TEST_PG_HOST": host,
+        "CARELOG_TEST_PG_PORT": "5433",
+        "CARELOG_TEST_PG_USER": "postgres",
+        "CARELOG_TEST_PG_PASSWORD": "test-only",
+    }
+
+    with pytest.raises(UnsafeTestServerError, match="real CareLog database"):
+        read_test_server_settings(environment)
+
+
+# Password file
+
+FILE_PASSWORD = "file-only-test-password"
+
+
+def password_file_environment(path):
+    return {
+        "CARELOG_TEST_PG_HOST": "127.0.0.1",
+        "CARELOG_TEST_PG_PORT": "5434",
+        "CARELOG_TEST_PG_USER": "postgres",
+        "CARELOG_TEST_PG_PASSWORD_FILE": str(path),
+    }
+
+
+def write_password_file(tmp_path, content, mode=0o600):
+    path = tmp_path / "test.password"
+    path.write_bytes(content)
+    os.chmod(path, mode)
+    return path
+
+
+@pytest.mark.parametrize(
+    "content", [FILE_PASSWORD.encode(), (FILE_PASSWORD + "\n").encode()]
+)
+def test_password_is_read_from_owner_only_file(tmp_path, content):
+    path = write_password_file(tmp_path, content)
+
+    settings = read_test_server_settings(password_file_environment(path))
+
+    assert settings["password"] == FILE_PASSWORD
+    assert settings["host"] == "127.0.0.1"
+    assert settings["port"] == 5434
+
+
+def test_changed_password_file_is_read_again(tmp_path):
+    path = write_password_file(tmp_path, b"first-password\n")
+    environment = password_file_environment(path)
+
+    assert read_test_server_settings(environment)["password"] == "first-password"
+
+    write_password_file(tmp_path, b"second-password\n")
+
+    assert read_test_server_settings(environment)["password"] == "second-password"
+
+
+@pytest.mark.parametrize(
+    "content, mode, message",
+    [
+        ((FILE_PASSWORD + "\n").encode(), 0o640, "group or others"),
+        ((FILE_PASSWORD + "\n").encode(), 0o604, "group or others"),
+        (b"", 0o600, "empty"),
+        (b"\n", 0o600, "empty"),
+        (b"first-secret\nsecond-secret\n", 0o600, "exactly one line"),
+        (b"first-secret\r\n", 0o600, "exactly one line"),
+        (b"secret-with\x00nul", 0o600, "NUL"),
+        (b"secret-\xff\xfe", 0o600, "UTF-8"),
+        (b"x" * (MAX_PASSWORD_FILE_BYTES + 1), 0o600, "too large"),
+    ],
+)
+def test_unsafe_password_file_is_refused(tmp_path, content, mode, message):
+    path = write_password_file(tmp_path, content, mode)
+
+    with pytest.raises(UnsafeTestServerError, match=message) as error:
+        read_test_server_settings(password_file_environment(path))
+
+    # The message never shows what the file contains
+    assert "secret" not in str(error.value)
+    assert FILE_PASSWORD not in str(error.value)
+
+
+def test_password_file_of_maximum_size_is_accepted(tmp_path):
+    path = write_password_file(tmp_path, b"x" * MAX_PASSWORD_FILE_BYTES)
+
+    settings = read_test_server_settings(password_file_environment(path))
+
+    assert len(settings["password"]) == MAX_PASSWORD_FILE_BYTES
+
+
+def test_password_file_symlink_is_refused(tmp_path):
+    target = write_password_file(tmp_path, (FILE_PASSWORD + "\n").encode())
+    link = tmp_path / "link.password"
+    link.symlink_to(target)
+
+    with pytest.raises(UnsafeTestServerError, match="could not be opened"):
+        read_test_server_settings(password_file_environment(link))
+
+
+def test_password_file_directory_is_refused(tmp_path):
+    with pytest.raises(UnsafeTestServerError, match="not a regular file"):
+        read_test_server_settings(password_file_environment(tmp_path))
+
+
+def test_password_file_fifo_is_refused_without_blocking(tmp_path):
+    fifo = tmp_path / "test.fifo"
+    os.mkfifo(fifo, 0o600)
+
+    with pytest.raises(UnsafeTestServerError, match="not a regular file"):
+        read_test_server_settings(password_file_environment(fifo))
+
+
+def test_missing_password_file_is_refused(tmp_path):
+    with pytest.raises(UnsafeTestServerError, match="could not be opened"):
+        read_test_server_settings(password_file_environment(tmp_path / "missing.password"))
+
+
+def test_relative_password_file_path_is_refused():
+    with pytest.raises(UnsafeTestServerError, match="absolute path"):
+        read_test_server_settings(password_file_environment("tests/test.password"))
+
+
+def test_password_file_of_another_user_is_refused(tmp_path, monkeypatch):
+    path = write_password_file(tmp_path, (FILE_PASSWORD + "\n").encode())
+    other_user = os.geteuid() + 1
+
+    def fake_geteuid():
+        return other_user
+
+    monkeypatch.setattr(os, "geteuid", fake_geteuid)
+
+    with pytest.raises(UnsafeTestServerError, match="not owned by the current user"):
+        read_test_server_settings(password_file_environment(path))
+
+
+def test_password_and_password_file_together_are_refused(tmp_path):
+    path = write_password_file(tmp_path, (FILE_PASSWORD + "\n").encode())
+    environment = password_file_environment(path)
+    environment["CARELOG_TEST_PG_PASSWORD"] = "stale-password"
+
+    with pytest.raises(UnsafeTestServerError, match="not both") as error:
+        read_test_server_settings(environment)
+
+    assert "stale-password" not in str(error.value)
+
+
+def test_empty_password_file_variable_keeps_the_password_variable():
+    environment = password_file_environment("")
+    environment["CARELOG_TEST_PG_PASSWORD"] = "test-only"
+
+    assert read_test_server_settings(environment)["password"] == "test-only"
+
+
+def test_password_repr_is_hidden(tmp_path):
+    path = write_password_file(tmp_path, (FILE_PASSWORD + "\n").encode())
+
+    settings = read_test_server_settings(password_file_environment(path))
+
+    assert FILE_PASSWORD not in repr(settings["password"])
+    assert FILE_PASSWORD not in repr(settings)
+    assert str(settings["password"]) == FILE_PASSWORD
+    assert isinstance(settings["password"], str)
+
+
+def test_password_variable_repr_is_hidden():
+    settings = read_test_server_settings({
+        "CARELOG_TEST_PG_HOST": "127.0.0.1",
+        "CARELOG_TEST_PG_PORT": "5434",
+        "CARELOG_TEST_PG_USER": "postgres",
+        "CARELOG_TEST_PG_PASSWORD": "test-only",
+    })
+
+    assert "test-only" not in repr(settings)
+    assert settings["password"] == "test-only"
 
 
 # Development database
