@@ -640,6 +640,11 @@ itself and passes a runtime role that is an audit-admin member. The two
 conditions must be evaluated separately, with a test for SET 42704 and
 member true giving FAIL.
 
+A's 18fd3c5 (wait_for_job return type, read-only) and 5149671 (M2 closed:
+`tt01_verdict` judges the refused SET and the membership apart, `dg01_verdict`
+judges each insert on its own field): GO; script SHA-256 `074f811e…96db20`,
+bundle `f644f13c…22dac4`.
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
