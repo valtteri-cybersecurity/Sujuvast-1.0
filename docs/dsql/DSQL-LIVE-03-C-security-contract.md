@@ -445,6 +445,12 @@ record, unless a PASS condition is given).
 | T-LIM-01 | migrator | parent and child with `ON DELETE CASCADE` (record if FKs are refused); 1 parent and 2,999 children by `generate_series`; `DELETE` the parent | record: 54000 (cascade rows count) or success (they do not) — decides F36 | 6 |
 | PRIV-X | runtime | `TRUNCATE live_smoke.smoke_items`; `SELECT set_config('role', 'carelog_migrator', false)`; `SET SESSION AUTHORIZATION carelog_migrator` | PASS: all refused | 3 |
 
+A's c42bab4 (`dsql_dev.sh` SHA-256 `a5f98526…cb18a16a`, `dev-suite` and
+OCC-01/02): GO. The token stays in the `PGPASSWORD` of the psql child only, the
+temporary file holds psql output only, and the results file holds identifiers,
+not secrets. `dev-suite` stops at `bootstrap-iam` until a trail exists or the
+event-history flag (E4 above) is implemented and given explicitly.
+
 About 57 statements and about 3,000 rows in T-LIM-01 (the only larger one; run
 it last and read `dpu` after it). Everything is dropped by the probe itself,
 and `rollback` proves nothing is left. RV-* (C-15) stay with phase 0 approval.
