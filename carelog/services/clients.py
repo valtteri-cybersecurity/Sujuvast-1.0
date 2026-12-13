@@ -7,6 +7,7 @@ from carelog.database.repositories.update_client import (
 from carelog.database.postgres_connection import get_postgres_connection
 from carelog.database.repositories.insert_client import insert_client
 from carelog.database.repositories.select_client import select_client
+from carelog.database.repositories.select_clients import select_client_page
 from carelog.database.repositories.select_clients import select_clients
 from carelog.database.repositories.archive_client import archive_client_record
 from carelog.services.trips import validate_distance_km
@@ -240,13 +241,38 @@ def get_client(access, client_id: int) -> dict | None:
             connection.close()
 
 
-def get_clients(access) -> list[dict]:
+# The largest page of the client list, the same bound as the alias list.
+CLIENT_PAGE_MAX_LIMIT = 50
+MAX_CLIENT_ID = 2147483647
+
+
+def check_client_page(after_id, limit) -> None:
+    # Both are None for the whole list; otherwise both are bounded ints.
+    if after_id is None and limit is None:
+        return
+
+    if type(after_id) is not int or type(limit) is not int:
+        raise ValueError("Invalid client page")
+
+    if after_id < 0 or after_id > MAX_CLIENT_ID:
+        raise ValueError("Invalid client page")
+
+    if limit < 1 or limit > CLIENT_PAGE_MAX_LIMIT:
+        raise ValueError("Invalid client page")
+
+
+def get_clients(access, after_id: int | None = None, limit: int | None = None) -> list[dict]:
 
     # Clients are shared: every active admin and worker may read them.
+    # Without after_id and limit the whole list is returned, ordered by
+    # name, as before. With them one page in id order is returned: the
+    # clients after after_id, at most limit of them (KMS cost bound once
+    # the fields are encrypted; no name is ordered in the database).
 
     # Access validation
 
     validate_access(access)
+    check_client_page(after_id, limit)
 
     connection = None
     cursor = None
@@ -262,7 +288,10 @@ def get_clients(access) -> list[dict]:
 
         # Database operation
 
-        clients = select_clients(cursor, actor["organization_id"])
+        if limit is None:
+            clients = select_clients(cursor, actor["organization_id"])
+        else:
+            clients = select_client_page(cursor, actor["organization_id"], after_id, limit)
 
         return clients
 

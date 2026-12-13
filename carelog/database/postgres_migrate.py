@@ -2436,6 +2436,36 @@ def legacy_organization_from_environment(environ=None):
     return LegacyOrganizationBinding(name, industry)
 
 
+DSQL_MIGRATION_ERROR = (
+    "The PostgreSQL migrations never run on Aurora DSQL; use the DSQL baseline"
+)
+# The public Aurora DSQL endpoints end with this. The VPC endpoint names of
+# the service have a label that starts with "dsql".
+DSQL_PUBLIC_HOST_SUFFIX = ".on.aws"
+DSQL_LABEL_PREFIX = "dsql"
+
+
+def is_dsql_host(host):
+    # Tells whether a connection host is an Aurora DSQL endpoint. The
+    # comparison ignores case and a trailing dot. A Unix socket path or an
+    # empty host is never one.
+    if not host:
+        return False
+
+    name = host.strip().lower()
+    while name.endswith("."):
+        name = name[:-1]
+
+    if name.endswith(DSQL_PUBLIC_HOST_SUFFIX):
+        return True
+
+    for label in name.split("."):
+        if label.startswith(DSQL_LABEL_PREFIX):
+            return True
+
+    return False
+
+
 def apply_migrations(connection, legacy_organization=None):
     # Runs the pending migrations on an open connection. Both
     # run_postgres_migrations() and the test fixtures use this function,
@@ -2445,6 +2475,13 @@ def apply_migrations(connection, legacy_organization=None):
     # its cursor and the transactions: every migration, its version
     # record and the schema check are committed together, and a failed
     # migration is rolled back. Migrations committed before it stay.
+
+    # These migrations are PostgreSQL only (LOCK TABLE, triggers, several
+    # DDL statements in one transaction). Aurora DSQL gets its schema from
+    # the DSQL baseline runner, never from here, so a DSQL server is refused
+    # before any statement is sent.
+    if is_dsql_host(connection.info.host):
+        raise RuntimeError(DSQL_MIGRATION_ERROR)
 
     # A migration needs its own transaction, for example for LOCK TABLE
     # in v014, so autocommit must be off.

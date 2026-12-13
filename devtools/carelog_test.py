@@ -40,6 +40,8 @@ USAGE = (
 ENVIRONMENTS = {
     "alias": {"port": 5434, "container": "carelog-postgres-alias", "worktree": "CareLog-ALIAS-01"},
     "security": {"port": 5435, "container": "carelog-postgres-security", "worktree": "CareLog-DSQL-A"},
+    # DSQL-LIVE-02 (agent B). 5436 is taken by another worktree's server.
+    "live-b": {"port": 5437, "container": "carelog-postgres-live-b", "worktree": "CareLog-DSQL-LIVE-B"},
 }
 
 TEST_HOST = "127.0.0.1"

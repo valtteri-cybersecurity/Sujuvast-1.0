@@ -47,6 +47,11 @@ DEVELOPMENT_DATABASE_PORT = 5433
 # A password file larger than this is not a password file
 MAX_PASSWORD_FILE_BYTES = 1024
 
+# Host name endings of AWS managed databases (Aurora DSQL, RDS and others).
+# The tests create and remove databases and accounts, so they never run against
+# a cloud database, even a development cluster (DSQL-LIVE-01).
+CLOUD_DATABASE_HOST_SUFFIXES = (".on.aws", ".amazonaws.com", ".amazonaws.com.cn")
+
 
 class DatabaseConnectionBlocked(BaseException):
     # Raised when a test opens a database connection without the
@@ -150,6 +155,20 @@ def read_password_file(path_text):
     return HiddenPassword(text)
 
 
+def is_cloud_database_host(host):
+    # Tells whether a host name belongs to an AWS managed database. The
+    # comparison ignores case and a trailing dot, which a resolver accepts.
+    name = host.strip().lower()
+    while name.endswith("."):
+        name = name[:-1]
+
+    for suffix in CLOUD_DATABASE_HOST_SUFFIXES:
+        if name.endswith(suffix):
+            return True
+
+    return False
+
+
 def read_test_server_settings(environment):
     # Reads the CARELOG_TEST_PG_* settings. Returns None when
     # CARELOG_TEST_PG_USER is not set: the database tests are then
@@ -179,6 +198,11 @@ def read_test_server_settings(environment):
     # No defaults: a default port such as 5432 could be a real server
     if not host:
         raise UnsafeTestServerError("CARELOG_TEST_PG_HOST is not set")
+
+    if is_cloud_database_host(host):
+        raise UnsafeTestServerError(
+            "CARELOG_TEST_PG_HOST is a cloud database; the tests only use a local server"
+        )
 
     if not port_text:
         raise UnsafeTestServerError("CARELOG_TEST_PG_PORT is not set")

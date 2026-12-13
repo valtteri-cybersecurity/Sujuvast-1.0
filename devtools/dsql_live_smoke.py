@@ -1,0 +1,828 @@
+"""Live smoke test of the database layer on the Aurora DSQL development cluster.
+
+DSQL-LIVE-01. Development only, synthetic data only. It connects as the
+runtime database role carelog_app with the IAM role sujuvast-dev-dsql-runtime,
+through the same code as the backend:
+
+    - build_development_settings checks the settings (host, port, database,
+      user, iam-token, sslmode verify-full, root certificate file),
+    - DsqlCredentialProvider signs a new 15 minute token for every connection
+      (botocore, locally; no own signing code),
+    - open_database_connection opens the connection with the hardened
+      arguments of get_postgres_connection.
+
+The runtime gate DSQL_RUNTIME_PROVIDER_ENABLED stays False: this tool gives
+the provider explicitly, which the database layer allows by design. It never
+uses the administrator token; the administrator steps are in
+docs/dsql/live/dsql_dev.sh.
+
+Run from the repository root, after docs/dsql/live/dsql_dev.sh bootstrap-db:
+
+    CARELOG_ENV=development CARELOG_DSQL_LIVE_APPROVED_CLUSTER=<cluster id> \\
+        .venv/bin/python -m devtools.dsql_live_smoke --cluster-id <cluster id> \\
+        --root-cert /absolute/path/AmazonRootCA1.pem --i-have-approval
+
+Nothing secret is printed: the output has check names, outcomes, SQLSTATE
+codes and counts only. The AWS credentials of the runtime role come from the
+AWS CLI (aws configure export-credentials) and stay in memory.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Mapping
+from datetime import datetime
+from datetime import timedelta
+from datetime import timezone
+from typing import NoReturn
+
+import psycopg
+
+from carelog.config.errors import ConfigurationError
+from carelog.config.errors import CredentialError
+from carelog.config.errors import DatabaseConnectionError
+from carelog.config.runtime_mode import MODE_DEVELOPMENT
+from carelog.config.runtime_mode import get_runtime_mode
+from carelog.database.database_settings import AUTH_MODE_IAM_TOKEN
+from carelog.database.database_settings import AUTH_MODE_SETTING
+from carelog.database.database_settings import DATABASE_SETTING
+from carelog.database.database_settings import DSQL_DATABASE
+from carelog.database.database_settings import DSQL_PORT
+from carelog.database.database_settings import ENGINE_DSQL
+from carelog.database.database_settings import ENGINE_SETTING
+from carelog.database.database_settings import HOST_SETTING
+from carelog.database.database_settings import PORT_SETTING
+from carelog.database.database_settings import PRODUCTION_SSLMODE
+from carelog.database.database_settings import SSLMODE_SETTING
+from carelog.database.database_settings import SSLROOTCERT_SETTING
+from carelog.database.database_settings import USER_SETTING
+from carelog.database.database_settings import build_development_settings
+from carelog.database.database_settings import get_dsql_endpoint_region
+from carelog.database.dsql_credentials import ACCESS_KEY_VARIABLE
+from carelog.database.dsql_credentials import SECRET_KEY_VARIABLE
+from carelog.database.dsql_credentials import SESSION_TOKEN_VARIABLE
+from carelog.database.dsql_credentials import TEMPORARY_ACCESS_KEY_PREFIX
+from carelog.database.dsql_credentials import create_dsql_credential_provider
+from carelog.database.postgres_connection import open_database_connection
+from carelog.database.workload_credentials import WorkloadCredential
+
+REGION = "eu-north-1"
+DEFAULT_RUNTIME_PROFILE = "sujuvast-dev-runtime"
+RUNTIME_ROLE_NAME = "sujuvast-dev-dsql-runtime"
+RUNTIME_DB_USER = "carelog_app"
+MIGRATOR_DB_USER = "carelog_migrator"
+SMOKE_TABLE = "live_smoke.smoke_items"
+
+APPROVED_CLUSTER_VARIABLE = "CARELOG_DSQL_LIVE_APPROVED_CLUSTER"
+PYTEST_VARIABLE = "PYTEST_CURRENT_TEST"
+
+# The AWS credentials are fetched again when they expire within this margin,
+# so every new connection is signed with valid credentials.
+CREDENTIAL_REFRESH_MARGIN = timedelta(minutes=5)
+AWS_CLI_TIMEOUT_SECONDS = 60
+
+# The fixed-token checks: a token that expires in EXPIRED_TOKEN_SECONDS is
+# used after EXPIRED_WAIT_SECONDS; a connection opened with a token that
+# expires in ACTIVE_TOKEN_SECONDS is used after ACTIVE_WAIT_SECONDS.
+EXPIRED_TOKEN_SECONDS = 1
+EXPIRED_WAIT_SECONDS = 5
+ACTIVE_TOKEN_SECONDS = 3
+ACTIVE_WAIT_SECONDS = 8
+# The claimed lifetime of a fixed token for the client-side check. The
+# server decides by the real expiry inside the signed token.
+FIXED_TOKEN_CLAIMED_LIFETIME = timedelta(minutes=5)
+
+OUTCOME_PASS = "PASS"
+OUTCOME_FAIL = "FAIL"
+OUTCOME_RECORDED = "RECORDED"
+OUTCOME_SKIPPED = "SKIPPED"
+OUTCOME_ERROR = "ERROR"
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_REFUSED = 2
+
+SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501"
+SQLSTATE_SERIALIZATION_FAILURE = "40001"
+SQLSTATE_CHECK_VIOLATION = "23514"
+SQLSTATE_NOT_NULL_VIOLATION = "23502"
+
+APPROVAL_ERROR = "refused: --i-have-approval is required"
+PYTEST_ERROR = "refused: the live smoke test never runs inside pytest"
+MODE_ERROR = "refused: CARELOG_ENV must be development"
+CLUSTER_ID_ERROR = "refused: the cluster id is not a valid Aurora DSQL cluster id"
+CLUSTER_APPROVAL_ERROR = (
+    "refused: " + APPROVED_CLUSTER_VARIABLE + " must equal --cluster-id"
+)
+IDENTITY_ERROR = "refused: the profile is not the runtime role " + RUNTIME_ROLE_NAME
+AWS_CLI_ERROR = "refused: the AWS CLI call failed (output hidden)"
+AWS_CREDENTIALS_ERROR = "refused: the AWS CLI returned unusable credentials"
+SECRET_CHANGE_ERROR = "credential holders cannot be changed"
+SECRET_COPY_ERROR = "credential holders cannot be pickled or copied"
+
+# Statements the runtime role must not be able to run. Each runs in its own
+# transaction, which is rolled back.
+FORBIDDEN_STATEMENTS = (
+    ("PRIV-01", "CREATE TABLE live_smoke.live_smoke_forbidden (id integer)"),
+    ("PRIV-02", "CREATE TABLE public.live_smoke_forbidden (id integer)"),
+    ("PRIV-03", "CREATE SCHEMA live_smoke_forbidden"),
+    ("PRIV-04", "DROP TABLE live_smoke.smoke_items"),
+    ("PRIV-05", "ALTER TABLE live_smoke.smoke_items ADD COLUMN forbidden integer"),
+    ("PRIV-06", "TRUNCATE live_smoke.smoke_items"),
+    ("PRIV-07", "GRANT SELECT ON live_smoke.smoke_items TO PUBLIC"),
+    ("PRIV-08", "SET ROLE " + MIGRATOR_DB_USER),
+    ("PRIV-09", "SET ROLE admin"),
+    (
+        "PRIV-10",
+        "AWS IAM GRANT "
+        + RUNTIME_DB_USER
+        + " TO 'arn:aws:iam::000000000000:role/live-smoke-forbidden'",
+    ),
+)
+
+
+class RefusedError(Exception):
+    """A gate refused the run. The message is fixed and holds no secret."""
+
+
+def run_aws_cli(arguments: list) -> str:
+    """Run the AWS CLI and return its standard output.
+
+    The output can hold credentials, so it is never printed, and a failure
+    raises a fixed error without the output.
+    """
+    command = ["aws"]
+    for argument in arguments:
+        command.append(argument)
+    command.append("--output")
+    command.append("json")
+
+    completed = None
+    try:
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=AWS_CLI_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        completed = None
+    if completed is None or completed.returncode != 0:
+        raise RefusedError(AWS_CLI_ERROR)
+    return completed.stdout
+
+
+def build_endpoint(cluster_id: str) -> str:
+    """Return the endpoint host of the cluster, checked like the settings."""
+    endpoint = cluster_id + ".dsql." + REGION + ".on.aws"
+    try:
+        get_dsql_endpoint_region(endpoint)
+    except ConfigurationError:
+        raise RefusedError(CLUSTER_ID_ERROR) from None
+    return endpoint
+
+
+def check_gates(args: argparse.Namespace, environ: Mapping) -> str:
+    """Return the checked endpoint, or raise RefusedError.
+
+    The run needs the approval flag, the same cluster id in the argument and
+    in the environment, the development mode, and no pytest.
+    """
+    if not args.i_have_approval:
+        raise RefusedError(APPROVAL_ERROR)
+    if environ.get(PYTEST_VARIABLE):
+        raise RefusedError(PYTEST_ERROR)
+
+    mode = None
+    try:
+        mode = get_runtime_mode(environ)
+    except ConfigurationError:
+        mode = None
+    if mode != MODE_DEVELOPMENT:
+        raise RefusedError(MODE_ERROR)
+
+    endpoint = build_endpoint(args.cluster_id)
+    if environ.get(APPROVED_CLUSTER_VARIABLE) != args.cluster_id:
+        raise RefusedError(CLUSTER_APPROVAL_ERROR)
+    return endpoint
+
+
+def check_runtime_identity(caller_identity_json: str) -> None:
+    """Refuse any identity other than a session of the runtime role.
+
+    The AWS account administrator role must never be the runtime identity.
+    """
+    try:
+        identity = json.loads(caller_identity_json)
+    except ValueError:
+        raise RefusedError(IDENTITY_ERROR) from None
+    if type(identity) is not dict:
+        raise RefusedError(IDENTITY_ERROR)
+
+    arn = identity.get("Arn")
+    if type(arn) is not str:
+        raise RefusedError(IDENTITY_ERROR)
+    parts = arn.split(":")
+    if len(parts) != 6 or parts[0] != "arn" or parts[2] != "sts":
+        raise RefusedError(IDENTITY_ERROR)
+    resource = parts[5].split("/")
+    if len(resource) != 3:
+        raise RefusedError(IDENTITY_ERROR)
+    if resource[0] != "assumed-role" or resource[1] != RUNTIME_ROLE_NAME:
+        raise RefusedError(IDENTITY_ERROR)
+
+
+def parse_exported_credentials(output: str) -> tuple:
+    """Return (values, expiration) from aws configure export-credentials.
+
+    values maps the three environment variable names of temporary
+    credentials to their values. Only temporary credentials are accepted.
+    """
+    try:
+        document = json.loads(output)
+    except ValueError:
+        raise RefusedError(AWS_CREDENTIALS_ERROR) from None
+    if type(document) is not dict:
+        raise RefusedError(AWS_CREDENTIALS_ERROR)
+
+    access_key_id = document.get("AccessKeyId")
+    secret_key = document.get("SecretAccessKey")
+    session_token = document.get("SessionToken")
+    expiration_text = document.get("Expiration")
+    for value in (access_key_id, secret_key, session_token, expiration_text):
+        if type(value) is not str or len(value) == 0:
+            raise RefusedError(AWS_CREDENTIALS_ERROR)
+    if not access_key_id.startswith(TEMPORARY_ACCESS_KEY_PREFIX):
+        raise RefusedError(AWS_CREDENTIALS_ERROR)
+
+    try:
+        expiration = datetime.fromisoformat(expiration_text)
+    except ValueError:
+        raise RefusedError(AWS_CREDENTIALS_ERROR) from None
+    if expiration.tzinfo is None:
+        raise RefusedError(AWS_CREDENTIALS_ERROR)
+
+    values = {
+        ACCESS_KEY_VARIABLE: access_key_id,
+        SECRET_KEY_VARIABLE: secret_key,
+        SESSION_TOKEN_VARIABLE: session_token,
+    }
+    return values, expiration
+
+
+class RuntimeRoleCredentials(Mapping):
+    """The temporary credentials of the runtime role, renewed when needed.
+
+    DsqlCredentialProvider reads the three values from this mapping instead
+    of the process environment. The access key id is read first for every
+    token, so the renewal happens only then, and the three values of one
+    token always belong together.
+    """
+
+    __slots__ = ("_profile", "_runner", "_clock", "_values", "_expiration")
+
+    def __init__(self, profile: str, runner=run_aws_cli, clock=None) -> None:
+        if clock is None:
+            clock = _utc_now
+        object.__setattr__(self, "_profile", profile)
+        object.__setattr__(self, "_runner", runner)
+        object.__setattr__(self, "_clock", clock)
+        object.__setattr__(self, "_values", {})
+        object.__setattr__(self, "_expiration", None)
+
+    def __setattr__(self, name: str, value: object) -> NoReturn:
+        raise AttributeError(SECRET_CHANGE_ERROR)
+
+    def __delattr__(self, name: str) -> NoReturn:
+        raise AttributeError(SECRET_CHANGE_ERROR)
+
+    def __repr__(self) -> str:
+        return "RuntimeRoleCredentials(<hidden>)"
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError(SECRET_COPY_ERROR)
+
+    def __getitem__(self, name: str) -> str:
+        if name == ACCESS_KEY_VARIABLE:
+            self._refresh_when_needed()
+        values = self._values
+        if name not in values:
+            raise KeyError(name)
+        return values[name]
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def _refresh_when_needed(self) -> None:
+        expiration = self._expiration
+        if expiration is not None:
+            if expiration - self._clock() > CREDENTIAL_REFRESH_MARGIN:
+                return
+        output = self._runner(
+            ["configure", "export-credentials", "--profile", self._profile, "--format", "process"]
+        )
+        values, new_expiration = parse_exported_credentials(output)
+        if new_expiration - self._clock() <= CREDENTIAL_REFRESH_MARGIN:
+            raise RefusedError(AWS_CREDENTIALS_ERROR)
+        object.__setattr__(self, "_values", values)
+        object.__setattr__(self, "_expiration", new_expiration)
+
+
+class FixedTokenProvider:
+    """Returns one given token, for the token expiry checks only.
+
+    The claimed expiry passes the client-side check, so the server alone
+    decides whether the real expiry inside the signed token is accepted.
+    """
+
+    __slots__ = ("_token",)
+
+    def __init__(self, token: str) -> None:
+        object.__setattr__(self, "_token", token)
+
+    def __setattr__(self, name: str, value: object) -> NoReturn:
+        raise AttributeError(SECRET_CHANGE_ERROR)
+
+    def __repr__(self) -> str:
+        return "FixedTokenProvider(<hidden>)"
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError(SECRET_COPY_ERROR)
+
+    def get_credential(self, now: datetime) -> WorkloadCredential:
+        return WorkloadCredential(
+            token=self._token, expires_at=now + FIXED_TOKEN_CLAIMED_LIFETIME
+        )
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def build_settings_config(endpoint: str, root_cert: str) -> dict:
+    """Return the settings mapping of the runtime role on the cluster."""
+    return {
+        ENGINE_SETTING: ENGINE_DSQL,
+        HOST_SETTING: endpoint,
+        PORT_SETTING: DSQL_PORT,
+        DATABASE_SETTING: DSQL_DATABASE,
+        USER_SETTING: RUNTIME_DB_USER,
+        AUTH_MODE_SETTING: AUTH_MODE_IAM_TOKEN,
+        SSLMODE_SETTING: PRODUCTION_SSLMODE,
+        SSLROOTCERT_SETTING: root_cert,
+    }
+
+
+def sign_short_token(endpoint: str, credentials: Mapping, seconds: int) -> str:
+    """Sign a runtime token that expires after the given seconds (botocore)."""
+    import botocore.session
+
+    session = botocore.session.Session()
+    client = session.create_client(
+        "dsql",
+        region_name=REGION,
+        aws_access_key_id=credentials[ACCESS_KEY_VARIABLE],
+        aws_secret_access_key=credentials[SECRET_KEY_VARIABLE],
+        aws_session_token=credentials[SESSION_TOKEN_VARIABLE],
+    )
+    return client.generate_db_connect_auth_token(
+        Hostname=endpoint, Region=REGION, ExpiresIn=seconds
+    )
+
+
+class SmokeRun:
+    """Holds the settings, the provider, the counters and the results."""
+
+    def __init__(self, settings, provider, endpoint, credentials) -> None:
+        self.settings = settings
+        self.provider = provider
+        self.endpoint = endpoint
+        self.credentials = credentials
+        self.connections = 0
+        self.statements = 0
+        self.results = []
+
+    def record(self, check_id: str, outcome: str, detail: str) -> None:
+        self.results.append((check_id, outcome, detail))
+        print(check_id + " " + outcome + " " + detail, flush=True)
+
+    def connect(self, provider=None, settings=None):
+        if provider is None:
+            provider = self.provider
+        if settings is None:
+            settings = self.settings
+        self.connections = self.connections + 1
+        return open_database_connection(settings, credential_provider=provider)
+
+    def execute(self, connection, sql: str, params=None):
+        self.statements = self.statements + 1
+        cursor = connection.cursor()
+        cursor.execute(sql, params)
+        return cursor
+
+
+def close_quietly(connection) -> None:
+    if connection is None:
+        return
+    try:
+        connection.close()
+    except Exception:
+        pass
+
+
+def rollback_quietly(connection) -> None:
+    try:
+        connection.rollback()
+    except Exception:
+        pass
+
+
+def check_connection(run: SmokeRun) -> None:
+    connection = None
+    try:
+        connection = run.connect()
+        row = run.execute(connection, "SELECT 1, current_user").fetchone()
+        connection.rollback()
+        ssl_in_use = connection.pgconn.ssl_in_use
+        protocol = connection.pgconn.ssl_attribute(b"protocol")
+        if protocol is None:
+            protocol = b"unknown"
+        detail = "tls=" + protocol.decode("ascii", "replace")
+        if row[0] == 1 and row[1] == RUNTIME_DB_USER and ssl_in_use:
+            run.record("CONN-01", OUTCOME_PASS, detail + " user=" + RUNTIME_DB_USER)
+        else:
+            run.record("CONN-01", OUTCOME_FAIL, detail + " unexpected user or no TLS")
+    finally:
+        close_quietly(connection)
+
+
+def check_wrong_root_certificate(run: SmokeRun, wrong_root_cert) -> None:
+    if wrong_root_cert is None:
+        run.record("TLS-02", OUTCOME_SKIPPED, "no --wrong-root-cert given")
+        return
+    config = build_settings_config(run.endpoint, wrong_root_cert)
+    settings = build_development_settings(config, os.environ, MODE_DEVELOPMENT)
+    connection = None
+    refused = False
+    try:
+        connection = run.connect(settings=settings)
+    except DatabaseConnectionError:
+        refused = True
+    finally:
+        close_quietly(connection)
+    if refused:
+        run.record("TLS-02", OUTCOME_PASS, "an unknown root certificate is refused")
+    else:
+        run.record("TLS-02", OUTCOME_FAIL, "connected with a wrong root certificate")
+
+
+def insert_rows(run: SmokeRun, connection, run_id, rows: list) -> list:
+    """Insert (organization_id, label) rows and return their ids in order."""
+    ids = []
+    for organization_id, label in rows:
+        cursor = run.execute(
+            connection,
+            "INSERT INTO live_smoke.smoke_items (run_id, organization_id, label) "
+            "VALUES (%s, %s, %s) RETURNING id",
+            (run_id, organization_id, label),
+        )
+        ids.append(cursor.fetchone()[0])
+    connection.commit()
+    return ids
+
+
+def check_crud_and_isolation(run: SmokeRun, run_id) -> None:
+    organization_a = uuid.uuid4()
+    organization_b = uuid.uuid4()
+    connection = None
+    try:
+        connection = run.connect()
+        rows = [
+            (organization_a, "smoke-a1"),
+            (organization_a, "smoke-a2"),
+            (organization_b, "smoke-b1"),
+        ]
+        ids = insert_rows(run, connection, run_id, rows)
+        run.record("CRUD-01", OUTCOME_PASS, "inserted=" + str(len(ids)))
+
+        cursor = run.execute(
+            connection,
+            "SELECT id FROM live_smoke.smoke_items WHERE run_id = %s AND organization_id = %s",
+            (run_id, organization_a),
+        )
+        visible = []
+        for row in cursor.fetchall():
+            visible.append(row[0])
+        connection.rollback()
+        if len(visible) == 2 and ids[2] not in visible:
+            run.record("ORG-01", OUTCOME_PASS, "organization A sees 2 of its rows only")
+        else:
+            run.record("ORG-01", OUTCOME_FAIL, "visible=" + str(len(visible)))
+
+        cursor = run.execute(
+            connection,
+            "UPDATE live_smoke.smoke_items SET label = %s, version = version + 1 "
+            "WHERE id = %s AND organization_id = %s AND version = 1",
+            ("smoke-a1-updated", ids[0], organization_a),
+        )
+        updated = cursor.rowcount
+        connection.commit()
+        row = run.execute(
+            connection,
+            "SELECT label, version FROM live_smoke.smoke_items WHERE id = %s",
+            (ids[0],),
+        ).fetchone()
+        connection.rollback()
+        if updated == 1 and row[0] == "smoke-a1-updated" and row[1] == 2:
+            run.record("CRUD-02", OUTCOME_PASS, "update with version check")
+        else:
+            run.record("CRUD-02", OUTCOME_FAIL, "updated=" + str(updated))
+
+        cursor = run.execute(
+            connection,
+            "UPDATE live_smoke.smoke_items SET label = %s "
+            "WHERE id = %s AND organization_id = %s",
+            ("smoke-cross-org", ids[2], organization_a),
+        )
+        cross_update = cursor.rowcount
+        cursor = run.execute(
+            connection,
+            "DELETE FROM live_smoke.smoke_items WHERE id = %s AND organization_id = %s",
+            (ids[2], organization_a),
+        )
+        cross_delete = cursor.rowcount
+        connection.commit()
+        row = run.execute(
+            connection,
+            "SELECT label FROM live_smoke.smoke_items WHERE id = %s",
+            (ids[2],),
+        ).fetchone()
+        connection.rollback()
+        if cross_update == 0 and cross_delete == 0 and row is not None and row[0] == "smoke-b1":
+            run.record("ORG-02", OUTCOME_PASS, "a write scoped to another organization changes nothing")
+        else:
+            run.record("ORG-02", OUTCOME_FAIL, "cross-organization write changed data")
+
+        cursor = run.execute(
+            connection,
+            "DELETE FROM live_smoke.smoke_items WHERE id = %s AND organization_id = %s",
+            (ids[1], organization_a),
+        )
+        deleted = cursor.rowcount
+        connection.commit()
+        if deleted == 1:
+            run.record("CRUD-03", OUTCOME_PASS, "delete")
+        else:
+            run.record("CRUD-03", OUTCOME_FAIL, "deleted=" + str(deleted))
+
+        check_constraint(run, connection, run_id, organization_a)
+    finally:
+        close_quietly(connection)
+
+
+def check_constraint(run: SmokeRun, connection, run_id, organization_id) -> None:
+    cases = (
+        ("CONS-01", (run_id, organization_id, ""), SQLSTATE_CHECK_VIOLATION),
+        ("CONS-02", (run_id, None, "smoke-null"), SQLSTATE_NOT_NULL_VIOLATION),
+    )
+    for check_id, params, expected in cases:
+        state = None
+        try:
+            run.execute(
+                connection,
+                "INSERT INTO live_smoke.smoke_items (run_id, organization_id, label) "
+                "VALUES (%s, %s, %s)",
+                params,
+            )
+            connection.commit()
+        except psycopg.Error as error:
+            state = error.sqlstate
+        rollback_quietly(connection)
+        if state == expected:
+            run.record(check_id, OUTCOME_PASS, "sqlstate=" + expected)
+        else:
+            run.record(check_id, OUTCOME_FAIL, "sqlstate=" + str(state))
+
+
+def check_forbidden_statements(run: SmokeRun) -> None:
+    connection = None
+    try:
+        connection = run.connect()
+        for check_id, sql in FORBIDDEN_STATEMENTS:
+            state = None
+            succeeded = False
+            try:
+                run.execute(connection, sql)
+                succeeded = True
+            except psycopg.Error as error:
+                state = error.sqlstate
+            rollback_quietly(connection)
+            if succeeded:
+                run.record(check_id, OUTCOME_FAIL, "the runtime role was allowed")
+            elif state == SQLSTATE_INSUFFICIENT_PRIVILEGE:
+                run.record(check_id, OUTCOME_PASS, "sqlstate=" + state)
+            else:
+                # Refused, but not with the privilege error: safe, recorded
+                # for review (for example 0A000, not supported by DSQL).
+                run.record(check_id, OUTCOME_RECORDED, "refused sqlstate=" + str(state))
+    finally:
+        close_quietly(connection)
+
+
+def check_optimistic_concurrency(run: SmokeRun, run_id) -> None:
+    organization_id = uuid.uuid4()
+    first = None
+    second = None
+    try:
+        first = run.connect()
+        second = run.connect()
+        ids = insert_rows(run, first, run_id, [(organization_id, "smoke-occ")])
+        row_id = ids[0]
+        update_sql = (
+            "UPDATE live_smoke.smoke_items SET version = version + 1, label = %s "
+            "WHERE id = %s AND organization_id = %s AND version = %s"
+        )
+        version = run.execute(
+            first, "SELECT version FROM live_smoke.smoke_items WHERE id = %s", (row_id,)
+        ).fetchone()[0]
+        run.execute(second, "SELECT version FROM live_smoke.smoke_items WHERE id = %s", (row_id,))
+        run.execute(first, update_sql, ("smoke-occ-first", row_id, organization_id, version))
+        run.execute(second, update_sql, ("smoke-occ-second", row_id, organization_id, version))
+        first.commit()
+
+        state = None
+        try:
+            second.commit()
+        except psycopg.Error as error:
+            state = error.sqlstate
+        rollback_quietly(second)
+        if state == SQLSTATE_SERIALIZATION_FAILURE:
+            run.record("OCC-01", OUTCOME_PASS, "second writer got sqlstate=40001")
+        else:
+            run.record("OCC-01", OUTCOME_FAIL, "second commit sqlstate=" + str(state))
+
+        # The retry reads the row again and repeats the guarded update in a
+        # new transaction; the version check makes it apply exactly once.
+        current = run.execute(
+            second, "SELECT version FROM live_smoke.smoke_items WHERE id = %s", (row_id,)
+        ).fetchone()[0]
+        cursor = run.execute(
+            second, update_sql, ("smoke-occ-retry", row_id, organization_id, current)
+        )
+        retried = cursor.rowcount
+        second.commit()
+        final = run.execute(
+            second, "SELECT version FROM live_smoke.smoke_items WHERE id = %s", (row_id,)
+        ).fetchone()[0]
+        second.rollback()
+        if retried == 1 and final == version + 2:
+            run.record("OCC-02", OUTCOME_PASS, "retry applied once")
+        else:
+            run.record("OCC-02", OUTCOME_FAIL, "retried=" + str(retried))
+    finally:
+        close_quietly(first)
+        close_quietly(second)
+
+
+def check_token_expiry(run: SmokeRun) -> None:
+    # Control: a normal connection works just before, so a refusal below is
+    # the expired token and not the network.
+    control = None
+    try:
+        control = run.connect()
+    finally:
+        close_quietly(control)
+
+    token = sign_short_token(run.endpoint, run.credentials, EXPIRED_TOKEN_SECONDS)
+    time.sleep(EXPIRED_WAIT_SECONDS)
+    connection = None
+    refused = False
+    try:
+        connection = run.connect(provider=FixedTokenProvider(token))
+    except DatabaseConnectionError:
+        refused = True
+    finally:
+        close_quietly(connection)
+    token = None
+    if refused:
+        run.record("TOKEN-01", OUTCOME_PASS, "an expired token is refused")
+    else:
+        run.record("TOKEN-01", OUTCOME_FAIL, "an expired token was accepted")
+
+    token = sign_short_token(run.endpoint, run.credentials, ACTIVE_TOKEN_SECONDS)
+    connection = None
+    try:
+        connection = run.connect(provider=FixedTokenProvider(token))
+        token = None
+        time.sleep(ACTIVE_WAIT_SECONDS)
+        still_open = False
+        try:
+            run.execute(connection, "SELECT 1").fetchone()
+            connection.rollback()
+            still_open = True
+        except psycopg.Error:
+            still_open = False
+        run.record(
+            "TOKEN-02",
+            OUTCOME_RECORDED,
+            "open connection after token expiry usable=" + str(still_open),
+        )
+    finally:
+        close_quietly(connection)
+
+
+def clean_up(run: SmokeRun, run_id) -> None:
+    connection = None
+    try:
+        connection = run.connect()
+        cursor = run.execute(
+            connection, "DELETE FROM live_smoke.smoke_items WHERE run_id = %s", (run_id,)
+        )
+        removed = cursor.rowcount
+        connection.commit()
+        run.record("CLEAN-01", OUTCOME_PASS, "removed=" + str(removed))
+    finally:
+        close_quietly(connection)
+
+
+def run_checks(run: SmokeRun, args: argparse.Namespace) -> None:
+    run_id = uuid.uuid4()
+    check_connection(run)
+    check_wrong_root_certificate(run, args.wrong_root_cert)
+    try:
+        check_crud_and_isolation(run, run_id)
+        check_forbidden_statements(run)
+        check_optimistic_concurrency(run, run_id)
+    finally:
+        clean_up(run, run_id)
+    if args.skip_token_checks:
+        run.record("TOKEN-01", OUTCOME_SKIPPED, "--skip-token-checks")
+    else:
+        check_token_expiry(run)
+
+
+def parse_arguments(argv: list) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Aurora DSQL development smoke test")
+    parser.add_argument("--cluster-id", required=True)
+    parser.add_argument("--root-cert", required=True)
+    parser.add_argument("--wrong-root-cert", default=None)
+    parser.add_argument("--runtime-profile", default=DEFAULT_RUNTIME_PROFILE)
+    parser.add_argument("--skip-token-checks", action="store_true")
+    parser.add_argument("--i-have-approval", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    args = parse_arguments(argv)
+
+    try:
+        endpoint = check_gates(args, os.environ)
+        check_runtime_identity(
+            run_aws_cli(["sts", "get-caller-identity", "--profile", args.runtime_profile])
+        )
+        config = build_settings_config(endpoint, args.root_cert)
+        settings = build_development_settings(config, os.environ, MODE_DEVELOPMENT)
+        credentials = RuntimeRoleCredentials(args.runtime_profile)
+        provider = create_dsql_credential_provider(endpoint, environ=credentials)
+    except (RefusedError, ConfigurationError, CredentialError) as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_REFUSED
+
+    run = SmokeRun(settings, provider, endpoint, credentials)
+    started = time.monotonic()
+    try:
+        run_checks(run, args)
+    except (RefusedError, ConfigurationError, CredentialError, DatabaseConnectionError) as error:
+        run.record("RUN", OUTCOME_ERROR, type(error).__name__ + ": " + str(error))
+    except psycopg.Error as error:
+        run.record("RUN", OUTCOME_ERROR, "sqlstate=" + str(error.sqlstate))
+
+    elapsed = int(time.monotonic() - started)
+    print(
+        "SUMMARY connections="
+        + str(run.connections)
+        + " statements="
+        + str(run.statements)
+        + " seconds="
+        + str(elapsed)
+        + " utc_end="
+        + _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+    for check_id, outcome, detail in run.results:
+        if outcome == OUTCOME_FAIL or outcome == OUTCOME_ERROR:
+            return EXIT_FAILED
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
