@@ -380,3 +380,36 @@ def test_validate_raises_when_schema_is_changed(receipt_cursor, statement):
 
     with pytest.raises(RuntimeError):
         v028_receipts.validate(receipt_cursor)
+
+
+def test_dsql_check_reconcile_with_postgres_catalog(migrated_cursor):
+    # B's R1: the reconcile of the DSQL CHECK steps against the text that
+    # PostgreSQL really prints (" NOT VALID" before VALIDATE). The DSQL
+    # statements run here without ASYNC, which PostgreSQL does not know.
+    from carelog.database import dsql_receipt_steps
+    from carelog.database.dsql_baseline import (
+        RECONCILE_ABSENT,
+        RECONCILE_PRESENT,
+    )
+
+    cursor = migrated_cursor
+    steps = {}
+    for step in dsql_receipt_steps.receipt_steps():
+        steps[step.name] = step
+
+    add_column = steps["receipt_add_expenses_revision"]
+    add_check = steps["receipt_add_chk_expenses_revision"]
+    validate_check = steps["receipt_validate_chk_expenses_revision"]
+
+    assert add_column.reconcile(cursor) == RECONCILE_ABSENT
+    cursor.execute(add_column.statement)
+    assert add_column.reconcile(cursor) == RECONCILE_PRESENT
+
+    assert add_check.reconcile(cursor) == RECONCILE_ABSENT
+    cursor.execute(add_check.statement)
+    assert add_check.reconcile(cursor) == RECONCILE_PRESENT
+    assert validate_check.reconcile(cursor) == RECONCILE_ABSENT
+
+    cursor.execute(validate_check.statement.replace("ALTER TABLE ASYNC ", "ALTER TABLE "))
+    assert add_check.reconcile(cursor) == RECONCILE_PRESENT
+    assert validate_check.reconcile(cursor) == RECONCILE_PRESENT

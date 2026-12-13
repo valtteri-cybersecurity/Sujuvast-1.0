@@ -184,21 +184,32 @@ def test_column_reconcile(rows, expected):
     assert cursor.executed == [("expenses", "client_id")]
 
 
+# pg_get_constraintdef as PostgreSQL prints it after ADD CONSTRAINT ...
+# NOT VALID, and after VALIDATE CONSTRAINT (B's R1)
 CHECK_PRINTED = "CHECK (((revision IS NULL) OR (revision >= 1)))"
+CHECK_PRINTED_NOT_VALID = CHECK_PRINTED + " NOT VALID"
 
 
 @pytest.mark.parametrize(
     "step_name, rows, expected",
     [
         ("receipt_add_chk_expenses_revision", [], RECONCILE_ABSENT),
-        ("receipt_add_chk_expenses_revision", [("c", CHECK_PRINTED, False)], RECONCILE_PRESENT),
+        # Right after its own DDL the add step matches
+        ("receipt_add_chk_expenses_revision",
+         [("c", CHECK_PRINTED_NOT_VALID, False)], RECONCILE_PRESENT),
         ("receipt_add_chk_expenses_revision", [("c", CHECK_PRINTED, True)], RECONCILE_PRESENT),
         ("receipt_add_chk_expenses_revision",
-         [("c", "CHECK ((revision >= 1))", False)], RECONCILE_DIFFERENT),
-        ("receipt_add_chk_expenses_revision", [("f", CHECK_PRINTED, False)], RECONCILE_DIFFERENT),
+         [("c", "CHECK ((revision >= 1)) NOT VALID", False)], RECONCILE_DIFFERENT),
+        ("receipt_add_chk_expenses_revision",
+         [("f", CHECK_PRINTED_NOT_VALID, False)], RECONCILE_DIFFERENT),
+        # The suffix must agree with convalidated
+        ("receipt_add_chk_expenses_revision",
+         [("c", CHECK_PRINTED_NOT_VALID, True)], RECONCILE_DIFFERENT),
+        ("receipt_add_chk_expenses_revision", [("c", CHECK_PRINTED, False)], RECONCILE_DIFFERENT),
         ("receipt_validate_chk_expenses_revision", [], RECONCILE_DIFFERENT),
+        # Before VALIDATE (also a rerun after an interrupted validate): absent
         ("receipt_validate_chk_expenses_revision",
-         [("c", CHECK_PRINTED, False)], RECONCILE_ABSENT),
+         [("c", CHECK_PRINTED_NOT_VALID, False)], RECONCILE_ABSENT),
         ("receipt_validate_chk_expenses_revision",
          [("c", CHECK_PRINTED, True)], RECONCILE_PRESENT),
     ],

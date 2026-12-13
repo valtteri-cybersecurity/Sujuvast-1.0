@@ -216,6 +216,8 @@ COLUMN_QUERY = """
       AND NOT a.attisdropped
 """
 
+NOT_VALID_SUFFIX = " NOT VALID"
+
 CHECK_QUERY = """
     SELECT c.contype::text, pg_get_constraintdef(c.oid), c.convalidated
     FROM pg_constraint AS c
@@ -261,9 +263,22 @@ def make_check_reconciler(table, name, printed_condition, require_validated):
         if len(rows) != 1:
             return RECONCILE_DIFFERENT
         row = rows[0]
-        if row[0] != "c" or normalize_check_condition(row[1]) != expected:
+        if row[0] != "c" or type(row[1]) is not str or type(row[2]) is not bool:
             return RECONCILE_DIFFERENT
-        if require_validated and row[2] is not True:
+        definition = row[1]
+        validated = row[2]
+        # pg_get_constraintdef ends the text of a constraint that is not yet
+        # validated with " NOT VALID". The state comes from convalidated;
+        # the suffix must agree with it and is not part of the condition.
+        if definition.endswith(NOT_VALID_SUFFIX):
+            if validated:
+                return RECONCILE_DIFFERENT
+            definition = definition[:len(definition) - len(NOT_VALID_SUFFIX)]
+        elif not validated:
+            return RECONCILE_DIFFERENT
+        if normalize_check_condition(definition) != expected:
+            return RECONCILE_DIFFERENT
+        if require_validated and not validated:
             return RECONCILE_ABSENT
         return RECONCILE_PRESENT
 

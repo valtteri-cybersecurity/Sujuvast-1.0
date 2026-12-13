@@ -41,6 +41,8 @@ FORBIDDEN_RUNTIME_MODULES = (
     "carelog.database.dsql_admin_connection",
     "carelog.database.dsql_baseline",
     "carelog.database.dsql_role_lockdown",
+    # RECEIPT-02: the receipt baseline steps (operator path only)
+    "carelog.database.dsql_receipt_steps",
 )
 
 # The administrator signer of botocore and its IAM action. The runtime signs
