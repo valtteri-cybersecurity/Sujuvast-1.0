@@ -11,9 +11,13 @@ rows in the same order and cannot deadlock each other. Every counter is a
 conditional single statement, so two concurrent transactions cannot take a
 counter above its limit even when they start at the same moment. If a counter
 is full, or no slot is free, the transaction is rolled back and nothing stays
-counted. The slot is taken with FOR UPDATE SKIP LOCKED, so two transactions
-never take the same slot. At most one counter row exists per bucket (a unique
-bucket id) and the slots are fixed rows, so the state is bounded.
+counted. The slot is taken with a conditional UPDATE of a randomly chosen
+free slot that checks again that the slot is free (F32, no SKIP LOCKED), so two
+transactions never take the same slot: on PostgreSQL the second waits for the
+first (bounded by the lock timeout) and then finds the slot taken, on Aurora
+DSQL one of them gets a certain rollback at commit (40001). At most one counter
+row exists per bucket (a unique bucket id) and the slots are fixed rows, so the
+state is bounded.
 
 Failures. A definite rollback (SQLSTATE 40001 serialization failure or 40P01
 deadlock) is a StoreConflictError: nothing was written and the limiter may

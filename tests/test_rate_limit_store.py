@@ -1894,10 +1894,12 @@ def test_release_after_a_takeover_never_frees_the_new_holder(rl_env):
 
 def test_reservation_during_an_open_release_is_refused_and_succeeds_after_it(rl_env):
     # Order 2: the release of the old lease locks the slot row first and its
-    # transaction stays open. SKIP LOCKED makes the concurrent reservation
-    # skip that row, so it is refused as capacity_full and writes nothing.
-    # After the release is committed the same reservation must succeed.
+    # transaction stays open. The concurrent reservation (F32, no SKIP LOCKED)
+    # waits for that row at most its lock timeout and is then refused as
+    # unavailable: it writes nothing and takes no slot (fail closed). After
+    # the release is committed the same reservation must succeed.
     store = make_store(rl_env)
+    fast_store = make_store(rl_env, lock_timeout_ms=100)
     late = NOW + timedelta(seconds=31)
     old_account = make_counter("order2-old", policy.DIMENSION_ACCOUNT, 100, END_OF_HOUR)
     new_account = make_counter("order2-new", policy.DIMENSION_ACCOUNT, 100, END_OF_HOUR)
@@ -1910,8 +1912,11 @@ def test_reservation_during_an_open_release_is_refused_and_succeeds_after_it(rl_
         with releaser.cursor() as releaser_cursor:
             assert release_capacity_slot(releaser_cursor, POOL, old.lease_id) is True
 
-            refused = store.reserve(new)
-            assert refused.kind == STORE_CAPACITY_FULL
+            started = time.monotonic()
+            refused = error_of(fast_store.reserve, new)
+            elapsed = time.monotonic() - started
+            assert isinstance(refused, StoreUnavailableError)
+            assert elapsed < RACE_TIMEOUT_SECONDS
             assert read_count(rl_env.cursor, new_account.bucket_id) == 0
             assert read_leases(rl_env.cursor, POOL) == [old.lease_id]
 
