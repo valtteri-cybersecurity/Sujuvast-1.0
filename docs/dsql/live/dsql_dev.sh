@@ -26,6 +26,9 @@
 # written to a file or given as a command line argument. Never use "bash -x".
 
 set -euo pipefail
+case $- in
+  *x*) printf 'STOP: never run this script with bash -x (it would print tokens)\n' >&2; exit 2 ;;
+esac
 umask 077
 
 REGION="eu-north-1"
@@ -262,13 +265,60 @@ try_sql() {
   fi
 }
 
+# Reads get-event-selectors output on stdin; exit 0 when management events of
+# both kinds are logged and KMS events are not excluded (agent C, R1).
+SELECTOR_CHECK='
+import json
+import sys
+
+data = json.load(sys.stdin)
+accepted = False
+for selector in data.get("EventSelectors") or []:
+    if selector.get("IncludeManagementEvents") is True and selector.get("ReadWriteType") == "All":
+        excluded = selector.get("ExcludeManagementEventSources") or []
+        if "kms.amazonaws.com" not in excluded:
+            accepted = True
+for selector in data.get("AdvancedEventSelectors") or []:
+    management = False
+    narrowed = False
+    for field in selector.get("FieldSelectors") or []:
+        name = field.get("Field")
+        if name == "eventCategory":
+            if field.get("Equals") == ["Management"]:
+                management = True
+        else:
+            # readOnly, eventSource or any other filter narrows the events.
+            narrowed = True
+    if management and not narrowed:
+        accepted = True
+if accepted:
+    sys.exit(0)
+sys.exit(1)
+'
+
+trail_ready() {
+  # Prints the ARN of a suitable trail and returns 0, or returns 1.
+  local arns arn logging
+  arns="$(aws_admin cloudtrail describe-trails --no-include-shadow-trails \
+    --query 'trailList[?IsMultiRegionTrail].TrailARN' --output text)"
+  for arn in ${arns}; do
+    logging="$(aws_admin cloudtrail get-trail-status --name "${arn}" --query IsLogging --output text)"
+    if [ "${logging}" != "True" ]; then continue; fi
+    if aws_admin cloudtrail get-event-selectors --trail-name "${arn}" --output json \
+        | python3 -I -c "${SELECTOR_CHECK}"; then
+      printf '%s' "${arn}"
+      return 0
+    fi
+  done
+  return 1
+}
+
 require_trail() {
-  # Agent C: a management-event trail must exist before any change or test
-  # that is more than the read-only connect-check.
-  local trails
-  trails="$(aws_admin cloudtrail describe-trails --query 'length(trailList)' --output text)"
-  if [ "${trails}" = "0" ]; then
-    fail "no CloudTrail trail: run create-trail (owner approval) first"
+  # Agent C (R1): before anything beyond the read-only connect-check there must
+  # be a logging, multi-Region trail of this Region with all management events
+  # (read and write) and no KMS exclusion. A stopped or shadow trail is not enough.
+  if ! trail_ready >/dev/null; then
+    fail "no logging multi-Region management-event trail: run create-trail (owner approval) first"
   fi
 }
 
@@ -308,7 +358,13 @@ cmd_connect_check() {
     exit 1
   fi
   result "TLS-INFO" "info" "$(printf '%s\n' "${output}" | grep -o 'SSL connection.*' | head -1)"
-  result "TRAILS" "info" "$(aws_admin cloudtrail describe-trails --query 'length(trailList)' --output text) trail(s); bootstrap needs at least 1"
+  local trail
+  if trail="$(trail_ready)"; then
+    result "TRAIL" "PASS" "${trail}"
+  else
+    result "TRAIL" "MISSING" "no suitable trail; only connect-check may run (create-trail)"
+  fi
+  result "UTC" "info" "$(date -u +%Y-%m-%dT%H:%M:%SZ) (record this time: CloudTrail event history)"
 }
 
 # ---------------------------------------------------------------- inventory

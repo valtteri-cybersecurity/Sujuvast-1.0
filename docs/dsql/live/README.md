@@ -95,8 +95,10 @@ and are used only for bootstrap, access checks and rollback; runtime and migrato
 tokens come from 15-minute `sts assume-role` credentials passed to one `aws` child
 process through its environment (nothing is written to `~/.aws/cli/cache`, no
 profile is needed); TLS `verify-full` with Amazon Root CA 1 pinned by SHA-256;
-the first step is read-only (`connect-check`: SELECT 1 and `\conninfo`); every
-step beyond it needs a CloudTrail trail (`require_trail`); no token is typed,
+the first step is read-only (`connect-check`: SELECT 1 and `\conninfo`; it may run
+before a trail exists and prints its UTC time for the event history); every
+step beyond it needs a logging, multi-Region trail with all management events and
+no KMS exclusion (`require_trail`, agent C R1); `bash -x` is refused (R2); no token is typed,
 so the shell history holds none. The uploaded file is checked by its SHA-256.
 
 ## 6. Procedure in CloudShell (owner)
@@ -123,7 +125,8 @@ Every step is idempotent; the mutating ones change nothing without `--apply`.
 **Backend tests in the future without local 5432** (agent B's plan, needs the
 owner's approval of CI files): a GitHub Actions workflow with `workflow_dispatch`
 only, a GitHub Environment `dsql-dev` with the owner as required reviewer, OIDC
-trust limited to `repo:valtteri-cybersecurity/CareLog:environment:dsql-dev` and
+trust limited with `StringEquals` (never `StringLike` wildcards, agent C R3) to the
+exact subject `repo:valtteri-cybersecurity/CareLog:environment:dsql-dev` and the
 audience `sts.amazonaws.com`, assuming only `sujuvast-dev-dsql-runtime`; one run
 at a time, 15 minute timeout, hash-pinned actions, no artifacts; it runs
 `devtools/dsql_live_smoke.py` outside pytest. Hosted runners have outgoing 5432.
@@ -149,6 +152,15 @@ eu-north-1 prices of `infra/cost/cost_model.py` and adds Aurora DSQL and KMS
 $8 per 1M DPU and $0.33 per GB-month (US East; eu-north-1 not listed); KMS $1 per
 key, +$1 for each of the first two rotations, 20,000 requests free, then $3 per
 million. The DPU per request (5) is an estimate until `smoke-sql` + `dpu` measure it.
+
+Network options (agent C): **option A** (Lambda in a VPC, interface endpoints for
+KMS, SES and DSQL, key policies on `aws:SourceVpce`) is the recommended and
+approved plan: +$23.0 a month with one AZ, +$46.0 with two. If the runtime reads
+SSM Parameter Store or Secrets Manager, one more endpoint per AZ (+$7.67 each).
+**Option B** (no VPC, $0) is WEAKER: stolen runtime credentials work from anywhere
+until they expire. It is not a recommendation and needs the owner's explicit risk
+acceptance; the cheapest option is not the recommended one. Staging brings its own
+four KMS keys (+$4) when it is created.
 
 Development stays near $0: the cluster is idle at 0 DPU, the dev keyring is local
 (no KMS key), CloudShell and IAM are free, the trail's S3 storage is cents.
