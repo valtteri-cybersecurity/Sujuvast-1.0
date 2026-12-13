@@ -160,6 +160,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # Agent B's smoke tool runs on Python 3.12 with the hash-locked live tool
+      # dependencies (devtools/requirements-dsql-live.txt); no credential is
+      # present in these two steps.
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the hash-locked live tool dependencies
+        env:
+          PIP_INDEX_URL: https://pypi.org/simple
+        run: >-
+          python -m pip install --require-hashes --no-deps --only-binary=:all:
+          -r devtools/requirements-dsql-live.txt
+
       # One step: the OIDC token file and the short credentials exist only in
       # this step's processes; nothing goes to the job environment file, arguments or logs.
       - name: Runtime checks (OIDC, identity, IAM token, verify-full)
@@ -212,8 +227,25 @@ jobs:
             *) echo "RT-CONNECT  FAIL     unexpected answer"; exit 1 ;;
           esac
           printf '%s\n' "commit ${GITHUB_SHA}" "IDENTITY PASS" "RT-CONNECT PASS" > results/dsql-runtime.txt
-          # Agent B's smoke tool (devtools/dsql_live_smoke.py) joins here with a CI
-          # mode that reads the three credential variables of this step only.
+          # Agent B's smoke tool (devtools/dsql_live_smoke.py --ci), security layer
+          # conditions: the runtime role's temporary credentials are exported
+          # only inside the subshell below, so they never reach the job
+          # environment or the rest of this step and end with the subshell;
+          # nothing is traced or printed; the tool accepts only the session
+          # gh-dsql-<run_id> of the runtime role; its output goes only to
+          # results/, which the next step scans.
+          smoke_rc=0
+          (
+            eval "$(aws configure export-credentials --format env)"
+            CARELOG_ENV=development CARELOG_DSQL_LIVE_APPROVED_CLUSTER="${CLUSTER_ID}" \
+              exec python -E -s -m devtools.dsql_live_smoke --ci --cluster-id "${CLUSTER_ID}" \
+              --root-cert "${cert}" --i-have-approval
+          ) > results/dsql-smoke.txt 2>&1 || smoke_rc=$?
+          if [ "${smoke_rc}" -eq 0 ]; then
+            echo "SMOKE       PASS     results/dsql-smoke.txt"
+          else
+            echo "SMOKE       FAIL     exit ${smoke_rc}, results/dsql-smoke.txt"; exit 1
+          fi
 
       # Agent C P2: fail closed before any upload if a credential could be in the results.
       - name: Scan the results for credential material

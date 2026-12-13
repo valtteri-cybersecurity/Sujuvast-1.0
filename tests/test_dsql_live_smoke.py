@@ -291,3 +291,122 @@ def test_main_refuses_without_approval_before_any_aws_call(monkeypatch):
     )
 
     assert exit_code == dsql_live_smoke.EXIT_REFUSED
+
+
+# CI mode (DSQL-AUTO-01, security layer conditions): the GitHub Actions step
+# exports the runtime role's temporary credentials for its own processes;
+# the tool takes exactly those, never a profile, and accepts only this run's
+# role session.
+
+RUN_ID = "1234567890"
+CI_SESSION = "gh-dsql-" + RUN_ID
+CI_ARN = "arn:aws:sts::123456789012:assumed-role/sujuvast-dev-dsql-runtime/" + CI_SESSION
+
+
+def ci_environ(**changes):
+    values = {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_RUN_ID": RUN_ID,
+        "AWS_ACCESS_KEY_ID": "ASIAEXAMPLEEXAMPLE",
+        "AWS_SECRET_ACCESS_KEY": "ci-secret-value",
+        "AWS_SESSION_TOKEN": "ci-session-token-value",
+        "AWS_CREDENTIAL_EXPIRATION": "2026-12-13T23:00:00+00:00",
+    }
+    for name in changes:
+        if changes[name] is None:
+            values.pop(name, None)
+        else:
+            values[name] = changes[name]
+    return values
+
+
+def ci_clock():
+    return datetime(2026, 12, 13, 22, 0, tzinfo=timezone.utc)
+
+
+def test_ci_mode_gives_the_session_name_of_the_run():
+    assert dsql_live_smoke.check_ci_environment(ci_environ()) == CI_SESSION
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"GITHUB_ACTIONS": None},
+        {"GITHUB_ACTIONS": "false"},
+        {"GITHUB_RUN_ID": None},
+        {"GITHUB_RUN_ID": ""},
+        {"GITHUB_RUN_ID": "12a"},
+        {"GITHUB_RUN_ID": "1" * 21},
+        {"AWS_PROFILE": "sujuvast-dev-runtime"},
+    ],
+)
+def test_ci_mode_is_refused_outside_its_workflow_step(changes):
+    with pytest.raises(RefusedError):
+        dsql_live_smoke.check_ci_environment(ci_environ(**changes))
+
+
+def test_ci_identity_must_be_this_runs_session_of_the_runtime_role():
+    dsql_live_smoke.check_runtime_identity(identity(CI_ARN), CI_SESSION)
+
+    other_run = CI_ARN.replace(CI_SESSION, "gh-dsql-999")
+    with pytest.raises(RefusedError):
+        dsql_live_smoke.check_runtime_identity(identity(other_run), CI_SESSION)
+    local_session = CI_ARN.replace(CI_SESSION, "operator")
+    with pytest.raises(RefusedError):
+        dsql_live_smoke.check_runtime_identity(identity(local_session), CI_SESSION)
+
+
+def test_step_credentials_are_taken_once_and_hidden():
+    credentials = dsql_live_smoke.StepCredentials(ci_environ(), clock=ci_clock)
+
+    assert credentials["AWS_ACCESS_KEY_ID"] == "ASIAEXAMPLEEXAMPLE"
+    assert sorted(credentials) == [
+        "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+    ]
+    assert "ci-secret-value" not in repr(credentials)
+    with pytest.raises(TypeError):
+        pickle.dumps(credentials)
+    with pytest.raises(AttributeError):
+        credentials._values = {}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"AWS_ACCESS_KEY_ID": None},
+        {"AWS_SECRET_ACCESS_KEY": ""},
+        {"AWS_SESSION_TOKEN": None},
+        {"AWS_ACCESS_KEY_ID": "AKIAEXAMPLEEXAMPLE"},
+        {"AWS_CREDENTIAL_EXPIRATION": None},
+        {"AWS_CREDENTIAL_EXPIRATION": "not a time"},
+        {"AWS_CREDENTIAL_EXPIRATION": "2026-12-13T23:00:00"},
+        {"AWS_CREDENTIAL_EXPIRATION": "2026-12-13T22:04:00+00:00"},
+    ],
+)
+def test_unusable_step_credentials_are_refused(changes):
+    with pytest.raises(RefusedError):
+        dsql_live_smoke.StepCredentials(ci_environ(**changes), clock=ci_clock)
+
+
+def test_ci_main_never_asks_for_a_profile(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_aws(arguments):
+        calls.append(arguments)
+        return json.dumps({"Arn": CI_ARN})
+
+    environ = make_environ()
+    for name, value in ci_environ(AWS_CREDENTIAL_EXPIRATION="2999-01-01T00:00:00+00:00").items():
+        environ[name] = value
+    monkeypatch.setattr(dsql_live_smoke, "run_aws_cli", fake_aws)
+    monkeypatch.setattr(dsql_live_smoke.os, "environ", environ)
+
+    # The root certificate does not exist, so the settings refuse the run
+    # after the identity check: no connection is made.
+    result = dsql_live_smoke.main(
+        ["--cluster-id", CLUSTER_ID, "--root-cert", str(tmp_path / "missing.pem"),
+         "--i-have-approval", "--ci"]
+    )
+
+    assert result == dsql_live_smoke.EXIT_REFUSED
+    assert calls == [["sts", "get-caller-identity"]]

@@ -78,6 +78,16 @@ MIGRATOR_DB_USER = "carelog_migrator"
 SMOKE_TABLE = "live_smoke.smoke_items"
 
 APPROVED_CLUSTER_VARIABLE = "CARELOG_DSQL_LIVE_APPROVED_CLUSTER"
+# CI mode (GitHub Actions, DSQL-AUTO-01): the workflow step exports the
+# temporary credentials of the runtime role into these variables of its own
+# processes only (aws configure export-credentials --format env), and the
+# role session is named after the run.
+GITHUB_ACTIONS_VARIABLE = "GITHUB_ACTIONS"
+RUN_ID_VARIABLE = "GITHUB_RUN_ID"
+AWS_PROFILE_VARIABLE = "AWS_PROFILE"
+EXPIRATION_VARIABLE = "AWS_CREDENTIAL_EXPIRATION"
+CI_SESSION_PREFIX = "gh-dsql-"
+MAX_RUN_ID_LENGTH = 20
 PYTEST_VARIABLE = "PYTEST_CURRENT_TEST"
 
 # The AWS credentials are fetched again when they expire within this margin,
@@ -119,6 +129,9 @@ CLUSTER_APPROVAL_ERROR = (
     "refused: " + APPROVED_CLUSTER_VARIABLE + " must equal --cluster-id"
 )
 IDENTITY_ERROR = "refused: the profile is not the runtime role " + RUNTIME_ROLE_NAME
+CI_ENVIRONMENT_ERROR = "refused: --ci runs only in GitHub Actions"
+CI_RUN_ID_ERROR = "refused: GITHUB_RUN_ID is missing or not a number"
+CI_PROFILE_ERROR = "refused: --ci takes the credentials of the step, not a profile"
 AWS_CLI_ERROR = "refused: the AWS CLI call failed (output hidden)"
 AWS_CREDENTIALS_ERROR = "refused: the AWS CLI returned unusable credentials"
 SECRET_CHANGE_ERROR = "credential holders cannot be changed"
@@ -212,10 +225,11 @@ def check_gates(args: argparse.Namespace, environ: Mapping) -> str:
     return endpoint
 
 
-def check_runtime_identity(caller_identity_json: str) -> None:
+def check_runtime_identity(caller_identity_json: str, session_name=None) -> None:
     """Refuse any identity other than a session of the runtime role.
 
     The AWS account administrator role must never be the runtime identity.
+    session_name, when given, must be the exact role session name.
     """
     try:
         identity = json.loads(caller_identity_json)
@@ -234,6 +248,8 @@ def check_runtime_identity(caller_identity_json: str) -> None:
     if len(resource) != 3:
         raise RefusedError(IDENTITY_ERROR)
     if resource[0] != "assumed-role" or resource[1] != RUNTIME_ROLE_NAME:
+        raise RefusedError(IDENTITY_ERROR)
+    if session_name is not None and resource[2] != session_name:
         raise RefusedError(IDENTITY_ERROR)
 
 
@@ -273,6 +289,80 @@ def parse_exported_credentials(output: str) -> tuple:
         SESSION_TOKEN_VARIABLE: session_token,
     }
     return values, expiration
+
+
+def check_ci_environment(environ: Mapping) -> str:
+    """Return the exact role session name of this CI run, or raise RefusedError.
+
+    --ci is for the runtime step of the GitHub Actions workflow only: the
+    credentials come from that step, never from a profile.
+    """
+    if environ.get(GITHUB_ACTIONS_VARIABLE) != "true":
+        raise RefusedError(CI_ENVIRONMENT_ERROR)
+    if environ.get(AWS_PROFILE_VARIABLE):
+        raise RefusedError(CI_PROFILE_ERROR)
+    run_id = environ.get(RUN_ID_VARIABLE)
+    if type(run_id) is not str or len(run_id) == 0 or len(run_id) > MAX_RUN_ID_LENGTH:
+        raise RefusedError(CI_RUN_ID_ERROR)
+    for character in run_id:
+        if character not in "0123456789":
+            raise RefusedError(CI_RUN_ID_ERROR)
+    return CI_SESSION_PREFIX + run_id
+
+
+class StepCredentials(Mapping):
+    """The temporary credentials that the CI step exported, read once.
+
+    Only the three credential variables are kept. They must be temporary
+    (ASIA) and stay valid for more than CREDENTIAL_REFRESH_MARGIN; there is
+    no renewal in CI, because the run is shorter than the role session.
+    """
+
+    __slots__ = ("_values",)
+
+    def __init__(self, environ: Mapping, clock=None) -> None:
+        if clock is None:
+            clock = _utc_now
+        values = {}
+        for name in (ACCESS_KEY_VARIABLE, SECRET_KEY_VARIABLE, SESSION_TOKEN_VARIABLE):
+            value = environ.get(name)
+            if type(value) is not str or len(value) == 0:
+                raise RefusedError(AWS_CREDENTIALS_ERROR)
+            values[name] = value
+        if not values[ACCESS_KEY_VARIABLE].startswith(TEMPORARY_ACCESS_KEY_PREFIX):
+            raise RefusedError(AWS_CREDENTIALS_ERROR)
+
+        expiration = None
+        try:
+            expiration = datetime.fromisoformat(environ.get(EXPIRATION_VARIABLE, ""))
+        except (TypeError, ValueError):
+            expiration = None
+        if expiration is None or expiration.tzinfo is None:
+            raise RefusedError(AWS_CREDENTIALS_ERROR)
+        if expiration - clock() <= CREDENTIAL_REFRESH_MARGIN:
+            raise RefusedError(AWS_CREDENTIALS_ERROR)
+        object.__setattr__(self, "_values", values)
+
+    def __setattr__(self, name: str, value: object) -> NoReturn:
+        raise AttributeError(SECRET_CHANGE_ERROR)
+
+    def __delattr__(self, name: str) -> NoReturn:
+        raise AttributeError(SECRET_CHANGE_ERROR)
+
+    def __repr__(self) -> str:
+        return "StepCredentials(<hidden>)"
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError(SECRET_COPY_ERROR)
+
+    def __getitem__(self, name: str) -> str:
+        return self._values[name]
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
 
 
 class RuntimeRoleCredentials(Mapping):
@@ -777,6 +867,11 @@ def parse_arguments(argv: list) -> argparse.Namespace:
     parser.add_argument("--runtime-profile", default=DEFAULT_RUNTIME_PROFILE)
     parser.add_argument("--skip-token-checks", action="store_true")
     parser.add_argument("--i-have-approval", action="store_true")
+    parser.add_argument(
+        "--ci",
+        action="store_true",
+        help="GitHub Actions runtime step: credentials of the step, no profile",
+    )
     return parser.parse_args(argv)
 
 
@@ -787,12 +882,21 @@ def main(argv=None) -> int:
 
     try:
         endpoint = check_gates(args, os.environ)
-        check_runtime_identity(
-            run_aws_cli(["sts", "get-caller-identity", "--profile", args.runtime_profile])
-        )
+        if args.ci:
+            # The step's own credentials; the identity must be this run's
+            # session of the runtime role.
+            session_name = check_ci_environment(os.environ)
+            credentials = StepCredentials(os.environ)
+            check_runtime_identity(
+                run_aws_cli(["sts", "get-caller-identity"]), session_name
+            )
+        else:
+            check_runtime_identity(
+                run_aws_cli(["sts", "get-caller-identity", "--profile", args.runtime_profile])
+            )
+            credentials = RuntimeRoleCredentials(args.runtime_profile)
         config = build_settings_config(endpoint, args.root_cert)
         settings = build_development_settings(config, os.environ, MODE_DEVELOPMENT)
-        credentials = RuntimeRoleCredentials(args.runtime_profile)
         provider = create_dsql_credential_provider(endpoint, environ=credentials)
     except (RefusedError, ConfigurationError, CredentialError) as error:
         print(str(error), file=sys.stderr)
