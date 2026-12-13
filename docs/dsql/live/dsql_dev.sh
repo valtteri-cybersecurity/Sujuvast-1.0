@@ -14,7 +14,8 @@
 #   bootstrap-iam      IAM boundary, runtime and migrator roles (--apply)
 #   bootstrap-db       database roles, IAM mappings, synthetic schema (--apply)
 #   access-checks      IAM and privilege negative tests (--apply; restores itself)
-#   smoke-sql          runtime role: CRUD, organization scope, privileges, token expiry
+#   smoke-sql          runtime role: CRUD, organization scope, privileges, OCC, token expiry
+#   dev-suite          all of connect-check .. smoke-sql in one run, results to a file (--apply)
 #   dpu                TotalDPU of the cluster from CloudWatch (free API)
 #   rollback           remove everything bootstrap made, with a catalog proof (--apply)
 #   create-trail       management-event CloudTrail trail + private S3 bucket (--apply)
@@ -678,6 +679,37 @@ cmd_smoke_sql() {
   out="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "DELETE FROM ${table} WHERE id = '${a2}' AND organization_id = '${org_a}' RETURNING id")"
   if [ "${out}" = "${a2}" ]; then result "CRUD-03" "PASS" "delete"; else result "CRUD-03" "FAIL" "delete"; fi
 
+  # OCC: two writers on one row. The first session keeps its transaction open
+  # while the second commits; DSQL must refuse the later commit with 40001.
+  local occ_dir occ_pid first_out second_out version
+  occ_dir="$(mktemp -d)"
+  {
+    printf 'BEGIN;\n'
+    printf "UPDATE %s SET version = version + 1 WHERE id = '%s' AND organization_id = '%s' AND version = 2;\n" "${table}" "${a1}" "${org_a}"
+    sleep 4
+    printf 'COMMIT;\n'
+  } | PGPASSWORD="${token}" psql "$(conninfo "${RUNTIME_DB_ROLE}")" "${PSQL_OPTIONS[@]}" >"${occ_dir}/first" 2>&1 &
+  occ_pid=$!
+  sleep 1
+  second_out="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${table} SET version = version + 1 WHERE id = '${a1}' AND organization_id = '${org_a}' AND version = 2")"
+  wait "${occ_pid}" || true
+  first_out="$(tail -1 "${occ_dir}/first" | cut -c1-90)"
+  rm -rf "${occ_dir}"
+  case "${first_out}" in
+    *40001*)
+      if [ "${second_out}" = "OK" ]; then
+        result "OCC-01" "PASS" "the later commit got 40001"
+      else
+        result "OCC-01" "FAIL" "second writer: ${second_out}"
+      fi
+      ;;
+    *) result "OCC-01" "FAIL" "first writer: ${first_out:-committed}; second: ${second_out}" ;;
+  esac
+  # The retry reads the row again and repeats the guarded update once.
+  version="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "SELECT version FROM ${table} WHERE id = '${a1}'")"
+  out="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${table} SET version = version + 1 WHERE id = '${a1}' AND organization_id = '${org_a}' AND version = ${version} RETURNING version")"
+  if [ "${out}" = "$((version + 1))" ]; then result "OCC-02" "PASS" "retry applied once"; else result "OCC-02" "FAIL" "retry version=${out}"; fi
+
   out="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "INSERT INTO ${table} (run_id, organization_id, label) VALUES ('${run_id}', '${org_a}', '')")"
   case "${out}" in *23514*) result "CONS-01" "PASS" "23514" ;; *) result "CONS-01" "FAIL" "${out}" ;; esac
 
@@ -701,6 +733,35 @@ cmd_smoke_sql() {
 
   clean_smoke
   result "CLEAN-01" "PASS" "rows of run ${run_id} removed"
+}
+
+# ---------------------------------------------------------------- dev suite
+
+cmd_dev_suite() {
+  check_cluster_id
+  say "plan: connect-check, bootstrap-iam, bootstrap-db, access-checks and smoke-sql"
+  say "      on ${ENDPOINT}, each as its own process; results (no secret) to \$HOME."
+  say "      Every step is idempotent; bootstrap needs a CloudTrail trail (R1)."
+  need_apply
+  local log step started extra=() failures recorded passes
+  log="${HOME}/sujuvast-dsql-results-$(date -u +%Y%m%dT%H%M%SZ).txt"
+  started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [ "${CLOUDSHELL}" = "yes" ]; then extra+=(--cloudshell); fi
+  for step in connect-check bootstrap-iam bootstrap-db access-checks smoke-sql; do
+    say "== ${step}" | tee -a "${log}"
+    if ! bash "${BASH_SOURCE[0]}" "${step}" --cluster-id "${CLUSTER_ID}" --apply \
+        --root-cert "${ROOT_CERT}" "${extra[@]}" 2>&1 | tee -a "${log}"; then
+      say "STOPPED at ${step}; results in ${log}"
+      exit 1
+    fi
+  done
+  passes="$(grep -c -E '^[A-Z0-9-]+ +PASS ' "${log}" || true)"
+  failures="$(grep -c -E '^[A-Z0-9-]+ +FAIL ' "${log}" || true)"
+  recorded="$(grep -c -E '^[A-Z0-9-]+ +RECORDED ' "${log}" || true)"
+  say "== summary: PASS=${passes} FAIL=${failures} RECORDED=${recorded}" | tee -a "${log}"
+  say "window ${started} .. $(date -u +%Y-%m-%dT%H:%M:%SZ) UTC; results in ${log}" | tee -a "${log}"
+  say "In 15 minutes: bash dsql_dev.sh dpu --cluster-id ${CLUSTER_ID} --hours 1"
+  if [ "${failures}" != "0" ]; then exit 1; fi
 }
 
 # ---------------------------------------------------------------- cost
@@ -861,6 +922,7 @@ case "${COMMAND}" in
   bootstrap-db) cmd_bootstrap_db ;;
   access-checks) cmd_access_checks ;;
   smoke-sql) cmd_smoke_sql ;;
+  dev-suite) cmd_dev_suite ;;
   dpu) cmd_dpu ;;
   rollback) cmd_rollback ;;
   create-trail) cmd_create_trail ;;

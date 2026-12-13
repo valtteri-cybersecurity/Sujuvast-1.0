@@ -110,14 +110,11 @@ so the shell history holds none. The uploaded file is checked by its SHA-256.
 
 ```
 C=<cluster id>
-bash dsql_dev.sh connect-check --cluster-id $C           # read-only
-bash dsql_dev.sh inventory --cluster-id $C               # read-only
-bash dsql_dev.sh create-trail --cluster-id $C --apply    # only if TRAILS shows 0 (owner approval)
-bash dsql_dev.sh bootstrap-iam --cluster-id $C --apply
-bash dsql_dev.sh bootstrap-db --cluster-id $C --apply
-bash dsql_dev.sh access-checks --cluster-id $C --apply
-bash dsql_dev.sh smoke-sql --cluster-id $C
-bash dsql_dev.sh dpu --cluster-id $C --hours 3           # 10-15 min later
+bash dsql_dev.sh connect-check --cluster-id $C               # read-only (done 2026-12-13: PASS)
+bash dsql_dev.sh create-trail --cluster-id $C --apply        # only if connect-check shows TRAIL MISSING (owner approval)
+bash dsql_dev.sh dev-suite --cluster-id $C --apply           # connect-check, bootstrap-iam, bootstrap-db,
+                                                             # access-checks, smoke-sql; results file in $HOME
+bash dsql_dev.sh dpu --cluster-id $C --hours 1               # 15 minutes later: measured DPU
 ```
 
 Every step is idempotent; the mutating ones change nothing without `--apply`.
