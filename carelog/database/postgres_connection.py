@@ -140,7 +140,25 @@ def get_postgres_connection(
     from the settings here and is not checked by the callers.
     """
     settings = load_database_settings()
+    return open_database_connection(
+        settings,
+        database=database,
+        user=user,
+        password=password,
+        credential_provider=credential_provider,
+    )
 
+
+def open_database_connection(
+    settings, database=None, user=None, password=None, *, credential_provider=None
+):
+    """Open a connection from settings that a settings loader has checked.
+
+    get_postgres_connection uses this with the injected settings. The Aurora
+    DSQL development tool (devtools/dsql_live_smoke.py) uses it with settings
+    that build_development_settings has checked, so both use the same rules
+    for the token, TLS and the connection arguments.
+    """
     production = is_production_mode(settings.runtime_mode)
     uses_token = settings.auth_mode == AUTH_MODE_IAM_TOKEN
 

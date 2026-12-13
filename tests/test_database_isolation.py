@@ -365,6 +365,26 @@ def test_development_database_port_is_refused_in_test_settings(host):
         read_test_server_settings(environment)
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "ujujydc25sotlasbihuutydkbi.dsql.eu-north-1.on.aws",
+        "UJUJYDC25SOTLASBIHUUTYDKBI.DSQL.EU-NORTH-1.ON.AWS.",
+        "example.cluster-abc.eu-north-1.rds.amazonaws.com",
+    ],
+)
+def test_cloud_database_host_is_refused_in_test_settings(host):
+    environment = {
+        "CARELOG_TEST_PG_HOST": host,
+        "CARELOG_TEST_PG_PORT": "5432",
+        "CARELOG_TEST_PG_USER": "postgres",
+        "CARELOG_TEST_PG_PASSWORD": "test-only",
+    }
+
+    with pytest.raises(UnsafeTestServerError, match="cloud database"):
+        read_test_server_settings(environment)
+
+
 # Password file
 
 FILE_PASSWORD = "file-only-test-password"
