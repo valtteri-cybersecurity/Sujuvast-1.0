@@ -620,3 +620,16 @@ def test_server_commands_refuse_root(root, home, monkeypatch, capsys, action):
     assert "must not run as root" in capsys.readouterr().err
     assert system.commands == []
     assert path.read_bytes() == content
+
+
+def test_the_dsql_live_c_worktree_has_its_own_test_server():
+    # DSQL-LIVE-03R: the security worktree runs its PostgreSQL tests on its
+    # own disposable server; 5436 and 5437 belong to other worktrees.
+    environment = carelog_test.ENVIRONMENTS["dsql-live-c"]
+    assert environment["port"] == 5438
+    assert environment["container"] == "carelog-postgres-dsql-live-c"
+    assert environment["worktree"] == "CareLog-DSQL-LIVE-C"
+    for name in carelog_test.ENVIRONMENTS:
+        if name != "dsql-live-c":
+            assert carelog_test.ENVIRONMENTS[name]["port"] != 5438
+            assert carelog_test.ENVIRONMENTS[name]["worktree"] != "CareLog-DSQL-LIVE-C"
