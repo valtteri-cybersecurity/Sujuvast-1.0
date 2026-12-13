@@ -60,6 +60,9 @@ TCP_TIMEOUT_SECONDS="6"
 # shellcheck disable=SC2054  # the commas belong to the AWS CLI tag syntax
 TAGS=(Key=project,Value=sujuvast Key=environment,Value=dev Key=managed-by,Value=dsql-live-01)
 
+# Temporary policy directory. Global on purpose: an EXIT trap runs after the
+# function that made it has returned, when its local variables are gone.
+WORK_DIR=""
 COMMAND=""
 CLUSTER_ID="${SUJUVAST_DSQL_CLUSTER_ID:-}"
 APPLY="no"
@@ -119,6 +122,13 @@ refuse_libpq_variables() {
       PG*) fail "unset the libpq variable ${name} first" ;;
     esac
   done
+}
+
+remove_work_dir() {
+  if [ -n "${WORK_DIR}" ]; then
+    rm -rf "${WORK_DIR}"
+    WORK_DIR=""
+  fi
 }
 
 need_apply() {
@@ -497,25 +507,25 @@ cmd_bootstrap_iam() {
   say "      No access key, no billed resource."
   need_apply
 
-  local work version current wanted role
-  work="$(mktemp -d)"
-  trap 'rm -rf "${work}"' EXIT
-  write_policies "${work}"
+  local version current wanted role
+  WORK_DIR="$(mktemp -d)"
+  trap remove_work_dir EXIT
+  write_policies "${WORK_DIR}"
 
   if aws_admin iam get-policy --policy-arn "${BOUNDARY_ARN}" >/dev/null 2>&1; then
     version="$(aws_admin iam get-policy --policy-arn "${BOUNDARY_ARN}" --query Policy.DefaultVersionId --output text)"
     current="$(aws_admin iam get-policy-version --policy-arn "${BOUNDARY_ARN}" --version-id "${version}" --query PolicyVersion.Document --output json | normalized_json)"
-    wanted="$(normalized_json < "${work}/boundary.json")"
+    wanted="$(normalized_json < "${WORK_DIR}/boundary.json")"
     if [ "${current}" != "${wanted}" ]; then fail "the boundary policy differs from this script; review it by hand"; fi
     say "boundary exists and matches"
   else
     aws_admin iam create-policy --path "${IAM_PATH}" --policy-name "${BOUNDARY_NAME}" \
-      --policy-document "file://${work}/boundary.json" --tags "${TAGS[@]}" >/dev/null
+      --policy-document "file://${WORK_DIR}/boundary.json" --tags "${TAGS[@]}" >/dev/null
     say "boundary created"
   fi
 
-  ensure_role "${RUNTIME_ROLE}" "${work}" "Sujuvast dev runtime: DbConnect as ${RUNTIME_DB_ROLE}"
-  ensure_role "${MIGRATOR_ROLE}" "${work}" "Sujuvast dev migrator: DbConnect as ${MIGRATOR_DB_ROLE}"
+  ensure_role "${RUNTIME_ROLE}" "${WORK_DIR}" "Sujuvast dev runtime: DbConnect as ${RUNTIME_DB_ROLE}"
+  ensure_role "${MIGRATOR_ROLE}" "${WORK_DIR}" "Sujuvast dev migrator: DbConnect as ${MIGRATOR_DB_ROLE}"
   if [ "${CLOUDSHELL}" = "no" ]; then
     ensure_profile "${RUNTIME_PROFILE}" "${RUNTIME_ROLE_ARN}"
     ensure_profile "${MIGRATOR_PROFILE}" "${MIGRATOR_ROLE_ARN}"
@@ -1162,7 +1172,7 @@ cmd_rollback() {
 
 cmd_create_trail() {
   check_cluster_id
-  local account bucket trail="sujuvast-management-events" work
+  local account bucket trail="sujuvast-management-events"
   account="$(aws_admin sts get-caller-identity --query Account --output text)"
   bucket="sujuvast-cloudtrail-${account}-${REGION}"
   say "plan: private S3 bucket ${bucket} (public access blocked, SSE-S3, objects expire"
@@ -1171,8 +1181,8 @@ cmd_create_trail() {
   say "      Cost: the first copy of management events is free; S3 storage of the logs"
   say "      is a few cents a month at most."
   need_apply
-  work="$(mktemp -d)"
-  trap 'rm -rf "${work}"' EXIT
+  WORK_DIR="$(mktemp -d)"
+  trap remove_work_dir EXIT
   if ! aws_admin s3api head-bucket --bucket "${bucket}" >/dev/null 2>&1; then
     aws_admin s3api create-bucket --bucket "${bucket}" --create-bucket-configuration "LocationConstraint=${REGION}" >/dev/null
   fi
@@ -1182,7 +1192,7 @@ cmd_create_trail() {
     '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
   aws_admin s3api put-bucket-lifecycle-configuration --bucket "${bucket}" --lifecycle-configuration \
     '{"Rules":[{"ID":"expire-logs","Status":"Enabled","Filter":{},"Expiration":{"Days":365}}]}'
-  cat > "${work}/bucket-policy.json" <<POLICY
+  cat > "${WORK_DIR}/bucket-policy.json" <<POLICY
 {
   "Version": "2012-10-17",
   "Statement": [
@@ -1199,7 +1209,7 @@ cmd_create_trail() {
   ]
 }
 POLICY
-  aws_admin s3api put-bucket-policy --bucket "${bucket}" --policy "file://${work}/bucket-policy.json"
+  aws_admin s3api put-bucket-policy --bucket "${bucket}" --policy "file://${WORK_DIR}/bucket-policy.json"
   if ! aws_admin cloudtrail get-trail --name "${trail}" >/dev/null 2>&1; then
     aws_admin cloudtrail create-trail --name "${trail}" --s3-bucket-name "${bucket}" \
       --is-multi-region-trail --enable-log-file-validation --tags-list "Key=project,Value=sujuvast" >/dev/null
