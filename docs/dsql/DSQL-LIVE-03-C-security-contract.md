@@ -685,6 +685,17 @@ needed (then Actions read only); A's Variables write accepted. R4: B's
 Contents write token can push to any unprotected branch; only `main` and
 `development` are protected, so other branch limits rest on instructions.
 
+A's 4766476 (token isolation, use and merge protection): GO with I1–I5.
+C checked that it cannot read either agent token file (`test -r` false, no
+content read). I1 each agent proves its own file readable and the other not,
+and that the Read tool is denied on its own file; I2 all agents run as one
+Unix user, so isolation rests on the sandbox and the deny rules only; I3 the
+owner's `protect --apply` and `check` (VERIFY PASS for `main` and
+`development`) before B's write token is used; I4 `GIT_TERMINAL_PROMPT=0` and
+`credential.interactive=never` for pushes; I5 (LOW) path-filtered
+frontend checks are not required yet. R5: an agent could print its own token
+in Bash; this rests on E-T1.
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
