@@ -568,6 +568,22 @@ run of `docs/dsql/phase0/tests` passes. An empty profile only with
 the child's environment; admin tokens 300 s, cached at most 240 s in memory;
 `--confirm-account` and the `/dsql-phase0/` ARN gate unchanged.
 
+A's bcae3c1 (`phase0-iam`, `phase0-iam-remove`; `dsql_dev.sh` SHA-256
+`101021dc…b33bcd`): GO. The three `/dsql-phase0/` roles reuse the checked
+boundary (STOP if it differs), the owner-role trust and the inline
+`dsql-connect`; managed policies stop the run; each role is assume-checked.
+Removal proves zero phase 0 mappings, probe roles and probe schemas from the
+catalog before deleting the roles, then zero roles under the path. LOW: an
+inline policy other than `dsql-connect` (for example RV-01M's `phase0-deny`)
+makes `delete-role` fail and keeps the role (fail closed); remove known
+names explicitly when RV-01M is used.
+
+E1 amended (2026-12-13): with the event history only, the approved phase 0
+steps P1C, P5 round 1 and P7 may run on probe roles and probe schemas with
+synthetic data, provided `after-run` (E2, E3) covers each run window. The
+RV evidence comes from the probe results, not from CloudTrail. Everything
+else in E1 stays.
+
 ### 7.5.3 Digest constraints (security requirements for B's parity migration)
 
 | Requirement | Rule |
