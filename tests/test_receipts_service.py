@@ -139,6 +139,63 @@ def test_list_page_size_is_bounded(block_database, limit):
         receipts.list_receipts(make_access(1, 1), offline_protection(), limit=limit)
 
 
+class FakeSweepCursor:
+    def __init__(self):
+        self.statements = []
+
+    def execute(self, statement, parameters=None):
+        self.statements.append(statement)
+
+    def fetchall(self):
+        return []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *arguments):
+        return False
+
+
+class FakeSweepConnection:
+    def __init__(self):
+        self.cursors = []
+        self.closed = False
+
+    def cursor(self):
+        cursor = FakeSweepCursor()
+        self.cursors.append(cursor)
+        return cursor
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def test_sweep_runs_on_the_application_runtime_connection(monkeypatch):
+    # A's P2: the sweep uses the application connection of the service
+    # module (the application role, interim DELETE of B4 a), not an
+    # administrator or migration connection.
+    connections = []
+
+    def application_connection():
+        connection = FakeSweepConnection()
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr("carelog.services.receipts.get_postgres_connection", application_connection)
+    assert receipts.sweep_receipt_files(NoStorage()) == 0
+    assert len(connections) == 1
+    assert connections[0].closed is True
+    source = open(receipts.__file__, encoding="utf-8").read()
+    for word in ("dsql_admin_connection", "run_postgres_migrations", "migration_password"):
+        assert word not in source
+
+
 # PostgreSQL
 
 

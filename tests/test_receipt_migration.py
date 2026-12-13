@@ -413,3 +413,71 @@ def test_dsql_check_reconcile_with_postgres_catalog(migrated_cursor):
     cursor.execute(validate_check.statement.replace("ALTER TABLE ASYNC ", "ALTER TABLE "))
     assert add_check.reconcile(cursor) == RECONCILE_PRESENT
     assert validate_check.reconcile(cursor) == RECONCILE_PRESENT
+
+
+ENVELOPE_COLUMNS = (
+    "ciphertext_size", "ciphertext_sha256", "chunk_size", "aad_version", "dek_id",
+    "provider_id", "kek_id", "kek_version", "wrapped_key",
+)
+
+
+def insert_bare_attachment(cursor, organization_id, expense_id, user_id, state="pending",
+                           stored_at=None):
+    # A row as the first upload transaction inserts it: IDENTITY id, no envelope
+    cursor.execute(
+        "INSERT INTO expense_attachments (organization_id, expense_id, created_by_user_id, "
+        "storage_key, content_type_code, plaintext_size, state, stored_at) "
+        "VALUES (%s, %s, %s, %s, 1, 1000, %s, %s) RETURNING id",
+        (organization_id, expense_id, user_id, token_hex(32), state, stored_at),
+    )
+    return cursor.fetchone()[0]
+
+
+def test_pending_row_without_envelope_is_accepted(receipt_cursor, receipt_users):
+    # A's P1: the id comes from IDENTITY, no sequence privilege is needed
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    attachment_id = insert_bare_attachment(
+        receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"]
+    )
+    assert attachment_id >= 1
+
+
+@pytest.mark.parametrize("state", ["stored", "deleting"])
+def test_stored_or_deleting_row_needs_the_envelope(receipt_cursor, receipt_users, state):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        insert_bare_attachment(
+            receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"],
+            state=state, stored_at=date(2026, 12, 1),
+        )
+
+
+@pytest.mark.parametrize("column", ENVELOPE_COLUMNS)
+def test_partial_envelope_is_refused(receipt_cursor, receipt_users, column):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    attachment_id = insert_attachment(
+        receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"]
+    )
+    assert_postgres_error(
+        receipt_cursor, psycopg.errors.CheckViolation,
+        "UPDATE expense_attachments SET " + column + " = NULL WHERE id = %s",
+        (attachment_id,),
+    )
+
+
+def test_pending_row_becomes_stored_with_its_envelope(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    expense_id = insert_receipt(cursor, receipt_users)
+    attachment_id = insert_bare_attachment(
+        cursor, receipt_users.organization_id, expense_id, receipt_users["worker"]
+    )
+    values = attachment_values()
+    cursor.execute(
+        "UPDATE expense_attachments SET ciphertext_size = %s, ciphertext_sha256 = %s, "
+        "chunk_size = %s, aad_version = 2, dek_id = %s, provider_id = 'p', kek_id = 'k', "
+        "kek_version = 1, wrapped_key = %s, state = 'stored', stored_at = now() WHERE id = %s",
+        (values["ciphertext_size"], values["ciphertext_sha256"], values["chunk_size"],
+         values["dek_id"], values["wrapped_key"], attachment_id),
+    )
+    cursor.execute("SELECT state FROM expense_attachments WHERE id = %s", (attachment_id,))
+    assert cursor.fetchone()[0] == "stored"

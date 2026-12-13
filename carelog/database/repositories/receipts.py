@@ -322,32 +322,56 @@ def select_receipt_totals(cursor: Cursor, organization_id: int, user_id: int,
 # Attachments
 
 
-def next_attachment_id(cursor: Cursor) -> int:
-    # The id is needed before the file is sealed: it is the revision of the
-    # file's AAD. The row is inserted later with this id.
-    cursor.execute("SELECT nextval(pg_get_serial_sequence('expense_attachments', 'id'))")
-    return cursor.fetchone()[0]
-
-
 def insert_pending_attachment(cursor: Cursor, organization_id: int, expense_id: int,
-                              user_id: int, attachment_id: int, storage_key: str,
-                              content_type_code: int, sealed: dict) -> None:
+                              user_id: int, storage_key: str, content_type_code: int,
+                              plaintext_size: int) -> int:
+    # The id comes from the IDENTITY default (no sequence privilege). It is
+    # the revision of the file's AAD, so the envelope is written later by
+    # complete_attachment, while the row is still pending.
     cursor.execute(
         """
         INSERT INTO expense_attachments (
-            id, organization_id, expense_id, created_by_user_id, storage_key,
-            content_type_code, plaintext_size, ciphertext_size, ciphertext_sha256,
-            chunk_size, aad_version, dek_id, provider_id, kek_id, kek_version,
-            wrapped_key, state
+            organization_id, expense_id, created_by_user_id, storage_key,
+            content_type_code, plaintext_size, state
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending')
+        VALUES (%s, %s, %s, %s, %s, %s, 'pending')
+        RETURNING id
         """,
-        (attachment_id, organization_id, expense_id, user_id, storage_key,
-         content_type_code, sealed["plaintext_size"], sealed["ciphertext_size"],
-         sealed["ciphertext_sha256"], sealed["chunk_size"], sealed["aad_version"],
-         sealed["dek_id"], sealed["provider_id"], sealed["kek_id"], sealed["kek_version"],
-         sealed["wrapped_key"]),
+        (organization_id, expense_id, user_id, storage_key, content_type_code, plaintext_size),
     )
+    return cursor.fetchone()[0]
+
+
+def complete_attachment(cursor: Cursor, organization_id: int, expense_id: int,
+                        attachment_id: int, sealed: dict) -> bool:
+    # The sealed values of this pending row of this receipt and organization;
+    # the row becomes stored in the same statement (N1, N3).
+    cursor.execute(
+        """
+        UPDATE expense_attachments
+        SET ciphertext_size = %s,
+            ciphertext_sha256 = %s,
+            chunk_size = %s,
+            aad_version = %s,
+            dek_id = %s,
+            provider_id = %s,
+            kek_id = %s,
+            kek_version = %s,
+            wrapped_key = %s,
+            state = 'stored',
+            stored_at = """ + UTC_NOW_SQL + """
+        WHERE organization_id = %s
+          AND expense_id = %s
+          AND id = %s
+          AND state = 'pending'
+          AND plaintext_size = %s
+        """,
+        (sealed["ciphertext_size"], sealed["ciphertext_sha256"], sealed["chunk_size"],
+         sealed["aad_version"], sealed["dek_id"], sealed["provider_id"], sealed["kek_id"],
+         sealed["kek_version"], sealed["wrapped_key"],
+         organization_id, expense_id, attachment_id, sealed["plaintext_size"]),
+    )
+    return cursor.rowcount == 1
 
 
 ATTACHMENT_COLUMNS = """
@@ -356,6 +380,13 @@ ATTACHMENT_COLUMNS = """
     aad_version, dek_id, provider_id, kek_id, kek_version, wrapped_key,
     state, created_at, stored_at
 """
+
+
+def optional_bytes(value):
+    # bytea values of a pending row are NULL
+    if value is None:
+        return None
+    return bytes(value)
 
 
 def attachment_from_row(row) -> dict:
@@ -367,14 +398,14 @@ def attachment_from_row(row) -> dict:
         "content_type_code": row[4],
         "plaintext_size": row[5],
         "ciphertext_size": row[6],
-        "ciphertext_sha256": bytes(row[7]),
+        "ciphertext_sha256": optional_bytes(row[7]),
         "chunk_size": row[8],
         "aad_version": row[9],
-        "dek_id": bytes(row[10]),
+        "dek_id": optional_bytes(row[10]),
         "provider_id": row[11],
         "kek_id": row[12],
         "kek_version": row[13],
-        "wrapped_key": bytes(row[14]),
+        "wrapped_key": optional_bytes(row[14]),
         "state": row[15],
         "created_at": row[16],
         "stored_at": row[17],
@@ -393,22 +424,6 @@ def select_attachment(cursor: Cursor, organization_id: int, expense_id: int,
     if row is None:
         return None
     return attachment_from_row(row)
-
-
-def mark_attachment_stored(cursor: Cursor, organization_id: int, expense_id: int,
-                           attachment_id: int) -> bool:
-    cursor.execute(
-        """
-        UPDATE expense_attachments
-        SET state = 'stored', stored_at = """ + UTC_NOW_SQL + """
-        WHERE organization_id = %s
-          AND expense_id = %s
-          AND id = %s
-          AND state = 'pending'
-        """,
-        (organization_id, expense_id, attachment_id),
-    )
-    return cursor.rowcount == 1
 
 
 def mark_attachment_deleting(cursor: Cursor, organization_id: int, expense_id: int,

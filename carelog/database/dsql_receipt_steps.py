@@ -100,15 +100,15 @@ ATTACHMENT_COLUMNS = (
     ("storage_key", "character(64)", True),
     ("content_type_code", "smallint", True),
     ("plaintext_size", "integer", True),
-    ("ciphertext_size", "integer", True),
-    ("ciphertext_sha256", "bytea", True),
-    ("chunk_size", "integer", True),
-    ("aad_version", "integer", True),
-    ("dek_id", "bytea", True),
-    ("provider_id", "character varying(64)", True),
-    ("kek_id", "character varying(64)", True),
-    ("kek_version", "integer", True),
-    ("wrapped_key", "bytea", True),
+    ("ciphertext_size", "integer", False),
+    ("ciphertext_sha256", "bytea", False),
+    ("chunk_size", "integer", False),
+    ("aad_version", "integer", False),
+    ("dek_id", "bytea", False),
+    ("provider_id", "character varying(64)", False),
+    ("kek_id", "character varying(64)", False),
+    ("kek_version", "integer", False),
+    ("wrapped_key", "bytea", False),
     ("state", "character varying(10)", True),
     ("created_at", "timestamp without time zone", True),
     ("stored_at", "timestamp without time zone", False),
@@ -124,15 +124,15 @@ CREATE_ATTACHMENTS_STATEMENT = """
         storage_key CHAR(64) NOT NULL,
         content_type_code SMALLINT NOT NULL,
         plaintext_size INT NOT NULL,
-        ciphertext_size INT NOT NULL,
-        ciphertext_sha256 BYTEA NOT NULL,
-        chunk_size INT NOT NULL,
-        aad_version INT NOT NULL,
-        dek_id BYTEA NOT NULL,
-        provider_id VARCHAR(64) NOT NULL,
-        kek_id VARCHAR(64) NOT NULL,
-        kek_version INT NOT NULL,
-        wrapped_key BYTEA NOT NULL,
+        ciphertext_size INT NULL,
+        ciphertext_sha256 BYTEA NULL,
+        chunk_size INT NULL,
+        aad_version INT NULL,
+        dek_id BYTEA NULL,
+        provider_id VARCHAR(64) NULL,
+        kek_id VARCHAR(64) NULL,
+        kek_version INT NULL,
+        wrapped_key BYTEA NULL,
         state VARCHAR(10) NOT NULL,
         created_at TIMESTAMP NOT NULL
             DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
@@ -146,7 +146,8 @@ CREATE_ATTACHMENTS_STATEMENT = """
         CONSTRAINT chk_expense_attachments_plaintext_size
             CHECK (plaintext_size >= 1 AND plaintext_size <= 10485760),
         CONSTRAINT chk_expense_attachments_ciphertext_size
-            CHECK (CASE WHEN chunk_size >= 1
+            CHECK (CASE WHEN chunk_size IS NULL OR ciphertext_size IS NULL THEN true
+                   WHEN chunk_size >= 1
                        THEN ciphertext_size = 8 + plaintext_size
                             + 16 * ((plaintext_size + chunk_size - 1) / chunk_size)
                        ELSE false END),
@@ -155,13 +156,27 @@ CREATE_ATTACHMENTS_STATEMENT = """
         CONSTRAINT chk_expense_attachments_chunk_size
             CHECK (chunk_size >= 1 AND chunk_size <= 65535),
         CONSTRAINT chk_expense_attachments_envelope
-            CHECK (aad_version = 2
-                   AND octet_length(dek_id) = 16
-                   AND char_length(provider_id) > 0
-                   AND char_length(kek_id) > 0
-                   AND kek_version >= 1
-                   AND octet_length(wrapped_key) >= 1
-                   AND octet_length(wrapped_key) <= 4096),
+            CHECK (
+                (state = 'pending'
+                 AND ciphertext_size IS NULL AND ciphertext_sha256 IS NULL
+                 AND chunk_size IS NULL AND aad_version IS NULL
+                 AND dek_id IS NULL AND provider_id IS NULL
+                 AND kek_id IS NULL AND kek_version IS NULL
+                 AND wrapped_key IS NULL)
+                OR
+                (ciphertext_size IS NOT NULL AND ciphertext_sha256 IS NOT NULL
+                 AND chunk_size IS NOT NULL AND aad_version IS NOT NULL
+                 AND dek_id IS NOT NULL AND provider_id IS NOT NULL
+                 AND kek_id IS NOT NULL AND kek_version IS NOT NULL
+                 AND wrapped_key IS NOT NULL
+                 AND aad_version = 2
+                 AND octet_length(dek_id) = 16
+                 AND char_length(provider_id) > 0
+                 AND char_length(kek_id) > 0
+                 AND kek_version >= 1
+                 AND octet_length(wrapped_key) >= 1
+                 AND octet_length(wrapped_key) <= 4096)
+            ),
         CONSTRAINT chk_expense_attachments_state
             CHECK (state IN ('pending', 'stored', 'deleting')),
         CONSTRAINT chk_expense_attachments_stored_at

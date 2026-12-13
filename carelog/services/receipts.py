@@ -613,25 +613,31 @@ def put_receipt_file(access, protection: ReceiptProtection, expense_id: int,
     """Store a new file version of a receipt and make it the current one.
 
     1. checks, type from content, metadata removal (no decoding);
-    2. txn 1: the receipt (organization, owner) and a new attachment id;
+    2. txn 1: the receipt (organization, owner) and a pending row with a new
+       random storage key; its IDENTITY id is the AAD revision;
     3. the file is sealed with a new data key in memory (outside every
        transaction: a retry never repeats a key call);
-    4. txn 2: the receipt again and a pending row;
-    5. the object is written without overwrite;
-    6. txn 3: the pending row of this receipt becomes stored, the old
-       version becomes deleting, current_attachment_id is set.
-    A failure after step 4 leaves a pending row and maybe an object, which
+    4. the object is written without overwrite;
+    5. txn 2: the sealed values are written into the pending row of THIS
+       receipt and organization, which becomes stored; the old version
+       becomes deleting and current_attachment_id is set (N1, N3).
+    A failure after step 2 leaves a pending row and maybe an object, which
     the sweeper removes. Returns the new attachment id.
     """
     validate_access(access)
     validate_positive_id(expense_id, EXPENSE_ID_ERROR)
     cleaned = clean_receipt_file(data)
     require_protection()
+    storage_key = new_storage_key()
 
     def work(cursor):
         actor = authorize_write(cursor, access)
-        receipt = read_receipt(cursor, actor, expense_id)
-        return actor, receipt["id"], receipt_records.next_attachment_id(cursor)
+        receipt = read_receipt(cursor, actor, expense_id, for_update=True)
+        attachment_id = receipt_records.insert_pending_attachment(
+            cursor, actor["organization_id"], receipt["id"], actor["id"], storage_key,
+            cleaned.content_type_code, len(cleaned.data),
+        )
+        return actor, receipt["id"], attachment_id
 
     actor, receipt_id, attachment_id = run_protected_transaction(get_postgres_connection, work)
 
@@ -646,18 +652,6 @@ def put_receipt_file(access, protection: ReceiptProtection, expense_id: int,
         )
     except (ReceiptProtectionClosedError, ReceiptKeyUnavailableError):
         raise ReceiptProtectionUnavailableError(PROTECTION_ERROR) from None
-    storage_key = new_storage_key()
-
-    def work(cursor):
-        writer = authorize_write(cursor, access)
-        receipt = read_receipt(cursor, writer, expense_id, for_update=True)
-        receipt_records.insert_pending_attachment(
-            cursor, writer["organization_id"], receipt["id"], writer["id"], attachment_id,
-            storage_key, cleaned.content_type_code, sealed,
-        )
-        return None
-
-    run_protected_transaction(get_postgres_connection, work)
 
     try:
         protection.storage.put_new(storage_key, sealed["stored_object"])
@@ -669,13 +663,8 @@ def put_receipt_file(access, protection: ReceiptProtection, expense_id: int,
         writer = authorize_write(cursor, access)
         receipt = read_receipt(cursor, writer, expense_id, for_update=True)
         organization_id = writer["organization_id"]
-        attachment = receipt_records.select_attachment(
-            cursor, organization_id, receipt["id"], attachment_id
-        )
-        if attachment is None or attachment["state"] != "pending":
-            raise ReceiptConflictError(CONFLICT_ERROR)
-        if not receipt_records.mark_attachment_stored(
-            cursor, organization_id, receipt["id"], attachment_id
+        if not receipt_records.complete_attachment(
+            cursor, organization_id, receipt["id"], attachment_id, sealed
         ):
             raise ReceiptConflictError(CONFLICT_ERROR)
         old_id = receipt["current_attachment_id"]
@@ -690,6 +679,7 @@ def put_receipt_file(access, protection: ReceiptProtection, expense_id: int,
     run_protected_transaction(get_postgres_connection, work)
     LOGGER.info("receipt_file_stored expense_id=%s attachment_id=%s", expense_id, attachment_id)
     return attachment_id
+
 
 def open_receipt_file(access, protection: ReceiptProtection, expense_id: int) -> dict:
     """Return {"media_type", "size", "chunks"} of the current file.
@@ -784,6 +774,10 @@ def sweep_receipt_files(storage, now: datetime | None = None,
 
     A maintenance path without a user: it never reads or changes a receipt
     and deletes only pending and deleting rows that are not current (B4).
+    It runs on the application runtime connection (get_postgres_connection,
+    the application role with the interim DELETE on expense_attachments of
+    B4 a), never on the administrator or migration account. Production
+    needs a separate maintenance role and path (B4 c).
     """
     if type(limit) is not int or limit < 1 or limit > MAX_SWEEP_BATCH:
         raise InputValidationError(PAGE_ERROR)
