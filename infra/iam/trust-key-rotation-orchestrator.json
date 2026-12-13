@@ -1,0 +1,21 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StepFunctionsOfThisStateMachine",
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "states.amazonaws.com"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "aws:SourceAccount": "${AccountId}"
+        },
+        "ArnEquals": {
+          "aws:SourceArn": "arn:aws:states:${Region}:${AccountId}:stateMachine:sujuvast-${Stage}-key-rotation"
+        }
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 // Database of one stage (DEPLOY-04, AD-03). The service is not approved yet.
 // D1 recommendation: Aurora PostgreSQL Serverless v2 (0 ACU minimum) for 1.0,
-// Aurora DSQL only after its migration plan. See infra/design/D1-database.md.
+// Aurora DSQL only after its migration plan. See infra/design/database.md.
 // The cluster, its network and parameter group belong to the human-run
 // foundation stack; this application stack only receives its identifiers.
 import type { StagePolicy } from './stages';

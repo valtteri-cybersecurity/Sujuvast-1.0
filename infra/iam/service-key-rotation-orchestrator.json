@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeRotationSteps",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:InvokeFunction"
+      ],
+      "Resource": [
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-key-maintenance",
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-envelope-verifier-business-field",
+        "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-envelope-verifier-authenticator-seed"
+      ]
+    }
+  ]
+}

@@ -135,7 +135,7 @@
       }
     },
     {
-      "Sid": "InvokeOnlyForKeyMaintenance",
+      "Sid": "InvokeOnlyForRotationOrchestrator",
       "Effect": "Deny",
       "Action": [
         "lambda:InvokeFunction"
@@ -143,7 +143,10 @@
       "Resource": "*",
       "Condition": {
         "ArnNotEquals": {
-          "aws:PrincipalArn": "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-maintenance"
+          "aws:PrincipalArn": [
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-key-rotation-orchestrator",
+            "arn:aws:iam::${AccountId}:role/sujuvast-${Stage}-scheduler-cleanup"
+          ]
         }
       }
     },

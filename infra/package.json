@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "typecheck:modules": "tsc -p tsconfig.check.json",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

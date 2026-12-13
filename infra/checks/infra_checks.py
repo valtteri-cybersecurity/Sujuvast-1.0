@@ -12,6 +12,7 @@ will enforce: IAM Access Analyzer and the policy simulator must confirm that
 in D2.
 """
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -106,14 +107,14 @@ RUNTIME_RULES = {
     },
     "runtime-envelope-verifier-business-field.json": {
         "workload": "envelope-verifier-business-field",
-        "vpc": False,
+        "vpc": True,
         "actions": ("kms:decrypt",),
         "users": (),
         "keys": ("${BusinessKeyArn}",),
     },
     "runtime-envelope-verifier-authenticator-seed.json": {
         "workload": "envelope-verifier-authenticator-seed",
-        "vpc": False,
+        "vpc": True,
         "actions": ("kms:decrypt",),
         "users": (),
         "keys": ("${SeedKeyArn}",),
@@ -125,7 +126,6 @@ RUNTIME_RULES = {
             "kms:reencryptfrom",
             "kms:reencryptto",
             "rds-db:connect",
-            "lambda:invokefunction",
         ),
         "users": ("carelog_mfa_maintenance",),
         "keys": ("${BusinessKeyArn}", "${SeedKeyArn}"),
@@ -150,10 +150,12 @@ RUNTIME_RULES = {
     },
 }
 
-VERIFIER_FUNCTIONS = (
+ROTATION_FUNCTIONS = (
+    FUNCTION_PREFIX + "key-maintenance",
     FUNCTION_PREFIX + "envelope-verifier-business-field",
     FUNCTION_PREFIX + "envelope-verifier-authenticator-seed",
 )
+STAGE_VPC = "${VpcId}"
 
 # The workloads that may use each key, and the operations of each workload.
 KEY_POLICY_RULES = {
@@ -270,10 +272,10 @@ BOUNDARY_ACTIONS = frozenset(
     }
 )
 BOUNDARY_ROLE_BINDINGS = {
-    "rds-db:connect": "migrator",
-    "kms:reencryptfrom": "key-maintenance",
-    "ses:sendemail": "api-identity",
-    "lambda:invokefunction": "key-maintenance",
+    "rds-db:connect": ("migrator",),
+    "kms:reencryptfrom": ("key-maintenance",),
+    "ses:sendemail": ("api-identity",),
+    "lambda:invokefunction": ("key-rotation-orchestrator", "scheduler-cleanup"),
 }
 
 TRUST_RULES = {
@@ -282,12 +284,68 @@ TRUST_RULES = {
     "trust-github-deploy-demo.json": ("demo", "main"),
 }
 
+# Interface endpoint policies: the actions, resources and roles that may pass.
+ENDPOINT_RULES = {
+    "endpoint-kms.json": {
+        "actions": ("kms:generatedatakey", "kms:decrypt", "kms:reencryptfrom", "kms:reencryptto"),
+        "resources": ("${BusinessKeyArn}", "${SeedKeyArn}"),
+        "roles": (
+            "api-business",
+            "api-identity",
+            "key-maintenance",
+            "envelope-verifier-business-field",
+            "envelope-verifier-authenticator-seed",
+        ),
+    },
+    "endpoint-ses.json": {
+        "actions": ("ses:sendemail",),
+        "resources": ("${SesIdentityArn}", "${SesConfigurationSetArn}"),
+        "roles": ("api-identity",),
+    },
+}
+# Identity policies of the human key administration roles.
+ADMIN_RULES = {
+    "admin-key-admin.json": ("kms:createkey", "kms:tagresource", "kms:listkeys", "kms:listaliases"),
+    "admin-key-breakglass.json": ("iam:getrole", "iam:getrolepolicy", "iam:updateassumerolepolicy", "iam:putrolepolicy"),
+    "admin-breakglass-user.json": ("sts:assumerole",),
+}
+OTHER_TRUST_FILES = (
+    "trust-key-admin.json",
+    "trust-key-breakglass.json",
+    "trust-key-rotation-orchestrator.json",
+    "trust-scheduler-cleanup.json",
+)
+ROOT_TRUST_FILES = ("trust-key-admin.json", "trust-key-breakglass.json")
+BREAKGLASS_USER_ROLES = (
+    "arn:aws:iam::${NonprodAccountId}:role/sujuvast-key-breakglass",
+    "arn:aws:iam::${ProdAccountId}:role/sujuvast-key-breakglass",
+)
+ORCHESTRATOR_FILE = "service-key-rotation-orchestrator.json"
+SCHEDULER_FILE = "service-scheduler-cleanup.json"
+SCP_FILES = {
+    "scp-workload-baseline.json": (
+        "OnlyApprovedRegions",
+        "NoLongLivedIamCredentials",
+        "ProtectAudit",
+        "NoInternetPaths",
+        "NoLambdaOutsideVpc",
+        "ProtectKeyAdministrationRoleIdentity",
+        "KeyDeletionOnlyByBreakGlass",
+        "DatabaseDeletionOnlyByBreakGlass",
+    ),
+    "scp-key-administration.json": ("ProtectKeyAdministrationRolePolicies",),
+}
+
 EXPECTED_POLICY_FILES = frozenset(
     list(RUNTIME_RULES)
     + list(KEY_POLICY_RULES)
     + list(DEPLOY_FILES)
     + list(TRUST_RULES)
-    + ["boundary-workload.json"]
+    + list(ENDPOINT_RULES)
+    + list(ADMIN_RULES)
+    + list(OTHER_TRUST_FILES)
+    + list(SCP_FILES)
+    + [ORCHESTRATOR_FILE, SCHEDULER_FILE, "boundary-workload.json"]
 )
 
 # CloudWatch Logs accepts only these retention values.
@@ -316,7 +374,31 @@ MANUAL_EVENTS = ("workflow_dispatch",)
 OWNED_WORKFLOWS = ("cloud-checks.yml",)
 # In D1 no workflow step may call a deployment tool.
 FORBIDDEN_RUN_TOKENS = frozenset(
-    {"sst", "pulumi", "terraform", "cdk", "aws", "sam", "serverless", "deploy", "cloudformation"}
+    {
+        "sst",
+        "pulumi",
+        "terraform",
+        "tofu",
+        "terragrunt",
+        "cdk",
+        "cdktf",
+        "aws",
+        "awscli",
+        "sam",
+        "serverless",
+        "deploy",
+        "cloudformation",
+    }
+)
+# The only actions a workflow may use. Anything else (docker images, cloud
+# deploy actions, github-script) needs a reviewed change of this list.
+ALLOWED_ACTIONS = (
+    "actions/checkout",
+    "actions/setup-python",
+    "actions/setup-node",
+    "actions/cache",
+    "actions/upload-artifact",
+    "actions/download-artifact",
 )
 FORBIDDEN_RUN_PREFIXES = ("sst@", "aws-cdk", "@pulumi", "pulumi@")
 AWS_CREDENTIAL_NAMES = (
@@ -439,6 +521,18 @@ def check_policy_document(name: str, document: object) -> list:
         findings.extend(check_deploy_policy(name, statements))
     elif name in TRUST_RULES:
         findings.extend(check_trust_policy(name, statements))
+    elif name in ENDPOINT_RULES:
+        findings.extend(check_endpoint_policy(name, statements))
+    elif name in ADMIN_RULES:
+        findings.extend(check_admin_policy(name, statements))
+    elif name in OTHER_TRUST_FILES:
+        findings.extend(check_other_trust(name, statements))
+    elif name == ORCHESTRATOR_FILE:
+        findings.extend(check_orchestrator_policy(name, statements))
+    elif name == SCHEDULER_FILE:
+        findings.extend(check_scheduler_policy(name, statements))
+    elif name in SCP_FILES:
+        findings.extend(check_scp(name, statements))
     else:
         findings.extend(check_boundary_policy(name, statements))
     return findings
@@ -460,12 +554,14 @@ def _check_generic_statement(name: str, statement: dict) -> list:
     if "NotPrincipal" in statement:
         findings.append(label + ": NotPrincipal is not allowed")
     principal = statement.get("Principal")
-    if principal == "*":
+    if principal == "*" and not name.startswith("endpoint-"):
         findings.append(label + ": Allow to every principal is not allowed")
     if isinstance(principal, dict):
         for value in as_list(principal.get("AWS", [])):
-            if value == "*" or str(value).endswith(":root"):
-                findings.append(label + ": Allow to an account or to everyone")
+            if value == "*":
+                findings.append(label + ": Allow to everyone is not allowed")
+            if str(value).endswith(":root") and name not in ROOT_TRUST_FILES:
+                findings.append(label + ": Allow to a whole account is not allowed")
 
     for action in lower_actions(statement.get("Action", [])):
         if "*" in action or "?" in action:
@@ -603,14 +699,12 @@ def _check_runtime_statement(
             if user not in rules["users"]:
                 findings.append(label + ": database account not allowed")
     elif service == "ses":
-        if resources != ["${SesIdentityArn}"]:
-            findings.append(label + ": email only from the own identity")
         if string_equals(statement).get("ses:FromAddress") != "no-reply@${WebDomain}":
             findings.append(label + ": email needs the fixed sender address")
-    elif service == "lambda":
-        for resource in resources:
-            if resource not in VERIFIER_FUNCTIONS:
-                findings.append(label + ": only the envelope verifiers may be invoked")
+        if string_equals(statement).get("aws:SourceVpc") != STAGE_VPC:
+            findings.append(label + ": email only from the stage VPC")
+        if resources != ["${SesIdentityArn}", "${SesConfigurationSetArn}"]:
+            findings.append(label + ": email only for the own identity and configuration set")
     return findings
 
 
@@ -627,6 +721,8 @@ def _check_runtime_kms(
         findings.append(label + ": KMS use needs the app context")
     if equals.get("kms:EncryptionContext:purpose") != KEY_PURPOSES[resources[0]]:
         findings.append(label + ": KMS use needs the purpose of the key")
+    if equals.get("aws:SourceVpc") != STAGE_VPC:
+        findings.append(label + ": KMS use only from the stage VPC")
     is_reencrypt = False
     for action in actions:
         if action.startswith("kms:reencrypt"):
@@ -659,6 +755,8 @@ KEY_DENIED_CRYPTO = (
     "kms:Encrypt",
     "kms:GenerateDataKey",
     "kms:GenerateDataKeyWithoutPlaintext",
+    "kms:GenerateDataKeyPair",
+    "kms:GenerateDataKeyPairWithoutPlaintext",
     "kms:ReEncryptFrom",
     "kms:ReEncryptTo",
     "kms:CreateGrant",
@@ -691,16 +789,56 @@ KEY_USERS = {
 }
 
 
+KEY_BREAKGLASS_ROLE = "arn:aws:iam::${AccountId}:role/sujuvast-key-breakglass"
+FOUNDATION_OPERATOR_ROLE = "${FoundationOperatorRoleArn}"
+ADMIN_PRINCIPALS = (KEY_ADMIN_ROLE, KEY_BREAKGLASS_ROLE, FOUNDATION_OPERATOR_ROLE)
+FOUNDATION_READ_ACTIONS = (
+    "kms:DescribeKey",
+    "kms:GetKeyPolicy",
+    "kms:GetKeyRotationStatus",
+    "kms:ListResourceTags",
+)
+BREAKGLASS_ONLY_ACTIONS = ("kms:ScheduleKeyDeletion", "kms:DisableKey")
+
+
 def expected_key_policy(name: str) -> dict:
-    """Return the reviewed key policy. Any other content is a finding."""
+    """Return the reviewed key policy. Any other content is a finding.
+
+    The key admin creates and manages the key, the break-glass role can
+    also disable or schedule the deletion of a key, the foundation operator
+    can only read it. No administrator can use the key. Every use needs the
+    app and purpose context and must come through the KMS endpoint.
+    """
     purpose = KEY_POLICY_RULES[name]["purpose"]
+    admin_actions = []
+    for action in KEY_ADMIN_ACTIONS:
+        if action not in BREAKGLASS_ONLY_ACTIONS:
+            admin_actions.append(action)
     statements = []
     statements.append(
         {
             "Sid": "KeyAdministrationWithoutUse",
             "Effect": "Allow",
             "Principal": {"AWS": KEY_ADMIN_ROLE},
+            "Action": admin_actions,
+            "Resource": "*",
+        }
+    )
+    statements.append(
+        {
+            "Sid": "BreakGlassAdministrationWithoutUse",
+            "Effect": "Allow",
+            "Principal": {"AWS": KEY_BREAKGLASS_ROLE},
             "Action": list(KEY_ADMIN_ACTIONS),
+            "Resource": "*",
+        }
+    )
+    statements.append(
+        {
+            "Sid": "FoundationReadOnly",
+            "Effect": "Allow",
+            "Principal": {"AWS": FOUNDATION_OPERATOR_ROLE},
+            "Action": list(FOUNDATION_READ_ACTIONS),
             "Resource": "*",
         }
     )
@@ -711,6 +849,7 @@ def expected_key_policy(name: str) -> dict:
             "StringEquals": {
                 "kms:EncryptionContext:app": "CareLog",
                 "kms:EncryptionContext:purpose": purpose,
+                "aws:SourceVpc": STAGE_VPC,
             }
         }
         if user == "key-maintenance":
@@ -733,6 +872,16 @@ def expected_key_policy(name: str) -> dict:
             "Action": list(KEY_DENIED_CRYPTO),
             "Resource": "*",
             "Condition": {"ArnNotEquals": {"aws:PrincipalArn": principals}},
+        }
+    )
+    statements.append(
+        {
+            "Sid": "CryptoOnlyFromTheStageVpc",
+            "Effect": "Deny",
+            "Principal": {"AWS": "*"},
+            "Action": list(KEY_DENIED_CRYPTO),
+            "Resource": "*",
+            "Condition": {"StringNotEquals": {"aws:SourceVpc": STAGE_VPC}},
         }
     )
     statements.append(
@@ -771,59 +920,17 @@ def compare_exact(name: str, statements: list, expected: dict) -> list:
 def check_key_policy(name: str, statements: list) -> list:
     """Return the findings of a KMS key policy."""
     findings = compare_exact(name, statements, expected_key_policy(name))
-    rules = KEY_POLICY_RULES[name]
-    expected = {}
-    for workload in rules["users"]:
-        expected[ROLE_PREFIX + workload] = rules["users"][workload]
-
-    has_admin = False
-    has_deny = False
+    # A second, readable rule: no administration principal may use the key.
     for statement in statements:
-        label = statement_label(name, statement)
-        actions = lower_actions(statement.get("Action", []))
+        if statement.get("Effect") != "Allow":
+            continue
         principal = statement.get("Principal")
-        principals = []
-        if isinstance(principal, dict):
-            principals = as_list(principal.get("AWS", []))
-        if statement.get("Effect") == "Deny":
-            principal_arns = []
-            condition = statement.get("Condition", {})
-            if isinstance(condition.get("ArnNotEquals"), dict):
-                principal_arns = as_list(condition["ArnNotEquals"].get("aws:PrincipalArn", []))
-            covers = True
-            for action in CRYPTO_ACTIONS:
-                if action not in actions:
-                    covers = False
-            if principals == ["*"] and covers and sorted(principal_arns) == sorted(expected):
-                has_deny = True
+        if not isinstance(principal, dict):
             continue
-
-        if principal != {"AWS": KEY_ADMIN_ROLE} and principals == [KEY_ADMIN_ROLE]:
-            findings.append(label + ": only the AWS principal is allowed")
-        if principals == [KEY_ADMIN_ROLE]:
-            has_admin = True
-            for action in actions:
+        if principal.get("AWS") in ADMIN_PRINCIPALS:
+            for action in lower_actions(statement.get("Action", [])):
                 if action in CRYPTO_ACTIONS:
-                    findings.append(label + ": the key admin may not use the key")
-            # MFA is enforced by IAM Identity Center for the session that
-            # assumes this role (N-02), not by a key policy condition.
-            continue
-
-        if len(principals) != 1 or principals[0] not in expected:
-            findings.append(label + ": principal not allowed for this key")
-            continue
-        for action in actions:
-            if action not in expected[principals[0]]:
-                findings.append(label + ": operation not allowed " + action)
-        equals = string_equals(statement)
-        if equals.get("kms:EncryptionContext:app") != "CareLog":
-            findings.append(label + ": key use needs the app context")
-        if equals.get("kms:EncryptionContext:purpose") != rules["purpose"]:
-            findings.append(label + ": key use needs the purpose of the key")
-    if not has_admin:
-        findings.append(name + ": the break-glass key administration is missing")
-    if not has_deny:
-        findings.append(name + ": crypto must be denied to every other principal")
+                    findings.append(statement_label(name, statement) + ": an administrator may not use the key")
     return findings
 
 
@@ -843,6 +950,47 @@ def expected_function_deny() -> dict:
         ],
         "NotResource": functions,
     }
+
+
+def expected_vpc_denies() -> list:
+    """Return the reviewed denies that keep CI functions in the stage VPC."""
+    actions = ["lambda:CreateFunction", "lambda:UpdateFunctionConfiguration"]
+    return [
+        {
+            "Sid": "FunctionsOnlyInTheStageVpc",
+            "Effect": "Deny",
+            "Action": list(actions),
+            "Resource": "*",
+            "Condition": {"StringNotEquals": {"lambda:VpcIds": STAGE_VPC}},
+        },
+        {
+            "Sid": "FunctionsNeverWithoutVpc",
+            "Effect": "Deny",
+            "Action": list(actions),
+            "Resource": "*",
+            "Condition": {"Null": {"lambda:VpcIds": "true"}},
+        },
+        {
+            "Sid": "FunctionsOnlyInPrivateSubnets",
+            "Effect": "Deny",
+            "Action": list(actions),
+            "Resource": "*",
+            "Condition": {
+                "ForAnyValue:StringNotEquals": {
+                    "lambda:SubnetIds": ["${PrivateSubnetIdA}", "${PrivateSubnetIdB}"]
+                }
+            },
+        },
+        {
+            "Sid": "FunctionsOnlyWithTheLambdaSecurityGroup",
+            "Effect": "Deny",
+            "Action": list(actions),
+            "Resource": "*",
+            "Condition": {
+                "ForAnyValue:StringNotEquals": {"lambda:SecurityGroupIds": ["${LambdaSecurityGroupId}"]}
+            },
+        },
+    ]
 
 
 def check_deploy_policy(name: str, statements: list) -> list:
@@ -903,6 +1051,9 @@ def check_deploy_policy(name: str, statements: list) -> list:
             findings.append(name + ": the deny list must contain " + action)
     if not has_function_deny:
         findings.append(name + ": the deny of privileged function changes must be exact")
+    for expected in expected_vpc_denies():
+        if expected not in statements:
+            findings.append(name + " " + expected["Sid"] + ": reviewed VPC deny is missing or changed")
     if production:
         for action in PRODUCTION_REQUIRED_DENY:
             if action not in denied:
@@ -1005,11 +1156,18 @@ def expected_boundary() -> dict:
             "Condition": {"ArnNotEquals": {"aws:PrincipalArn": ROLE_PREFIX + "api-identity"}},
         },
         {
-            "Sid": "InvokeOnlyForKeyMaintenance",
+            "Sid": "InvokeOnlyForRotationOrchestrator",
             "Effect": "Deny",
             "Action": ["lambda:InvokeFunction"],
             "Resource": "*",
-            "Condition": {"ArnNotEquals": {"aws:PrincipalArn": ROLE_PREFIX + "key-maintenance"}},
+            "Condition": {
+                "ArnNotEquals": {
+                    "aws:PrincipalArn": [
+                        ROLE_PREFIX + "key-rotation-orchestrator",
+                        ROLE_PREFIX + "scheduler-cleanup",
+                    ]
+                }
+            },
         },
         {
             "Sid": "NoReEncryptToAnotherKey",
@@ -1049,9 +1207,9 @@ def check_boundary_policy(name: str, statements: list) -> list:
             if condition["StringNotEquals"].get("kms:EncryptionContext:app") == "CareLog":
                 has_context_deny = True
         if isinstance(condition.get("ArnNotEquals"), dict):
-            arn = str(condition["ArnNotEquals"].get("aws:PrincipalArn", ""))
+            arns = as_list(condition["ArnNotEquals"].get("aws:PrincipalArn", []))
             for action in actions:
-                bound_roles[action] = arn
+                bound_roles[action] = sorted(arns)
 
     expected_maximum = BOUNDARY_ACTIONS.union(ENI_ACTIONS)
     if frozenset(allowed) != expected_maximum:
@@ -1063,8 +1221,11 @@ def check_boundary_policy(name: str, statements: list) -> list:
     if not has_context_deny:
         findings.append(name + ": KMS use without the app context must be denied")
     for action in BOUNDARY_ROLE_BINDINGS:
-        if bound_roles.get(action) != ROLE_PREFIX + BOUNDARY_ROLE_BINDINGS[action]:
-            findings.append(name + ": " + action + " must be bound to its role")
+        expected_roles = []
+        for role in BOUNDARY_ROLE_BINDINGS[action]:
+            expected_roles.append(ROLE_PREFIX + role)
+        if bound_roles.get(action) != sorted(expected_roles):
+            findings.append(name + ": " + action + " must be bound to its roles")
     return findings
 
 
@@ -1111,6 +1272,228 @@ def check_trust_policy(name: str, statements: list) -> list:
     return findings
 
 
+def check_endpoint_policy(name: str, statements: list) -> list:
+    """Return the findings of an interface endpoint policy."""
+    findings = []
+    rules = ENDPOINT_RULES[name]
+    roles = []
+    for role in rules["roles"]:
+        roles.append(ROLE_PREFIX + role)
+    for statement in statements:
+        label = statement_label(name, statement)
+        if statement.get("Effect") != "Allow":
+            continue
+        if statement.get("Principal") != "*":
+            findings.append(label + ": an endpoint policy names roles in its condition")
+        for action in lower_actions(statement.get("Action", [])):
+            if action not in rules["actions"]:
+                findings.append(label + ": action not allowed through the endpoint " + action)
+        for resource in as_list(statement.get("Resource", [])):
+            if resource not in rules["resources"]:
+                findings.append(label + ": resource not allowed through the endpoint")
+        condition = statement.get("Condition", {})
+        if string_equals(statement).get("aws:PrincipalAccount") != "${AccountId}":
+            findings.append(label + ": only principals of this account")
+        arns = []
+        if isinstance(condition.get("ArnEquals"), dict):
+            arns = as_list(condition["ArnEquals"].get("aws:PrincipalArn", []))
+        if len(arns) == 0:
+            findings.append(label + ": the allowed roles must be named")
+        for arn in arns:
+            if arn not in roles:
+                findings.append(label + ": role not allowed through the endpoint")
+        if name == "endpoint-ses.json":
+            if string_equals(statement).get("ses:FromAddress") != "no-reply@${WebDomain}":
+                findings.append(label + ": email needs the fixed sender address")
+    return findings
+
+
+def check_admin_policy(name: str, statements: list) -> list:
+    """Return the findings of a key administration identity policy."""
+    findings = []
+    allowed = ADMIN_RULES[name]
+    has_crypto_deny = False
+    for statement in statements:
+        label = statement_label(name, statement)
+        actions = lower_actions(statement.get("Action", []))
+        if statement.get("Effect") == "Deny":
+            covers = True
+            for action in KEY_DENIED_CRYPTO:
+                if action.lower() not in actions:
+                    covers = False
+            if covers and statement.get("Resource") == "*" and "Condition" not in statement:
+                has_crypto_deny = True
+            continue
+        for action in actions:
+            if action not in allowed:
+                findings.append(label + ": administration action not allowed " + action)
+            if action == "kms:createkey":
+                tags = statement.get("Condition", {}).get("StringLike", {})
+                if "aws:RequestTag/sujuvast:purpose" not in tags:
+                    findings.append(label + ": new keys need the purpose tag")
+    if name == "admin-breakglass-user.json":
+        for statement in statements:
+            if statement.get("Effect") != "Allow":
+                continue
+            for resource in as_list(statement.get("Resource", [])):
+                if resource not in BREAKGLASS_USER_ROLES:
+                    findings.append(statement_label(name, statement) + ": only the break-glass roles")
+            if string_equals(statement) != {} or statement.get("Condition", {}).get("Bool") != {
+                "aws:MultiFactorAuthPresent": "true"
+            }:
+                findings.append(statement_label(name, statement) + ": MFA is required")
+        return findings
+    if not has_crypto_deny:
+        findings.append(name + ": administrators must be denied every crypto operation")
+    return findings
+
+
+def check_other_trust(name: str, statements: list) -> list:
+    """Return the findings of the key administration and orchestrator trusts."""
+    findings = []
+    if len(statements) != 1:
+        findings.append(name + ": exactly one trust statement")
+        return findings
+    statement = statements[0]
+    label = statement_label(name, statement)
+    principal = statement.get("Principal")
+    condition = statement.get("Condition", {})
+    if lower_actions(statement.get("Action", [])) != ["sts:assumerole"]:
+        findings.append(label + ": Action must be sts:AssumeRole")
+    if name == "trust-key-admin.json":
+        if principal != {"AWS": "arn:aws:iam::${AccountId}:root"}:
+            findings.append(label + ": the key admin trusts its own account only")
+        arn = ""
+        if isinstance(condition.get("ArnLike"), dict):
+            arn = str(condition["ArnLike"].get("aws:PrincipalArn", ""))
+        expected = (
+            "arn:aws:iam::${AccountId}:role/aws-reserved/sso.amazonaws.com/${Region}/AWSReservedSSO_SujuvastKeyAdmin_*"
+        )
+        if arn != expected:
+            findings.append(label + ": only the key admin permission set may assume the role")
+    elif name == "trust-key-breakglass.json":
+        if principal != {"AWS": "arn:aws:iam::${ManagementAccountId}:root"}:
+            findings.append(label + ": only the management account")
+        named = ""
+        if isinstance(condition.get("ArnEquals"), dict):
+            named = str(condition["ArnEquals"].get("aws:PrincipalArn", ""))
+        if named != "arn:aws:iam::${ManagementAccountId}:user/sujuvast-breakglass":
+            findings.append(label + ": only the sealed break-glass user")
+        mfa = condition.get("Bool", {}).get("aws:MultiFactorAuthPresent")
+        age = condition.get("NumericLessThan", {}).get("aws:MultiFactorAuthAge")
+        if mfa != "true" or age is None or int(age) > 900:
+            findings.append(label + ": break-glass needs a fresh MFA")
+    elif name == "trust-scheduler-cleanup.json":
+        if principal != {"Service": "scheduler.amazonaws.com"}:
+            findings.append(label + ": only the scheduler may assume this role")
+        if string_equals(statement).get("aws:SourceAccount") != "${AccountId}":
+            findings.append(label + ": the source account is required")
+        source = ""
+        if isinstance(condition.get("ArnEquals"), dict):
+            source = str(condition["ArnEquals"].get("aws:SourceArn", ""))
+        if source != "arn:aws:scheduler:${Region}:${AccountId}:schedule/default/sujuvast-${Stage}-cleanup":
+            findings.append(label + ": only the cleanup schedule")
+    else:
+        if principal != {"Service": "states.amazonaws.com"}:
+            findings.append(label + ": only Step Functions may assume the orchestrator")
+        if string_equals(statement).get("aws:SourceAccount") != "${AccountId}":
+            findings.append(label + ": the source account is required")
+        source = ""
+        if isinstance(condition.get("ArnEquals"), dict):
+            source = str(condition["ArnEquals"].get("aws:SourceArn", ""))
+        expected = "arn:aws:states:${Region}:${AccountId}:stateMachine:sujuvast-${Stage}-key-rotation"
+        if source != expected:
+            findings.append(label + ": only the key rotation state machine")
+    return findings
+
+
+def check_orchestrator_policy(name: str, statements: list) -> list:
+    """Return the findings of the key rotation orchestrator policy."""
+    findings = []
+    for statement in statements:
+        label = statement_label(name, statement)
+        if statement.get("Effect") != "Allow":
+            continue
+        if lower_actions(statement.get("Action", [])) != ["lambda:invokefunction"]:
+            findings.append(label + ": the orchestrator may only invoke the rotation steps")
+        for resource in as_list(statement.get("Resource", [])):
+            if resource not in ROTATION_FUNCTIONS:
+                findings.append(label + ": function not part of the key rotation")
+    return findings
+
+
+def check_scp(name: str, statements: list) -> list:
+    """Return the findings of the service control policy."""
+    findings = []
+    sids = []
+    for statement in statements:
+        sids.append(statement.get("Sid"))
+        if statement.get("Effect") != "Deny":
+            findings.append(statement_label(name, statement) + ": an SCP of this design only denies")
+        if "Principal" in statement:
+            findings.append(statement_label(name, statement) + ": an SCP has no Principal")
+    for sid in SCP_FILES[name]:
+        if sid not in sids:
+            findings.append(name + ": the statement " + sid + " is required")
+    for sid in sids:
+        if sid not in SCP_FILES[name]:
+            findings.append(name + ": unexpected statement " + str(sid))
+    return findings
+
+
+def check_scheduler_policy(name: str, statements: list) -> list:
+    """Return the findings of the scheduler execution role policy."""
+    findings = []
+    for statement in statements:
+        label = statement_label(name, statement)
+        if lower_actions(statement.get("Action", [])) != ["lambda:invokefunction"]:
+            findings.append(label + ": the scheduler may only invoke the cleanup")
+        if as_list(statement.get("Resource", [])) != [FUNCTION_PREFIX + "scheduled-cleanup"]:
+            findings.append(label + ": the scheduler may only invoke the cleanup function")
+    return findings
+
+
+# SHA-256 of the canonical JSON of every reviewed policy draft. A policy
+# change needs a reviewed change of its pin (F-1: exact, not heuristic).
+POLICY_SHA256 = {
+    "admin-breakglass-user.json": "1295cbb54afd0f3d2381b41ddffe5fc5dd6ee462efa2cf78c951ed887c74701d",
+    "admin-key-admin.json": "0345b980a6ede654b584d26156339d3b683cf34862a5ca261fa5ea90d6243004",
+    "admin-key-breakglass.json": "b48225ca8a7f2d90331caa93c4e8b4501a4d5900e2584d665c2f7cda973fe814",
+    "boundary-workload.json": "81718b33e713e1a1797bfa166d7592fba2bb416dc730bb8d70f0c3432c9d1b66",
+    "deploy-ci-nonprod.json": "4a4295010278438633f8dcb80f0a9d5f4bde25cd368b9eb6a6157a6e601ff395",
+    "deploy-ci-production.json": "d30fc5da56d12a728661ad66f38b0a026f6fdb32faabf84ed3f80f47a47ed3cb",
+    "endpoint-kms.json": "b9a7bedebb7d533648d1decdcc712d9f65ef15b440ea475d3d64ae72f63d169c",
+    "endpoint-ses.json": "103e0f060fdead6b3ee9ef96c734aabf78724aef4a2bf7bc166bc0cb53885e7d",
+    "keypolicy-authenticator-seed.json": "7d8db134674483c6ed6dca6be6e4d1f20c2748299107b717811c94d9fb2a262e",
+    "keypolicy-business-field.json": "ddb54737a376f0486866e572f490c16730d683958399b2efeef65e2a34e4f9ac",
+    "runtime-api-activation.json": "89da2e4ccd8f26e70d7a1994358d43272616a89421bd2912ad3960438866c2e7",
+    "runtime-api-business.json": "973ab986fc3cd7d1fd51744d0299d82218e7fba9e68f99f0b4ee9ae44bca4768",
+    "runtime-api-identity.json": "830ee6a991e12617e9cd46f481decc0cd28eb25ef1927cd0075ecafcb3c26a9b",
+    "runtime-envelope-verifier-authenticator-seed.json": "de6fe149022237eeae142e832e071f8a4c5810b89aed768d4c1111f9922d732f",
+    "runtime-envelope-verifier-business-field.json": "1ac0ca86c4ccae516140b467ef8f1296f938626893321dbb1f3eed807beaaf78",
+    "runtime-key-maintenance.json": "82a24b7d3f13de692a5f47a4b994880b9cb5a207191437df889b6de9b67e8502",
+    "runtime-migrator.json": "ece28101dc0153ea1ac68ab26ce668b60e237f2e57c1f96b3b1e0d91f5c15ad2",
+    "runtime-scheduled-cleanup.json": "a86f614fb6b10b5cb262ca6ede7dc984d86b424cd8e90ec859f3506c9373b147",
+    "scp-key-administration.json": "58a7d90ff2cdba6d255cf74e07bb69b2c93c16af0ce8a3aa91bf732d7d66c2e0",
+    "scp-workload-baseline.json": "635b14c8ae33e39e4f3cf03a78a9df8adf38dbe0e59c708fc428357a7213287a",
+    "service-key-rotation-orchestrator.json": "abe15e9eb9ee049b19cfa77d557155905406f67b28848145c54ac9ec1e3f9b46",
+    "service-scheduler-cleanup.json": "ebea9fba8e4efe1e7364e8d5aecf7cbccd695893a6bc1b7bdea59ea63f661a02",
+    "trust-github-deploy-demo.json": "2a3b3b3ff8beb5053782773f885ca6684370b009bdcfa5e9b22c750336e4fe41",
+    "trust-github-deploy-nonprod.json": "a06495f2211718d4691b0f29edf8a1ed91ec75cb8a159fcddac79fb231dcacc3",
+    "trust-github-deploy-production.json": "64fd0471c8b257a70fe674a8317bdf13cd3d73751f9c9a203ad489643ff41ff5",
+    "trust-key-admin.json": "11aa2da2033dd9484cfc06fd8ce667f2019383bfece4ca82f3db4a4581378823",
+    "trust-key-breakglass.json": "ef1e78515e8dbf7298bf64515ab482c11c24643b82c92e24578b153be6473a54",
+    "trust-key-rotation-orchestrator.json": "641d1f83f07e31a72096daf571ee93ce129439db678e7bff5554802ce1e214a9",
+    "trust-scheduler-cleanup.json": "a6f0e33fe58fdcfede4a60b8b33e1a763070dca4bb9fc76fdbd7d225ae31eeca",
+}
+
+
+def canonical_sha256(document: object) -> str:
+    """Return the SHA-256 of a JSON document in canonical form."""
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def check_policies(iam_dir: Path) -> list:
     """Return the findings of every policy file in the IAM directory."""
     findings = []
@@ -1131,6 +1514,8 @@ def check_policies(iam_dir: Path) -> list:
             findings.append(path.name + ": invalid JSON (" + type(error).__name__ + ")")
             continue
         findings.extend(check_policy_document(path.name, document))
+        if POLICY_SHA256.get(path.name) != canonical_sha256(document):
+            findings.append(path.name + ": changed without updating the reviewed policy pin")
     for name in sorted(EXPECTED_POLICY_FILES):
         if name not in found:
             findings.append(name + ": the policy file is missing")
@@ -1168,6 +1553,10 @@ def check_environments(config: object) -> list:
     prefix = ACCOUNT_PLACEHOLDER_PREFIX
     for stage in EXPECTED_DOMAINS:
         entry = environments[stage]
+        if entry.get("api") is not EXPECTED_API[stage]:
+            findings.append(stage + ": api must be exactly " + str(EXPECTED_API[stage]))
+        if entry.get("monthlyBudgetUsd") != EXPECTED_BUDGET[stage]:
+            findings.append(stage + ": the monthly budget is pinned to " + str(EXPECTED_BUDGET[stage]))
         if entry.get("aws") is not True:
             findings.append(stage + ": a cloud stage must have aws true")
         expected_domains = EXPECTED_DOMAINS[stage]
@@ -1220,6 +1609,7 @@ def _check_environment_entry(stage: str, entry: dict, prefix: str) -> list:
 
     if entry.get("api") is True:
         findings.extend(_check_api_limits(stage, entry))
+        findings.extend(_check_network(stage, entry))
         if sorted(entry.get("kmsKeys", [])) != ["authenticator-seed", "business-field"]:
             findings.append(stage + ": an API stage needs both keys")
         if entry.get("logRetentionDays") not in LOG_RETENTION_VALUES:
@@ -1248,6 +1638,39 @@ def _check_environment_entry(stage: str, entry: dict, prefix: str) -> list:
             findings.append(stage + ": a demo must have no API and no database")
         if len(entry.get("kmsKeys", [])) != 0:
             findings.append(stage + ": a demo must have no keys")
+    return findings
+
+
+EXPECTED_API = {"development": True, "test": True, "demo": False, "production": True}
+EXPECTED_BUDGET = {"development": 15, "test": 10, "demo": 2, "production": 30}
+EXPECTED_NETWORK_STAGES = ("development", "test", "production")
+
+REQUIRED_NETWORK = {
+    "privateSubnetAzCount": 2,
+    "internetGateway": False,
+    "natGateway": False,
+    "ipv6Egress": False,
+    "interfaceEndpoints": ["kms", "email"],
+    "dnsFirewall": "allowlist-only",
+}
+ENDPOINT_AZ_COUNTS = (1, 2)
+
+
+def _check_network(stage: str, entry: dict) -> list:
+    """Return the findings of the network of an API stage (PrivateLink only)."""
+    findings = []
+    network = entry.get("network")
+    if not isinstance(network, dict):
+        findings.append(stage + ": an API stage needs the network section")
+        return findings
+    for key in REQUIRED_NETWORK:
+        if network.get(key) != REQUIRED_NETWORK[key]:
+            findings.append(stage + ": network " + key + " must be " + str(REQUIRED_NETWORK[key]))
+    if network.get("endpointAzCount") not in ENDPOINT_AZ_COUNTS:
+        findings.append(stage + ": the endpoints use one or two availability zones")
+    for key in network:
+        if key not in REQUIRED_NETWORK and key != "endpointAzCount":
+            findings.append(stage + ": unknown network setting " + key)
     return findings
 
 
@@ -1410,6 +1833,18 @@ def check_workflow(name: str, text: str) -> list:
             job = jobs[job_name]
             if isinstance(job, dict) and "environment" in job:
                 findings.append(name + ": deployment environments are not allowed in D1")
+            if isinstance(job, dict) and name in OWNED_WORKFLOWS:
+                for key in ("container", "services"):
+                    if key in job:
+                        findings.append(name + ": job " + key + " images are not allowed in D1")
+                runs_on = job.get("runs-on")
+                if not isinstance(runs_on, str) or not runs_on.startswith("ubuntu-"):
+                    findings.append(name + ": only GitHub-hosted ubuntu runners are allowed")
+    if "workflow_run" in events:
+        findings.append(name + ": workflow_run is not allowed")
+    permissions = workflow.get("permissions")
+    if name in OWNED_WORKFLOWS and permissions != {"contents": "read"}:
+        findings.append(name + ": the owned workflow reads contents only")
 
     for credential in AWS_CREDENTIAL_NAMES:
         if credential in text:
@@ -1417,13 +1852,55 @@ def check_workflow(name: str, text: str) -> list:
     if "configure-aws-credentials" in text:
         findings.append(name + ": AWS credentials are not allowed in D1")
 
+    if isinstance(jobs, dict):
+        for job_name in jobs:
+            job = jobs[job_name]
+            if isinstance(job, dict) and "uses" in job:
+                findings.append(name + ": reusable workflows are not allowed in D1")
+            if isinstance(job, dict) and job.get("secrets") == "inherit":
+                findings.append(name + ": secrets: inherit is not allowed")
+
+    findings.extend(_check_secret_references(name, text))
+
     for step in _walk_steps(workflow):
         label = name + " step " + str(step.get("name", "<unnamed>"))
         if "run" in step:
             findings.extend(check_run_command(label, str(step["run"])))
-        if "uses" in step and name in OWNED_WORKFLOWS:
-            if not _is_pinned(str(step["uses"])):
+        if "uses" in step:
+            uses = str(step["uses"])
+            if not _is_allowed_action(uses):
+                findings.append(label + ": action not on the allowlist " + uses)
+            if name in OWNED_WORKFLOWS and not _is_pinned(uses):
                 findings.append(label + ": actions must be pinned to a commit SHA")
+    return findings
+
+
+def _is_allowed_action(uses: str) -> bool:
+    """Tell whether a step action is on the allowlist."""
+    at = uses.find("@")
+    name = uses
+    if at >= 0:
+        name = uses[:at]
+    return name in ALLOWED_ACTIONS
+
+
+def _check_secret_references(name: str, text: str) -> list:
+    """Return findings for secrets other than GITHUB_TOKEN."""
+    findings = []
+    stripped = text.replace(" ", "")
+    if "secrets[" in stripped or "toJSON(secrets" in stripped or "toJson(secrets" in stripped:
+        findings.append(name + ": indirect secret access is not allowed")
+    if "secrets:" in stripped.replace("secrets:inherit", "") and "secrets." not in stripped:
+        findings.append(name + ": passing secrets is not allowed in D1")
+    start = text.find("secrets.")
+    while start >= 0:
+        end = start + len("secrets.")
+        while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+            end = end + 1
+        secret = text[start + len("secrets.") : end]
+        if secret != "GITHUB_TOKEN":
+            findings.append(name + ": secret " + secret + " is not allowed in D1")
+        start = text.find("secrets.", end)
     return findings
 
 
@@ -1649,6 +2126,78 @@ def check_deploy_gate(stages_text: str, config_text: str) -> list:
     return findings
 
 
+# SHA-256 of the reviewed gate files (N-07). A change of either file needs a
+# reviewed change of this pin in the same pull request (CODEOWNERS for infra/).
+GATE_FILE_SHA256 = {
+    "src/stages.ts": "a0928ad7fc6fe90b53754c5d02bfe7cbabb4f1560b683fbef2ebc171c8f2fb65",
+    "sst.config.ts": "a75b06b70f96f415e39d78e10ff49fc6e5dc05c7fb4e3f0c3bf6931379ed24e9",
+}
+# Constructs that could override the gate at run time.
+FORBIDDEN_TS_TOKENS = (
+    "prototype",
+    "eval(",
+    "Function(",
+    "globalThis",
+    "Reflect.",
+    "Object.defineProperty",
+    "__proto__",
+)
+
+
+def file_sha256(path: Path) -> str:
+    """Return the SHA-256 of a file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check_gate_pins() -> list:
+    """Return findings unless the gate files are the reviewed ones."""
+    findings = []
+    for relative in GATE_FILE_SHA256:
+        path = INFRA_DIR / relative
+        if not path.is_file():
+            findings.append(relative + ": the gate file is missing")
+            continue
+        if file_sha256(path) != GATE_FILE_SHA256[relative]:
+            findings.append(relative + ": changed without updating the reviewed gate pin")
+    for path in sorted((INFRA_DIR / "src").glob("stages.*")):
+        if path.name != "stages.ts":
+            findings.append(path.name + ": a second stages module could shadow the gate")
+    return findings
+
+
+def check_typescript_tokens() -> list:
+    """Return findings for constructs that could override the gate."""
+    findings = []
+    paths = [SST_CONFIG_FILE]
+    for path in sorted((INFRA_DIR / "src").glob("*.ts")):
+        paths.append(path)
+    for path in paths:
+        source = strip_comments(path.read_text(encoding="utf-8"))
+        for token in FORBIDDEN_TS_TOKENS:
+            if token in source:
+                findings.append(path.name + ": forbidden construct " + token)
+    return findings
+
+
+CONFIDENTIAL_DOCUMENTS = ("threat-model.md", "handover-agent-a.md", "handover-agent-b.md")
+
+
+def check_confidential_ignore() -> list:
+    """Return findings unless confidential documents are ignored by git."""
+    findings = []
+    ignore_file = INFRA_DIR / ".gitignore"
+    text = ""
+    if ignore_file.is_file():
+        text = ignore_file.read_text(encoding="utf-8")
+    lines = []
+    for line in text.splitlines():
+        lines.append(line.strip())
+    for document in CONFIDENTIAL_DOCUMENTS:
+        if "design/" + document not in lines:
+            findings.append("infra/.gitignore must ignore design/" + document)
+    return findings
+
+
 def check_single_sst_config() -> list:
     """Return findings for SST configuration files outside infra/sst.config.ts."""
     findings = []
@@ -1693,6 +2242,9 @@ def run_all() -> list:
         )
     )
     findings.extend(check_single_sst_config())
+    findings.extend(check_gate_pins())
+    findings.extend(check_confidential_ignore())
+    findings.extend(check_typescript_tokens())
     return findings
 
 

@@ -99,11 +99,33 @@ class RuntimePolicyTest(unittest.TestCase):
         findings = findings_of("runtime-envelope-verifier-business-field.json", document)
         self.assertTrue(any_contains(findings, "kms:generatedatakey"))
 
-    def test_verifier_needs_no_network_interfaces(self):
+    def test_verifier_runs_in_the_vpc(self):
         name = "runtime-envelope-verifier-business-field.json"
         document = policy(name)
-        document["Statement"].append(copy.deepcopy(statement(policy("runtime-migrator.json"), "VpcNetworkInterfaces")))
-        self.assertNotEqual(findings_of(name, document), [])
+        kept = []
+        for item in document["Statement"]:
+            if item["Sid"] not in ("VpcNetworkInterfaces", "NoEniFromFunctionCode"):
+                kept.append(item)
+        document["Statement"] = kept
+        findings = findings_of(name, document)
+        self.assertTrue(any_contains(findings, "network interface rights"))
+
+    def test_kms_use_needs_the_stage_vpc(self):
+        document = policy("runtime-api-business.json")
+        del statement(document, "BusinessFieldKey")["Condition"]["StringEquals"]["aws:SourceVpc"]
+        findings = findings_of("runtime-api-business.json", document)
+        self.assertTrue(any_contains(findings, "from the stage VPC"))
+
+    def test_email_needs_the_stage_vpc(self):
+        document = policy("runtime-api-identity.json")
+        statement(document, "AccountEmailOnly")["Condition"]["StringEquals"]["aws:SourceVpc"] = "vpc-other"
+        findings = findings_of("runtime-api-identity.json", document)
+        self.assertTrue(any_contains(findings, "from the stage VPC"))
+
+    def test_email_covers_identity_and_configuration_set_only(self):
+        document = policy("runtime-api-identity.json")
+        statement(document, "AccountEmailOnly")["Resource"] = ["${SesIdentityArn}"]
+        self.assertNotEqual(findings_of("runtime-api-identity.json", document), [])
 
     def test_kms_use_needs_the_encryption_context(self):
         document = policy("runtime-api-business.json")
@@ -138,9 +160,10 @@ class RuntimePolicyTest(unittest.TestCase):
                                       "Resource": "arn:aws:ssm:${Region}:${AccountId}:parameter/x"})
         self.assertNotEqual(findings_of("runtime-api-business.json", document), [])
 
-    def test_invoking_the_migrator_is_refused(self):
+    def test_key_maintenance_may_not_invoke_functions(self):
         document = policy("runtime-key-maintenance.json")
-        statement(document, "InvokeVerifiersOnly")["Resource"] = [FUNCTION + "migrator"]
+        document["Statement"].append({"Sid": "Invoke", "Effect": "Allow", "Action": "lambda:InvokeFunction",
+                                      "Resource": FUNCTION + "envelope-verifier-business-field"})
         self.assertNotEqual(findings_of("runtime-key-maintenance.json", document), [])
 
     def test_reencrypt_across_keys_is_refused(self):
@@ -231,6 +254,225 @@ class KeyPolicyTest(unittest.TestCase):
         item = statement(document, "NoCryptoForAnyoneElse")
         item["Condition"]["ArnNotEquals"]["aws:PrincipalArn"].append(ROLE + "migrator")
         self.assertNotEqual(findings_of(self.name, document), [])
+
+
+class PrivateLinkTest(unittest.TestCase):
+    def test_endpoint_policies_pass(self):
+        for name in ("endpoint-kms.json", "endpoint-ses.json"):
+            self.assertEqual(findings_of(name, policy(name)), [], name)
+
+    def test_endpoint_refuses_foreign_role(self):
+        document = policy("endpoint-kms.json")
+        document["Statement"][0]["Condition"]["ArnEquals"]["aws:PrincipalArn"].append(ROLE + "migrator")
+        self.assertNotEqual(findings_of("endpoint-kms.json", document), [])
+
+    def test_endpoint_refuses_other_account(self):
+        document = policy("endpoint-ses.json")
+        del document["Statement"][0]["Condition"]["StringEquals"]["aws:PrincipalAccount"]
+        self.assertNotEqual(findings_of("endpoint-ses.json", document), [])
+
+    def test_endpoint_refuses_other_key_or_action(self):
+        document = policy("endpoint-kms.json")
+        document["Statement"][0]["Resource"].append("*")
+        document["Statement"][0]["Action"].append("kms:Encrypt")
+        findings = findings_of("endpoint-kms.json", document)
+        self.assertTrue(any_contains(findings, "kms:encrypt"))
+        self.assertTrue(any_contains(findings, "resource not allowed"))
+
+    def test_key_policy_requires_the_stage_vpc(self):
+        name = "keypolicy-authenticator-seed.json"
+        document = policy(name)
+        kept = []
+        for item in document["Statement"]:
+            if item["Sid"] != "CryptoOnlyFromTheStageVpc":
+                kept.append(item)
+        document["Statement"] = kept
+        self.assertNotEqual(findings_of(name, document), [])
+
+
+class ReviewRound3Test(unittest.TestCase):
+    """P-01 .. P-13 of the D1-R2 review."""
+
+    def test_ci_may_not_run_functions_outside_the_vpc(self):
+        for name in ("deploy-ci-nonprod.json", "deploy-ci-production.json"):
+            for sid in ("FunctionsOnlyInTheStageVpc", "FunctionsNeverWithoutVpc",
+                        "FunctionsOnlyInPrivateSubnets", "FunctionsOnlyWithTheLambdaSecurityGroup"):
+                document = policy(name)
+                kept = []
+                for item in document["Statement"]:
+                    if item["Sid"] != sid:
+                        kept.append(item)
+                document["Statement"] = kept
+                self.assertNotEqual(findings_of(name, document), [], name + sid)
+
+    def test_neutralised_vpc_deny_is_refused(self):
+        document = policy("deploy-ci-nonprod.json")
+        statement(document, "FunctionsNeverWithoutVpc")["Condition"] = {"Null": {"lambda:VpcIds": "false"}}
+        self.assertNotEqual(findings_of("deploy-ci-nonprod.json", document), [])
+
+    def test_scp_denies_internet_paths_and_functions_outside_the_vpc(self):
+        document = policy("scp-workload-baseline.json")
+        sids = []
+        for item in document["Statement"]:
+            sids.append(item["Sid"])
+        self.assertIn("NoInternetPaths", sids)
+        self.assertIn("NoLambdaOutsideVpc", sids)
+        kept = []
+        for item in document["Statement"]:
+            if item["Sid"] != "NoInternetPaths":
+                kept.append(item)
+        document["Statement"] = kept
+        self.assertNotEqual(findings_of("scp-workload-baseline.json", document), [])
+
+    def test_scp_has_no_unexpected_statement(self):
+        document = policy("scp-key-administration.json")
+        document["Statement"].append({"Sid": "Extra", "Effect": "Deny", "Action": ["iam:*"], "Resource": "*"})
+        self.assertNotEqual(findings_of("scp-key-administration.json", document), [])
+
+    def test_key_admin_needs_both_tags(self):
+        document = policy("admin-key-admin.json")
+        self.assertIn("aws:RequestTag/sujuvast:stage",
+                      statement(document, "CreateTaggedApplicationKeys")["Condition"]["Null"])
+        statement(document, "CreateTaggedApplicationKeys")["Condition"].pop("StringLike")
+        self.assertNotEqual(findings_of("admin-key-admin.json", document), [])
+
+    def test_breakglass_trust_names_the_user_in_a_condition(self):
+        document = policy("trust-key-breakglass.json")
+        del document["Statement"][0]["Condition"]["ArnEquals"]
+        self.assertNotEqual(findings_of("trust-key-breakglass.json", document), [])
+
+    def test_breakglass_user_may_only_assume_breakglass_roles(self):
+        document = policy("admin-breakglass-user.json")
+        statement(document, "AssumeBreakGlassRolesOnly")["Resource"].append("arn:aws:iam::*:role/*")
+        self.assertNotEqual(findings_of("admin-breakglass-user.json", document), [])
+
+    def test_scheduler_may_only_invoke_cleanup(self):
+        document = policy("service-scheduler-cleanup.json")
+        document["Statement"][0]["Resource"] = FUNCTION + "migrator"
+        self.assertNotEqual(findings_of("service-scheduler-cleanup.json", document), [])
+
+    def test_indirect_secret_access_is_refused(self):
+        for expression in ("${{ secrets['KEY'] }}", "${{ toJSON(secrets) }}"):
+            text = SAFE_WORKFLOW.replace("python3 -I infra/checks/infra_checks.py", "echo " + expression)
+            self.assertNotEqual(infra_checks.check_workflow("x.yml", text), [], expression)
+
+    def test_owned_workflow_container_and_runner_are_refused(self):
+        text = SAFE_WORKFLOW.replace("runs-on: ubuntu-24.04", "runs-on: self-hosted")
+        self.assertNotEqual(infra_checks.check_workflow("cloud-checks.yml", text), [])
+        text = SAFE_WORKFLOW.replace("runs-on: ubuntu-24.04",
+                                     "runs-on: ubuntu-24.04\n    container: ghcr.io/x/y:latest")
+        self.assertNotEqual(infra_checks.check_workflow("cloud-checks.yml", text), [])
+        text = SAFE_WORKFLOW.replace("contents: read", "contents: write")
+        self.assertNotEqual(infra_checks.check_workflow("cloud-checks.yml", text), [])
+
+    def test_shared_workflow_services_are_not_flagged(self):
+        text = SAFE_WORKFLOW.replace("runs-on: ubuntu-24.04",
+                                     "runs-on: ubuntu-24.04\n    services:\n      postgres:\n        image: postgres:16")
+        self.assertEqual(infra_checks.check_workflow("ci.yml", text), [])
+
+    def test_api_flag_must_be_a_real_boolean(self):
+        config = infra_checks.load_json(infra_checks.ENVIRONMENTS_FILE)
+        config["environments"]["production"]["api"] = "yes"
+        self.assertNotEqual(infra_checks.check_environments(config), [])
+        config = infra_checks.load_json(infra_checks.ENVIRONMENTS_FILE)
+        config["environments"]["production"]["api"] = False
+        config["environments"]["production"]["network"] = None
+        self.assertNotEqual(infra_checks.check_environments(config), [])
+
+    def test_budgets_are_pinned(self):
+        config = infra_checks.load_json(infra_checks.ENVIRONMENTS_FILE)
+        config["environments"]["development"]["monthlyBudgetUsd"] = 20
+        self.assertNotEqual(infra_checks.check_environments(config), [])
+        config = infra_checks.load_json(infra_checks.ENVIRONMENTS_FILE)
+        self.assertEqual(config["environments"]["development"]["monthlyBudgetUsd"], 15)
+        self.assertEqual(config["environments"]["production"]["monthlyBudgetUsd"], 30)
+
+    def test_confidential_documents_are_ignored(self):
+        self.assertEqual(infra_checks.check_confidential_ignore(), [])
+        for name in infra_checks.CONFIDENTIAL_DOCUMENTS:
+            self.assertIn("design/" + name, (infra_checks.INFRA_DIR / ".gitignore").read_text())
+
+
+class KeyAdministrationTest(unittest.TestCase):
+    def test_administration_files_pass(self):
+        for name in ("admin-key-admin.json", "admin-key-breakglass.json", "admin-breakglass-user.json",
+                     "trust-key-admin.json", "trust-key-breakglass.json",
+                     "trust-key-rotation-orchestrator.json", "trust-scheduler-cleanup.json",
+                     "service-key-rotation-orchestrator.json", "service-scheduler-cleanup.json",
+                     "scp-workload-baseline.json", "scp-key-administration.json"):
+            self.assertEqual(findings_of(name, policy(name)), [], name)
+
+    def test_admin_may_not_use_keys(self):
+        document = policy("admin-key-admin.json")
+        statement(document, "ListKeys")["Action"].append("kms:Decrypt")
+        self.assertNotEqual(findings_of("admin-key-admin.json", document), [])
+
+    def test_admin_crypto_deny_is_required(self):
+        document = policy("admin-key-breakglass.json")
+        statement(document, "NeverUseKeys")["Condition"] = {"Bool": {"aws:SecureTransport": "false"}}
+        self.assertNotEqual(findings_of("admin-key-breakglass.json", document), [])
+
+    def test_key_admin_trust_is_the_permission_set_only(self):
+        document = policy("trust-key-admin.json")
+        document["Statement"][0]["Condition"]["ArnLike"]["aws:PrincipalArn"] = "arn:aws:iam::${AccountId}:role/*"
+        self.assertNotEqual(findings_of("trust-key-admin.json", document), [])
+
+    def test_breakglass_needs_fresh_mfa(self):
+        document = policy("trust-key-breakglass.json")
+        document["Statement"][0]["Condition"]["NumericLessThan"]["aws:MultiFactorAuthAge"] = "86400"
+        self.assertNotEqual(findings_of("trust-key-breakglass.json", document), [])
+
+    def test_breakglass_admin_may_not_decrypt(self):
+        name = "keypolicy-business-field.json"
+        document = policy(name)
+        statement(document, "BreakGlassAdministrationWithoutUse")["Action"].append("kms:Decrypt")
+        findings = findings_of(name, document)
+        self.assertTrue(any_contains(findings, "an administrator may not use the key"))
+
+    def test_orchestrator_invokes_rotation_steps_only(self):
+        document = policy("service-key-rotation-orchestrator.json")
+        document["Statement"][0]["Resource"].append(FUNCTION + "migrator")
+        self.assertNotEqual(findings_of("service-key-rotation-orchestrator.json", document), [])
+
+    def test_orchestrator_trust_is_bound_to_the_state_machine(self):
+        document = policy("trust-key-rotation-orchestrator.json")
+        del document["Statement"][0]["Condition"]["ArnEquals"]
+        self.assertNotEqual(findings_of("trust-key-rotation-orchestrator.json", document), [])
+
+    def test_scp_needs_every_protection(self):
+        document = policy("scp-workload-baseline.json")
+        kept = []
+        for item in document["Statement"]:
+            if item["Sid"] != "KeyDeletionOnlyByBreakGlass":
+                kept.append(item)
+        document["Statement"] = kept
+        self.assertNotEqual(findings_of("scp-workload-baseline.json", document), [])
+
+    def test_boundary_invoke_is_bound_to_the_orchestrator(self):
+        document = policy("boundary-workload.json")
+        statement(document, "InvokeOnlyForRotationOrchestrator")["Condition"]["ArnNotEquals"][
+            "aws:PrincipalArn"] = [ROLE + "key-maintenance"]
+        self.assertNotEqual(findings_of("boundary-workload.json", document), [])
+
+
+class PinTest(unittest.TestCase):
+    def test_changed_policy_needs_a_new_pin(self):
+        document = policy("deploy-ci-production.json")
+        statement(document, "SstParametersOfThisStage")["Resource"] = (
+            "arn:aws:ssm:${Region}:${AccountId}:parameter/*")
+        self.assertNotEqual(infra_checks.canonical_sha256(document),
+                            infra_checks.POLICY_SHA256["deploy-ci-production.json"])
+
+    def test_every_policy_file_is_pinned(self):
+        for name in infra_checks.EXPECTED_POLICY_FILES:
+            self.assertIn(name, infra_checks.POLICY_SHA256)
+
+    def test_gate_files_match_their_pins(self):
+        self.assertEqual(infra_checks.check_gate_pins(), [])
+
+    def test_forbidden_typescript_constructs_are_listed(self):
+        self.assertIn("prototype", infra_checks.FORBIDDEN_TS_TOKENS)
+        self.assertEqual(infra_checks.check_typescript_tokens(), [])
 
 
 class DeployPolicyTest(unittest.TestCase):
@@ -447,6 +689,24 @@ class EnvironmentTest(unittest.TestCase):
         self.environments["production"]["apiDomain"] = "api.example.com"
         self.assertNotEqual(self.check(), [])
 
+    def test_nat_gateway_is_refused(self):
+        self.environments["production"]["network"]["natGateway"] = True
+        self.assertNotEqual(self.check(), [])
+
+    def test_ipv6_egress_is_refused(self):
+        self.environments["development"]["network"]["ipv6Egress"] = True
+        self.assertNotEqual(self.check(), [])
+
+    def test_dns_firewall_is_required(self):
+        self.environments["production"]["network"]["dnsFirewall"] = "off"
+        self.assertNotEqual(self.check(), [])
+
+    def test_endpoint_zone_count_is_one_or_two(self):
+        self.environments["production"]["network"]["endpointAzCount"] = 2
+        self.assertEqual(self.check(), [])
+        self.environments["production"]["network"]["endpointAzCount"] = 0
+        self.assertNotEqual(self.check(), [])
+
     def test_other_region_is_refused(self):
         self.config["region"] = "us-east-1"
         self.assertNotEqual(self.check(), [])
@@ -510,6 +770,25 @@ class WorkflowTest(unittest.TestCase):
 
     def test_on_key_read_as_boolean_is_handled(self):
         self.assertEqual(infra_checks.workflow_events({True: ["push"]}), ["push"])
+
+    def test_indirect_tools_are_refused(self):
+        for command in ("tofu apply", "cdktf deploy", "terragrunt apply", "python3 -m awscli s3 ls"):
+            self.assertNotEqual(self.check(self.with_run(command)), [], command)
+
+    def test_unlisted_action_is_refused(self):
+        for uses in ("docker://amazon/aws-cli", "pulumi/actions@v6", "actions/github-script@v8"):
+            text = SAFE_WORKFLOW.replace("      - name: Checks", "      - uses: " + uses + "\n      - name: Checks")
+            self.assertNotEqual(self.check(text), [], uses)
+
+    def test_reusable_workflow_and_secrets_are_refused(self):
+        text = SAFE_WORKFLOW + "  other:\n    uses: org/repo/.github/workflows/x.yml@main\n    secrets: inherit\n"
+        self.assertNotEqual(self.check(text), [])
+        text = SAFE_WORKFLOW.replace("python3 -I infra/checks/infra_checks.py", "echo ${{ secrets.DEPLOY_KEY }}")
+        self.assertNotEqual(self.check(text), [])
+
+    def test_github_token_is_allowed(self):
+        text = SAFE_WORKFLOW.replace("python3 -I infra/checks/infra_checks.py", "echo ${{ secrets.GITHUB_TOKEN }}")
+        self.assertEqual(self.check(text), [])
 
     def test_composite_action_is_checked(self):
         text = "runs:\n  using: composite\n  steps:\n    - run: npx sst deploy\n      shell: bash\n"
