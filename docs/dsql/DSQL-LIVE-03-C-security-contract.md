@@ -210,6 +210,16 @@ deleted). Reviewed: GO; the view's column names are verified on the first run
 | f408d7e F8 snapshot via psycopg attributes | GO | the S11 static test is added on the integration base (needs f408d7e and the removal or exclusion of the dead `lock_user_administration.py`) |
 | f203628 L7 baseline runner | GO with conditions | B1 (MEDIUM): `make_table_reconciler` compares columns only, so reconcile is not security evidence; C's DSQL validator checks constraints, indexes, owners and ACLs exactly. B2: GRANT/REVOKE/default-privilege steps need ACL reconcilers; the first step revokes default EXECUTE from PUBLIC, grants come last. B3: no runtime IAM mapping before the run succeeded (S15). B4: no runtime privilege on `dsql_baseline_journal` |
 
+| 01ba2cc B1–B4 | GO | exact ACL reconcilers (table, sequence, schema, default ACL, `has_function_privilege`); the role that stands for PUBLIC must have no membership |
+| 619bd4c admin connection | GO with LOW conditions | L1: also check the account id of the caller ARN against an approved account; L2: clear the connection arguments in `finally` (a failed connect keeps the token in a local dict); L3: pin the Amazon Root CA 1 SHA-256 for the admin connection (as `dsql_dev.sh` does). Note: credentials come only from the three variables, so in CloudShell they are exported for the run (`aws configure export-credentials --format env`), never typed. Integration: 619bd4c and 61181e7 both change `get_postgres_connection`; S1/S2 still apply |
+
+OPT-11 ADR (B technical part, C security part, sent as messages, no file):
+**DEFERRED**, if reopened option C (names group + contact group), canonical
+length-prefixed encoding with a fixed field order and a group id in the AAD.
+Before field encryption in 1.0 in any case: OPT-02 (no `SELECT *`),
+pagination and no server-side sort on encrypted columns
+(`select_clients.py`), OPT-03, cost regression tests.
+
 ### 6.2 Admin connection module (`carelog/database/dsql_admin_connection.py`), rules for B
 
 1. Operator entry point only; never in the runtime import closure (C4 test).
