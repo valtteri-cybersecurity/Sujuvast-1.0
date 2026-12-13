@@ -965,7 +965,8 @@ cmd_live04_probes() {
   local ddl_wait ddl_valid
   ddl_wait="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT sys.wait_for_job('${job}')")"
   ddl_valid="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_probe_v'")"
-  out="wait_for_job=${ddl_wait} valid=${ddl_valid}"
+  # Agent B: the return type is proven, not assumed (the job is already done).
+  out="wait_for_job=${ddl_wait} type=$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT pg_typeof(sys.wait_for_job('${job}'))::text") valid=${ddl_valid}"
   if [ "$(bool_list "${ddl_wait}")/$(bool_list "${ddl_valid}")" = "t/t" ]; then
     result "B-DDL-01e" "PASS" "${out}"
   else
