@@ -183,3 +183,113 @@ def test_the_scan_sees_the_real_units_of_work():
                     count = count + 1
 
     assert count >= 20
+
+
+# Indirect calls: a unit of work must not reach the key service through
+# any chain of the package's own functions either. The call graph is built
+# by name over every function of the package, so it over-approximates: a
+# name shared by many functions follows all of them. A false alarm is
+# therefore possible; a missed path through the package's own code is not
+# (calls through a variable that holds a function are covered by the
+# dynamic tests).
+
+PACKAGE_DIRECTORY = "carelog"
+
+# protect and reveal are also the names of unrelated methods (for example
+# DatabaseSecret.reveal of a password), so the indirect scan does not follow
+# them by name. The alias protector, the only key service object with these
+# methods, is injected and counted by the dynamic tests
+# (tests/test_alias_clients.py: a retried write makes no new key call).
+INDIRECT_KEY_SERVICE_FUNCTIONS = []
+for key_function in KEY_SERVICE_FUNCTIONS:
+    if key_function not in ("protect", "reveal"):
+        INDIRECT_KEY_SERVICE_FUNCTIONS.append(key_function)
+INDIRECT_KEY_SERVICE_FUNCTIONS = tuple(INDIRECT_KEY_SERVICE_FUNCTIONS)
+
+
+def index_functions(root):
+    functions = {}
+    for path in sorted((root / PACKAGE_DIRECTORY).rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name not in functions:
+                    functions[node.name] = []
+                functions[node.name].append((str(path.relative_to(root)), node))
+    return functions
+
+
+def key_service_paths_from_work_functions(root):
+    functions = index_functions(root)
+    found = []
+    for name in WORK_FUNCTION_NAMES:
+        for path, work in functions.get(name, []):
+            if not path.startswith(WORK_PACKAGES):
+                continue
+            reached = reach_key_service(work, functions)
+            if reached is not None:
+                found.append(path + ":" + str(work.lineno) + " " + " -> ".join(reached))
+    return found
+
+
+def reach_key_service(start, functions):
+    # Breadth-first over called names; returns the first chain that ends in
+    # a key service function, or None.
+    queue = [(start, [])]
+    seen = set()
+    while queue:
+        node, chain = queue.pop(0)
+        for name in called_names(node):
+            if name in INDIRECT_KEY_SERVICE_FUNCTIONS:
+                return chain + [name]
+            if name in seen or name in WORK_FUNCTION_NAMES:
+                continue
+            seen.add(name)
+            for path, definition in functions.get(name, []):
+                queue.append((definition, chain + [name]))
+    return None
+
+
+def test_no_unit_of_work_reaches_the_key_service_through_other_functions():
+    assert key_service_paths_from_work_functions(PROJECT_ROOT) == []
+
+
+def test_the_indirect_scan_follows_a_planted_chain(tmp_path):
+    package = tmp_path / "carelog" / "services"
+    package.mkdir(parents=True)
+    (package / "planted.py").write_text(
+        "def store_value(cursor, value):\n"
+        "    return prepare(value)\n"
+        "def prepare(value):\n"
+        "    return seal_field(provider, plaintext=value)\n"
+        "def add(access):\n"
+        "    def work(cursor):\n"
+        "        return store_value(cursor, 'x')\n"
+        "    return work\n",
+        encoding="utf-8",
+    )
+
+    found = key_service_paths_from_work_functions(tmp_path)
+
+    assert found == ["carelog/services/planted.py:6 store_value -> prepare -> seal_field"]
+
+
+def test_the_indirect_scan_reaches_deep_into_the_package():
+    # Not vacuous: from the units of work the scan reaches the connection
+    # code, the authorization and the repositories.
+    functions = index_functions(PROJECT_ROOT)
+    reached = set()
+    for path, work in functions["work"]:
+        queue = [work]
+        while queue:
+            node = queue.pop(0)
+            for name in called_names(node):
+                if name in reached or name in WORK_FUNCTION_NAMES:
+                    continue
+                reached.add(name)
+                for definition_path, definition in functions.get(name, []):
+                    queue.append(definition)
+
+    assert "authorize_write" in reached
+    assert "get_postgres_connection" in reached
+    assert len(reached) > 100
