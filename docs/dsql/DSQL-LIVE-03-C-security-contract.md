@@ -719,6 +719,9 @@ or error in the summary). A's settings merge helper: NO-GO until M3 (the new
 file keeps at most mode 0600, created exclusively), M4 (an allowRead entry
 that contains the agent-secrets directory, such as `~/.config` or the home
 directory, stops the merge) and L5 (`~/.netrc` read/edit/write denied).
+e09ffe5 closes J1–J3: GO. The revised helper closes M3 and L5; M4 still needs
+N1 (`realpath` keeps a leading `//`, so normalise leading slashes first) and N2
+(cut a glob entry at its first `*`, `?` or `[` and check the prefix).
 
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
