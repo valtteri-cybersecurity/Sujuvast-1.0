@@ -615,6 +615,14 @@ synthetic data, provided `after-run` (E2, E3) covers each run window. The
 RV evidence comes from the probe results, not from CloudTrail. Everything
 else in E1 stays.
 
+A's CloudShell bundle (cfe5746, 1128946): GO for P1C after M1. M1 (MEDIUM):
+`phase0-run` must call `require_trail` (trail or `--event-history-only`, E1/E4).
+L1 (LOW): options after `--` can override the ones `phase0-run` sets (argparse
+keeps the last); allow only `--phase`, `--suite`, `--probe-ids`,
+`--results-dir` and the ledger options. The owner compares the SHA-256 of the
+uploaded bundle with the published value before extracting it (C could not
+rebuild it in this session).
+
 ### 7.5.3 Digest constraints (security requirements for B's parity migration)
 
 | Requirement | Rule |
