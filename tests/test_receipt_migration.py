@@ -1,0 +1,370 @@
+# RECEIPT-02: tests of the unregistered migration v028 that adds the receipt
+# columns to expenses and the expense_attachments table (data model of
+# RECEIPT-SEC-01). The migration is applied by hand here, because
+# postgres_migrate.py does not run it yet. Only synthetic test data is used;
+# the envelope values are placeholders, nothing is encrypted here.
+
+from datetime import date
+from secrets import token_bytes, token_hex
+from uuid import uuid4
+
+import psycopg
+import pytest
+
+from carelog.database import postgres_migrate
+from carelog.database.postgres_migrations import v028_receipts
+from tests.postgres_helpers import (
+    assert_postgres_error,
+    insert_client,
+    insert_membership,
+    insert_organization,
+    insert_test_users,
+    insert_user,
+    insert_visit,
+)
+
+
+def insert_receipt(cursor, users, user_name="worker", visit_id=None, client_id=None,
+                   idempotency_key=None, cost_class=None):
+    user_id = users[user_name]
+    cursor.execute(
+        "INSERT INTO expenses (organization_id, visit_id, client_id, expense_date, amount, "
+        "category, cost_class, idempotency_key, user_id, created_by_user_id) "
+        "VALUES (%s, %s, %s, %s, 12.50, 'customer', %s, %s, %s, %s) RETURNING id",
+        (users.organization_id, visit_id, client_id, date(2026, 12, 1), cost_class,
+         idempotency_key, user_id, user_id),
+    )
+    return cursor.fetchone()[0]
+
+
+def attachment_values(**changes):
+    values = {
+        "storage_key": token_hex(32),
+        "content_type_code": 1,
+        "plaintext_size": 1000,
+        "ciphertext_size": 1040,
+        "ciphertext_sha256": token_bytes(32),
+        "chunk_size": 65535,
+        "aad_version": 2,
+        "dek_id": token_bytes(16),
+        "provider_id": "test-provider",
+        "kek_id": "test-kek",
+        "kek_version": 1,
+        "wrapped_key": token_bytes(64),
+        "state": "pending",
+        "stored_at": None,
+    }
+    for key in changes:
+        values[key] = changes[key]
+    return values
+
+
+ATTACHMENT_INSERT = (
+    "INSERT INTO expense_attachments (organization_id, expense_id, created_by_user_id, "
+    "storage_key, content_type_code, plaintext_size, ciphertext_size, ciphertext_sha256, "
+    "chunk_size, aad_version, dek_id, provider_id, kek_id, kek_version, wrapped_key, "
+    "state, stored_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "RETURNING id"
+)
+
+
+def insert_attachment(cursor, organization_id, expense_id, user_id, **changes):
+    values = attachment_values(**changes)
+    cursor.execute(
+        ATTACHMENT_INSERT,
+        (organization_id, expense_id, user_id, values["storage_key"],
+         values["content_type_code"], values["plaintext_size"], values["ciphertext_size"],
+         values["ciphertext_sha256"], values["chunk_size"], values["aad_version"],
+         values["dek_id"], values["provider_id"], values["kek_id"], values["kek_version"],
+         values["wrapped_key"], values["state"], values["stored_at"]),
+    )
+    return cursor.fetchone()[0]
+
+
+def insert_other_organization(cursor, email):
+    organization_id = insert_organization(cursor, "Toinen " + token_hex(4))
+    user_id = insert_user(cursor, email, "worker")
+    insert_membership(cursor, organization_id, user_id)
+    return organization_id, user_id
+
+
+def get_expense_column_names(cursor):
+    cursor.execute("""
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'expenses'
+        ORDER BY ordinal_position
+    """)
+    names = []
+    for row in cursor.fetchall():
+        names.append(row[0])
+    return names
+
+
+@pytest.fixture
+def receipt_cursor(migrated_cursor):
+    v028_receipts.upgrade(migrated_cursor)
+    return migrated_cursor
+
+
+@pytest.fixture
+def receipt_users(receipt_cursor):
+    return insert_test_users(receipt_cursor)
+
+
+def test_migration_is_not_registered():
+    # Temporary guard: v026 and v027 come first. Remove or rewrite this test
+    # when v028 is registered in postgres_migrate.py.
+    versions = []
+    upgrades = []
+    for version, table, upgrade in postgres_migrate.MIGRATIONS:
+        versions.append(version)
+        upgrades.append(upgrade)
+
+    assert 28 not in versions
+    assert v028_receipts.upgrade not in upgrades
+
+
+def test_registered_schema_has_no_receipt_columns(migrated_cursor):
+    names = get_expense_column_names(migrated_cursor)
+    for column in v028_receipts.EXPENSE_COLUMNS:
+        assert column[0] not in names
+
+
+def test_no_plaintext_merchant_column(receipt_cursor):
+    # RECEIPT-SEC-01 C4: the merchant exists only inside the details envelope
+    names = get_expense_column_names(receipt_cursor)
+    assert "merchant" not in names
+
+
+def test_validate_raises_before_upgrade(migrated_cursor):
+    with pytest.raises(RuntimeError):
+        v028_receipts.validate(migrated_cursor)
+
+
+def test_upgrade_on_migrated_schema_validates(receipt_cursor):
+    v028_receipts.validate(receipt_cursor)
+
+
+def test_upgrade_keeps_existing_expenses(migrated_cursor):
+    cursor = migrated_cursor
+    users = insert_test_users(cursor)
+    visit_id = insert_visit(cursor, users["worker"])
+    cursor.execute(
+        "INSERT INTO expenses (organization_id, visit_id, expense_date, amount, category, "
+        "description, user_id, created_by_user_id) "
+        "VALUES (%s, %s, %s, 3.20, 'company', 'vanha', %s, %s) RETURNING id, updated_at",
+        (users.organization_id, visit_id, date(2026, 11, 2), users["worker"], users["worker"]),
+    )
+    expense_id, updated_at = cursor.fetchone()
+
+    v028_receipts.upgrade(cursor)
+
+    cursor.execute(
+        "SELECT client_id, cost_class, idempotency_key, deleted_at, current_attachment_id, "
+        "revision, details_payload, description, updated_at FROM expenses WHERE id = %s",
+        (expense_id,),
+    )
+    assert cursor.fetchone() == (None, None, None, None, None, 1, None, "vanha", updated_at)
+
+
+def test_receipt_with_visit_cannot_have_own_client(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    users = receipt_users
+    visit_id = insert_visit(cursor, users["worker"])
+    client_id = insert_client(cursor, users["worker"])
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        insert_receipt(cursor, users, visit_id=visit_id, client_id=client_id)
+
+    insert_receipt(cursor, users, visit_id=visit_id)
+    insert_receipt(cursor, users, client_id=client_id)
+    insert_receipt(cursor, users)
+
+
+def test_client_of_another_organization_is_refused(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    other_organization, other_user = insert_other_organization(cursor, "other.org@example.com")
+    foreign_client = insert_client(cursor, other_user, other_organization)
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        insert_receipt(cursor, receipt_users, client_id=foreign_client)
+
+
+@pytest.mark.parametrize("cost_class", ["", "Fuel", "food", "x" * 30])
+def test_unknown_cost_class_is_refused(receipt_cursor, receipt_users, cost_class):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        insert_receipt(receipt_cursor, receipt_users, cost_class=cost_class)
+
+
+def test_known_cost_classes_are_accepted(receipt_cursor, receipt_users):
+    for cost_class in v028_receipts.COST_CLASSES:
+        insert_receipt(receipt_cursor, receipt_users, cost_class=cost_class)
+
+
+def test_idempotency_key_is_unique_per_user(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    users = receipt_users
+    key = uuid4()
+
+    insert_receipt(cursor, users, idempotency_key=key)
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        insert_receipt(cursor, users, idempotency_key=key)
+
+    # Another user may use the same key; rows without a key never collide.
+    insert_receipt(cursor, users, user_name="other_worker", idempotency_key=key)
+    insert_receipt(cursor, users)
+    insert_receipt(cursor, users)
+
+
+def test_revision_must_be_positive(receipt_cursor, receipt_users):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    assert_postgres_error(
+        receipt_cursor, psycopg.errors.CheckViolation,
+        "UPDATE expenses SET revision = 0 WHERE id = %s", (expense_id,),
+    )
+
+
+def test_details_envelope_is_all_or_nothing(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    expense_id = insert_receipt(cursor, receipt_users)
+
+    # A partial envelope is refused
+    assert_postgres_error(
+        cursor, psycopg.errors.CheckViolation,
+        "UPDATE expenses SET details_payload = %s WHERE id = %s",
+        (token_bytes(40), expense_id),
+    )
+
+    complete = (2, token_bytes(16), "test-provider", "test-kek", 1, token_bytes(64),
+                token_bytes(40), expense_id)
+    statement = (
+        "UPDATE expenses SET details_aad_version = %s, details_dek_id = %s, "
+        "details_provider_id = %s, details_kek_id = %s, details_kek_version = %s, "
+        "details_wrapped_key = %s, details_payload = %s, revision = revision + 1 "
+        "WHERE id = %s"
+    )
+    cursor.execute(statement, complete)
+
+    # Version 1 envelopes and a wrong data key id length are refused
+    wrong_version = (1,) + complete[1:]
+    assert_postgres_error(cursor, psycopg.errors.CheckViolation, statement, wrong_version)
+    wrong_dek_id = (2, token_bytes(15)) + complete[2:]
+    assert_postgres_error(cursor, psycopg.errors.CheckViolation, statement, wrong_dek_id)
+
+
+def test_attachment_versions_and_current_version(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    users = receipt_users
+    organization_id = users.organization_id
+    worker = users["worker"]
+    expense_id = insert_receipt(cursor, users)
+
+    first = insert_attachment(cursor, organization_id, expense_id, worker)
+    second = insert_attachment(cursor, organization_id, expense_id, worker)
+    cursor.execute(
+        "UPDATE expense_attachments SET state = 'stored', stored_at = now() WHERE id = %s",
+        (second,),
+    )
+    cursor.execute(
+        "UPDATE expenses SET current_attachment_id = %s WHERE id = %s", (second, expense_id)
+    )
+
+    # The current version cannot be deleted; an old one can.
+    assert_postgres_error(
+        cursor, psycopg.errors.ForeignKeyViolation,
+        "DELETE FROM expense_attachments WHERE id = %s", (second,),
+    )
+    cursor.execute("DELETE FROM expense_attachments WHERE id = %s", (first,))
+
+
+def test_current_attachment_of_another_receipt_is_refused(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    users = receipt_users
+    first = insert_receipt(cursor, users)
+    second = insert_receipt(cursor, users)
+    attachment_id = insert_attachment(cursor, users.organization_id, first, users["worker"])
+
+    assert_postgres_error(
+        cursor, psycopg.errors.ForeignKeyViolation,
+        "UPDATE expenses SET current_attachment_id = %s WHERE id = %s",
+        (attachment_id, second),
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"content_type_code": 0},
+        {"content_type_code": 4},
+        {"plaintext_size": 0},
+        {"plaintext_size": 10485761, "ciphertext_size": 10500000},
+        {"ciphertext_size": 1000},
+        {"ciphertext_sha256": token_bytes(31)},
+        {"chunk_size": 0},
+        {"chunk_size": 65536},
+        {"aad_version": 1},
+        {"dek_id": token_bytes(15)},
+        {"provider_id": ""},
+        {"kek_id": ""},
+        {"kek_version": 0},
+        {"wrapped_key": b""},
+        {"wrapped_key": token_bytes(4097)},
+        {"state": "done"},
+        {"state": "stored", "stored_at": None},
+        {"storage_key": "../" + "a" * 61},
+        {"storage_key": "A" * 64},
+        {"storage_key": "a" * 63},
+    ],
+)
+def test_invalid_attachment_is_refused(receipt_cursor, receipt_users, changes):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        insert_attachment(
+            receipt_cursor, receipt_users.organization_id,
+            insert_receipt(receipt_cursor, receipt_users), receipt_users["worker"], **changes,
+        )
+
+
+def test_attachment_of_another_organization_is_refused(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    expense_id = insert_receipt(cursor, receipt_users)
+    other_organization, other_user = insert_other_organization(
+        cursor, "other.attachment@example.com"
+    )
+
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        insert_attachment(cursor, other_organization, expense_id, other_user)
+
+
+def test_storage_key_is_unique(receipt_cursor, receipt_users):
+    cursor = receipt_cursor
+    users = receipt_users
+    first = insert_receipt(cursor, users)
+    second = insert_receipt(cursor, users)
+    key = token_hex(32)
+    insert_attachment(cursor, users.organization_id, first, users["worker"], storage_key=key)
+
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        insert_attachment(cursor, users.organization_id, second, users["worker"], storage_key=key)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "ALTER TABLE expenses DROP CONSTRAINT chk_expenses_single_client",
+        "ALTER TABLE expenses DROP CONSTRAINT chk_expenses_details_envelope",
+        "ALTER TABLE expenses DROP CONSTRAINT uq_expenses_idempotency",
+        "ALTER TABLE expenses DROP CONSTRAINT fk_expenses_organization_client",
+        "ALTER TABLE expenses DROP CONSTRAINT fk_expenses_current_attachment",
+        "ALTER TABLE expenses ADD COLUMN merchant VARCHAR(120) NULL",
+        "ALTER TABLE expense_attachments DROP CONSTRAINT chk_expense_attachments_envelope",
+        "ALTER TABLE expense_attachments ADD COLUMN file_name TEXT NULL",
+        "ALTER TABLE expense_attachments ADD CONSTRAINT chk_extra CHECK (id > 0)",
+        "DROP INDEX idx_expenses_organization_user_date",
+    ],
+)
+def test_validate_raises_when_schema_is_changed(receipt_cursor, statement):
+    receipt_cursor.execute(statement)
+
+    with pytest.raises(RuntimeError):
+        v028_receipts.validate(receipt_cursor)
