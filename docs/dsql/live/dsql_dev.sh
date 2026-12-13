@@ -24,6 +24,7 @@
 #   phase0-run         run_probes.py --cloudshell with this cluster and the phase 0 roles;
 #                      --account ID (typed by the owner), then -- and the run_probes options
 #   dpu-window         TotalDPU sum of one UTC window (--since, --until), for record-calibration
+#   state-check        read-only: mappings, owner and privileges that access-checks relies on
 #
 # --event-history-only  agent C E1-E6: without a trail, synthetic live_smoke work may run
 #                       with the 90-day CloudTrail event history as the only audit.
@@ -98,6 +99,7 @@ parse_arguments() {
   SINCE=""
   UNTIL=""
   CONFIRM_ACCOUNT=""
+  FROM_STEP=""
   PASS_ARGS=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -111,6 +113,7 @@ parse_arguments() {
       --since) SINCE="${2:-}"; shift 2 ;;
       --until) UNTIL="${2:-}"; shift 2 ;;
       --account) CONFIRM_ACCOUNT="${2:-}"; shift 2 ;;
+      --from) FROM_STEP="${2:-}"; shift 2 ;;
       --) shift; PASS_ARGS=("$@"); break ;;
       -h|--help) usage ;;
       *) fail "unknown option $1" ;;
@@ -625,6 +628,34 @@ cmd_bootstrap_db() {
   admin_token=""
 }
 
+# ---------------------------------------------------------------- state-check
+
+state_check_report() {
+  # $1 admin token. Read-only catalog queries; prints the facts and returns 1
+  # when the state differs from what bootstrap-db made.
+  local token="$1" mappings owner privileges status=0
+  mappings="$(run_sql admin "${token}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE (pg_role_name = '${RUNTIME_DB_ROLE}' AND arn = '${RUNTIME_ROLE_ARN}') OR (pg_role_name = '${MIGRATOR_DB_ROLE}' AND arn = '${MIGRATOR_ROLE_ARN}')")"
+  owner="$(run_sql admin "${token}" "SELECT pg_get_userbyid(c.relowner) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '${SMOKE_SCHEMA}' AND c.relname = 'smoke_items'")"
+  privileges="$(run_sql admin "${token}" "SELECT has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'SELECT') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'INSERT') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'UPDATE') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'DELETE') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'TRUNCATE')")"
+  if [ "${mappings}" = "2" ]; then result "STATE-MAP" "PASS" "both IAM mappings present"; else result "STATE-MAP" "FAIL" "${mappings} of 2 mappings"; status=1; fi
+  if [ "${owner}" = "${MIGRATOR_DB_ROLE}" ]; then result "STATE-OWNER" "PASS" "smoke_items owned by ${owner}"; else result "STATE-OWNER" "FAIL" "owner=${owner:-none}"; status=1; fi
+  if [ "${privileges}" = "t/t/t/t/f" ]; then result "STATE-PRIV" "PASS" "runtime S/I/U/D/T=${privileges}"; else result "STATE-PRIV" "FAIL" "runtime S/I/U/D/T=${privileges} (expected t/t/t/t/f)"; status=1; fi
+  return "${status}"
+}
+
+cmd_state_check() {
+  # Read-only: proves what access-checks needs and what its restore must leave.
+  prepare_database_access
+  local token
+  token="$(make_token owner admin)"
+  if ! state_check_report "${token}"; then
+    token=""
+    fail "the database state differs from bootstrap-db: run bootstrap-db --apply (idempotent) and check again"
+  fi
+  token=""
+}
+
+# ---------------------------------------------------------------- access checks
 cmd_access_checks() {
   prepare_database_access
   say "plan: IAM negative tests, a temporary REVOKE SELECT and a temporary AWS IAM REVOKE"
@@ -653,23 +684,40 @@ cmd_access_checks() {
   migrator_token=""
 
   ADMIN_TOKEN="$(make_token owner admin)"
+  # FIX-02: table privileges are granted and revoked by the table owner (the
+  # migrator); the DSQL admin is not a superuser and gets 42501 on them.
+  # Both tokens are global on purpose: the EXIT trap below still needs them.
+  OWNER_TOKEN="$(make_token migrator user)"
+  if ! state_check_report "${ADMIN_TOKEN}"; then
+    fail "the state before the access checks differs from bootstrap-db: run bootstrap-db --apply"
+  fi
   restore() {
-    run_sql admin "${ADMIN_TOKEN}" "GRANT SELECT ON ${SMOKE_SCHEMA}.smoke_items TO ${RUNTIME_DB_ROLE}" >/dev/null 2>&1 || true
-    if [ "$(run_sql admin "${ADMIN_TOKEN}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE pg_role_name = '${RUNTIME_DB_ROLE}'" 2>/dev/null)" = "0" ]; then
-      run_sql admin "${ADMIN_TOKEN}" "AWS IAM GRANT ${RUNTIME_DB_ROLE} TO '${RUNTIME_ROLE_ARN}'" >/dev/null 2>&1 \
-        || say "RESTORE FAILED: run bootstrap-db --apply again"
+    local trap_status=$?
+    # Run once: an INT or TERM exit must not run the restore a second time.
+    trap - EXIT INT TERM
+    run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "GRANT SELECT ON ${SMOKE_SCHEMA}.smoke_items TO ${RUNTIME_DB_ROLE}" >/dev/null 2>&1 || true
+    if [ "$(run_sql admin "${ADMIN_TOKEN}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE pg_role_name = '${RUNTIME_DB_ROLE}'" 2>/dev/null || true)" = "0" ]; then
+      run_sql admin "${ADMIN_TOKEN}" "AWS IAM GRANT ${RUNTIME_DB_ROLE} TO '${RUNTIME_ROLE_ARN}'" >/dev/null 2>&1 || true
     fi
+    # The restore is proven, never assumed: a failed or unreadable check is reported.
+    if state_check_report "${ADMIN_TOKEN}" >/dev/null 2>&1; then
+      result "RESTORE" "PASS" "privileges and mappings are as bootstrap-db made them"
+    else
+      result "RESTORE" "FAIL" "not proven: run  state-check  and, if it fails, bootstrap-db --apply" >&2
+      trap_status=1
+    fi
+    exit "${trap_status}"
   }
   trap restore EXIT INT TERM
 
-  run_sql admin "${ADMIN_TOKEN}" "REVOKE SELECT ON ${SMOKE_SCHEMA}.smoke_items FROM ${RUNTIME_DB_ROLE}"
+  run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "REVOKE SELECT ON ${SMOKE_SCHEMA}.smoke_items FROM ${RUNTIME_DB_ROLE}"
   outcome="$(try_sql "${RUNTIME_DB_ROLE}" "${runtime_token}" "SELECT count(*) FROM ${SMOKE_SCHEMA}.smoke_items")"
   case "${outcome}" in
     *42501*) result "REVOKE-01" "PASS" "SELECT refused after REVOKE (42501)" ;;
     OK) result "REVOKE-01" "FAIL" "SELECT still allowed after REVOKE" ;;
     *) result "REVOKE-01" "RECORDED" "${outcome}" ;;
   esac
-  run_sql admin "${ADMIN_TOKEN}" "GRANT SELECT ON ${SMOKE_SCHEMA}.smoke_items TO ${RUNTIME_DB_ROLE}"
+  run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "GRANT SELECT ON ${SMOKE_SCHEMA}.smoke_items TO ${RUNTIME_DB_ROLE}"
 
   run_sql admin "${ADMIN_TOKEN}" "AWS IAM REVOKE ${RUNTIME_DB_ROLE} FROM '${RUNTIME_ROLE_ARN}'"
   runtime_token="$(make_token runtime user)"
@@ -1195,7 +1243,15 @@ cmd_dev_suite() {
   if [ "${CLOUDSHELL}" = "yes" ]; then extra+=(--cloudshell); fi
   # E4: passed on only when the owner gave it; never a default.
   if [ "${AUDIT_MODE}" = "event-history" ]; then extra+=(--event-history-only); fi
-  for step in connect-check bootstrap-iam bootstrap-db access-checks smoke-sql live04-probes; do
+  # --from access-checks: resume after a verified state; connect-check and the
+  # read-only state-check always run first, so no gate is skipped.
+  local steps=(connect-check bootstrap-iam bootstrap-db access-checks smoke-sql live04-probes)
+  case "${FROM_STEP}" in
+    '') ;;
+    access-checks) steps=(connect-check state-check access-checks smoke-sql live04-probes) ;;
+    *) fail "--from accepts only access-checks" ;;
+  esac
+  for step in "${steps[@]}"; do
     say "== ${step}" | tee -a "${log}"
     if ! bash "${BASH_SOURCE[0]}" "${step}" --cluster-id "${CLUSTER_ID}" --apply \
         --root-cert "${ROOT_CERT}" "${extra[@]}" 2>&1 | tee -a "${log}"; then
@@ -1272,14 +1328,17 @@ cmd_rollback() {
   say "      delete the two IAM roles and the boundary. The cluster itself is not touched."
   need_apply
 
-  local admin_token role arn left_roles left_mappings left_schema
+  local admin_token migrator_token role arn left_roles left_mappings left_schema probe_table
   admin_token="$(make_token owner admin)"
-  run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.smoke_items"
-  run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe"
-  run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe2"
-  for probe_table in c_colpriv c_slots c_child c_parent b_digest; do
-    run_sql admin "${admin_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.${probe_table}"
-  done
+  # FIX-02: the migrator owns every table in the schema, so it drops them
+  # (the admin is not a superuser); this needs its mapping, so it runs first.
+  if [ "$(run_sql admin "${admin_token}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE pg_role_name = '${MIGRATOR_DB_ROLE}'")" != "0" ]; then
+    migrator_token="$(make_token migrator user)"
+    for probe_table in smoke_items b_probe b_probe2 c_colpriv c_slots c_child c_parent b_digest; do
+      run_sql "${MIGRATOR_DB_ROLE}" "${migrator_token}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.${probe_table}"
+    done
+    migrator_token=""
+  fi
   run_sql admin "${admin_token}" "DROP ROLE IF EXISTS c_probe_ni"
   run_sql admin "${admin_token}" "DROP SCHEMA IF EXISTS ${SMOKE_SCHEMA}"
   for role in "${RUNTIME_DB_ROLE}" "${MIGRATOR_DB_ROLE}"; do
@@ -1417,6 +1476,7 @@ case "${COMMAND}" in
   phase0-env) cmd_phase0_env ;;
   phase0-run) cmd_phase0_run ;;
   dpu-window) cmd_dpu_window ;;
+  state-check) cmd_state_check ;;
   dpu) cmd_dpu ;;
   rollback) cmd_rollback ;;
   create-trail) cmd_create_trail ;;

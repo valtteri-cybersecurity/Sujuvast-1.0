@@ -8,6 +8,11 @@
 # directory held in a local variable. The trap ran after the function had
 # returned, so "set -u" stopped the script with "work: unbound variable"
 # (exit 1) and the directory was left behind.
+#
+# FIX-02: access-checks ran REVOKE/GRANT SELECT on live_smoke.smoke_items as the
+# DSQL admin. The table is owned by the migrator and the admin is not a
+# superuser, so DSQL answered 42501 and the run stopped. A psql stub models that
+# ownership rule, the IAM mappings and the tokens of each identity.
 
 set -euo pipefail
 umask 077
@@ -56,12 +61,70 @@ case "${arguments}" in
   *"s3api head-bucket"*) exit 254 ;;
   *"cloudtrail get-trail "*) exit 254 ;;
   *"cloudtrail get-trail-status"*) echo "True" ;;
+  *"sts assume-role"*"dsql-runtime"*) printf 'AKRT\tSECRET\tSESSION\n' ;;
+  *"sts assume-role"*"dsql-migrator"*) printf 'AKMG\tSECRET\tSESSION\n' ;;
+  *"generate-db-connect-admin-auth-token"*) echo "tok-${AWS_ACCESS_KEY_ID:-owner}-admin" ;;
+  *"generate-db-connect-auth-token"*) echo "tok-${AWS_ACCESS_KEY_ID:-owner}-user" ;;
   *) : ;;
 esac
 exit 0
 STUB
 printf '#!/usr/bin/env bash\nexit 0\n' > "${TEST_ROOT}/bin/sleep"
 chmod 700 "${TEST_ROOT}/bin/aws" "${TEST_ROOT}/bin/sleep"
+
+cat > "${TEST_ROOT}/bin/psql" <<'STUB'
+#!/usr/bin/env bash
+# Models DSQL for access-checks: each identity has its own token, the runtime
+# needs its IAM mapping, only the table owner (the migrator) may GRANT or
+# REVOKE on live_smoke.smoke_items, and a revoked SELECT gives 42501.
+user=""
+for word in $1; do
+  case "${word}" in user=*) user="${word#user=}" ;; esac
+done
+shift
+expected=""
+case "${user}" in
+  admin) expected="tok-owner-admin" ;;
+  carelog_app) expected="tok-AKRT-user" ;;
+  carelog_migrator) expected="tok-AKMG-user" ;;
+esac
+if [ "${PGPASSWORD}" != "${expected}" ]; then echo "psql: error: FATAL:  28000" >&2; exit 2; fi
+if [ "${user}" = "carelog_app" ] && [ ! -f "${STUB_STATE}/mapped" ]; then echo "psql: error: FATAL:  28000" >&2; exit 2; fi
+refuse() { echo "ERROR:  42501" >&2; exit 1; }
+while [ "$#" -gt 0 ]; do
+  if [ "$1" != "-c" ]; then shift; continue; fi
+  sql="$2"
+  shift 2
+  case "${sql}" in
+    "REVOKE SELECT ON live_smoke.smoke_items"*)
+      if [ "${user}" != "carelog_migrator" ]; then refuse; fi
+      touch "${STUB_STATE}/revoked" ;;
+    "GRANT SELECT ON live_smoke.smoke_items"*)
+      if [ "${user}" != "carelog_migrator" ] || [ -f "${STUB_STATE}/fail_grant" ]; then refuse; fi
+      rm -f "${STUB_STATE}/revoked" ;;
+    "AWS IAM REVOKE carelog_app"*) rm -f "${STUB_STATE}/mapped" ;;
+    "AWS IAM GRANT carelog_app"*) touch "${STUB_STATE}/mapped" ;;
+    "SELECT count(*) FROM live_smoke.smoke_items")
+      if [ -f "${STUB_STATE}/revoked" ]; then refuse; fi
+      echo "0" ;;
+    *"sys.iam_pg_role_mappings WHERE (pg_role_name"*)
+      if [ -f "${STUB_STATE}/mapped" ]; then echo "2"; else echo "1"; fi ;;
+    *"sys.iam_pg_role_mappings WHERE pg_role_name = 'carelog_app'"*)
+      if [ -f "${STUB_STATE}/mapped" ]; then echo "1"; else echo "0"; fi ;;
+    *"pg_get_userbyid"*) echo "carelog_migrator" ;;
+    *"has_table_privilege('carelog_app', 'live_smoke.smoke_items', 'SELECT')"*)
+      if [ -f "${STUB_STATE}/revoked" ]; then echo "f/t/t/t/f"; else echo "t/t/t/t/f"; fi ;;
+    "SELECT 1") echo "1" ;;
+    *) : ;;
+  esac
+done
+exit 0
+STUB
+printf '#!/usr/bin/env bash\necho "sha256 Fingerprint=8E:CD:E6:88:4F:3D:87:B1:12:5B:A3:1A:C3:FC:B1:3D:70:16:DE:7F:57:CC:90:4F:E1:CB:97:C6:AE:98:19:6E"\n' > "${TEST_ROOT}/bin/openssl"
+printf '#!/usr/bin/env bash\necho "curl must not be called" >&2\nexit 1\n' > "${TEST_ROOT}/bin/curl"
+chmod 700 "${TEST_ROOT}/bin/psql" "${TEST_ROOT}/bin/openssl" "${TEST_ROOT}/bin/curl"
+mkdir -p "${TEST_ROOT}/home/.config/sujuvast/dsql" "${TEST_ROOT}/state"
+printf 'not a real certificate\n' > "${TEST_ROOT}/home/.config/sujuvast/dsql/AmazonRootCA1.pem"
 
 run_command() {
   # $1 test name; the rest are the arguments of dsql_dev.sh.
@@ -71,7 +134,7 @@ run_command() {
   scratch="${TEST_ROOT}/tmp-${name}"
   mkdir -p "${scratch}"
   status=0
-  output="$(env -i STUB_MODE="${STUB_MODE}" PATH="${TEST_ROOT}/bin:/usr/bin:/bin" HOME="${TEST_ROOT}/home" TMPDIR="${scratch}" \
+  output="$(env -i STUB_MODE="${STUB_MODE}" STUB_STATE="${TEST_ROOT}/state" PATH="${TEST_ROOT}/bin:/usr/bin:/bin" HOME="${TEST_ROOT}/home" TMPDIR="${scratch}" \
     bash "${SCRIPT}" "$@" --cluster-id abc --apply --cloudshell 2>&1)" || status=$?
   check "${name}: exit status 0 (got ${status})" "$([ "${status}" = "0" ]; echo $?)"
   check "${name}: no unbound variable" "$(case "${output}" in *"unbound variable"*) echo 1 ;; *) echo 0 ;; esac)"
@@ -87,6 +150,59 @@ STUB_MODE="existing"
 run_command bootstrap-iam-rerun bootstrap-iam --event-history-only
 # Phase 0 roles reuse the existing boundary; same trap and cleanup rules.
 run_command phase0-iam phase0-iam --event-history-only
+
+run_case() {
+  # $1 name, $2 expected exit status ("0" or "nonzero"), $3 text that must
+  # appear, $4 text that must not appear ("" for none); the rest are the
+  # arguments of dsql_dev.sh. Uses the database state in TEST_ROOT/state.
+  local name="$1" expected="$2" must="$3" must_not="$4" output status
+  shift 4
+  status=0
+  output="$(env -i STUB_MODE="existing" STUB_STATE="${TEST_ROOT}/state" PATH="${TEST_ROOT}/bin:/usr/bin:/bin" \
+    HOME="${TEST_ROOT}/home" TMPDIR="${TEST_ROOT}" \
+    bash "${SCRIPT}" "$@" --cluster-id abc --apply --cloudshell --event-history-only 2>&1)" || status=$?
+  if [ "${expected}" = "0" ]; then
+    check "${name}: exit status 0 (got ${status})" "$([ "${status}" = "0" ]; echo $?)"
+  else
+    check "${name}: exit status not 0 (got ${status})" "$([ "${status}" != "0" ]; echo $?)"
+  fi
+  check "${name}: output has '${must}'" "$(case "${output}" in *"${must}"*) echo 0 ;; *) echo 1 ;; esac)"
+  if [ -n "${must_not}" ]; then
+    check "${name}: output has no '${must_not}'" "$(case "${output}" in *"${must_not}"*) echo 1 ;; *) echo 0 ;; esac)"
+  fi
+}
+
+reset_state() {
+  # The state bootstrap-db leaves: runtime mapped, SELECT granted.
+  rm -f "${TEST_ROOT}/state/revoked" "${TEST_ROOT}/state/fail_grant"
+  touch "${TEST_ROOT}/state/mapped"
+}
+
+restored() {
+  # 0 when SELECT is granted again and the runtime mapping is back.
+  if [ ! -f "${TEST_ROOT}/state/revoked" ] && [ -f "${TEST_ROOT}/state/mapped" ]; then echo 0; else echo 1; fi
+}
+
+# FIX-02: expected 42501 (REVOKE-01) and a full restore.
+reset_state
+run_case access-checks 0 "REVOKE-01   PASS" "RESTORE     FAIL" access-checks
+check "access-checks: SELECT and mapping restored" "$(restored)"
+reset_state
+run_case access-checks-restore-line 0 "RESTORE     PASS" "" access-checks
+run_case state-check 0 "STATE-PRIV  PASS" "FAIL" state-check
+
+# Unexpected 42501: the owner cannot grant SELECT back. The run must fail
+# and say that the restore is not proven.
+reset_state
+touch "${TEST_ROOT}/state/fail_grant"
+run_case access-checks-grant-fails nonzero "RESTORE     FAIL" "" access-checks
+
+# A state that differs from bootstrap-db stops before any REVOKE.
+reset_state
+touch "${TEST_ROOT}/state/revoked"
+run_case access-checks-bad-state nonzero "STATE-PRIV  FAIL" "REVOKE-01" access-checks
+check "access-checks-bad-state: no REVOKE was made" "$([ -f "${TEST_ROOT}/state/revoked" ] && [ -f "${TEST_ROOT}/state/mapped" ]; echo $?)"
+run_case state-check-bad-state nonzero "STATE-PRIV  FAIL" "" state-check
 
 if [ "${FAILURES}" != "0" ]; then
   printf '%s check(s) failed\n' "${FAILURES}"
