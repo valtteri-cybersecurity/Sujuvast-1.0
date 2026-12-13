@@ -235,6 +235,12 @@ object; add `contains_libpq_variables(os.environ)` for token connections in
 with a fixed text, PostgreSQL password path unchanged). Clearing Python references shortens their
 lifetime only; it is no memory wipe (as B states).
 
+B's 1c0e252 (indirect KMS call scan of units of work) and 8259e11 (gate:
+no client field encryption while the unpaged list exists): GO, test-only.
+LOW: replace the name-based exclusion of `protect`/`reveal` by an explicit
+allow list of known false-positive call sites; let the gate find client
+field AAD identifiers in the whole package, not only in a fixed file list.
+
 OPT-11 ADR (B technical part, C security part, sent as messages, no file):
 **DEFERRED**, if reopened option C (names group + contact group), canonical
 length-prefixed encoding with a fixed field order and a group id in the AAD.
