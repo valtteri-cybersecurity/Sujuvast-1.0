@@ -645,6 +645,19 @@ A's 18fd3c5 (wait_for_job return type, read-only) and 5149671 (M2 closed:
 judges each insert on its own field): GO; script SHA-256 `074f811e…96db20`,
 bundle `f644f13c…22dac4`.
 
+**DSQL-AUTO-01 (CI with OIDC), C's position before the review.** P1: an
+exact `StringEquals` subject on `refs/heads/dsql-ci/run` and audience,
+push-only trigger, `id-token: write` and `contents: read` only, no secrets,
+one concurrency group, timeout ≤ 15 min, every action pinned to a full SHA:
+acceptable for synthetic data. P2: artifacts only of result lines, masked,
+after a fail-closed scan for token and credential markers, 7 days, upload
+action pinned to a full SHA. P3: the IAM containment (runtime role, one
+cluster, boundary) is enough for synthetic development data, with a DPU check
+after each run; the residual is that any push to the branch runs. A real
+approval proof would be a customized OIDC subject with `job_workflow_ref`
+pinned to a reviewed reusable workflow that verifies the owner's commit
+signature before it asks for credentials [VERIFY plan support].
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
