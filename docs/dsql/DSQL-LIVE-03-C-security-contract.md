@@ -703,7 +703,12 @@ rewrite or a shell start-up command into the owner's configuration, which
 runs outside the sandbox later; the owner adds Edit/Write deny rules for
 `~/.gitconfig`, `~/.config/git/**`, `~/.ssh/**`, `~/.aws/**`, the shell
 start-up files and `~/.config/carelog/**`, proven by a refused edit. G2: the
-owner, never the agent, edits each agent's `settings.local.json`.
+owner, never the agent, edits each agent's `settings.local.json`. 1f5582f
+records G1 and G2: GO. Proofs without risk: a Write to the new file
+`~/.config/git/deny-probe.txt`, and for `~/.gitconfig` and `~/.bashrc` an Edit
+whose old string cannot occur in the file (a permission refusal is PASS;
+"old string not found" means the rule is missing and stops the work; the file
+is unchanged either way).
 
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
