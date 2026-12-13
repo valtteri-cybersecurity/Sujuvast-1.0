@@ -234,7 +234,10 @@ production stays NO-GO. Admin and migrator probes stay in CloudShell.
 Residual risks accepted by C: the gate guards against mistakes, not against a
 pusher who changes the workflow or the gate (R1); both CI roles trust the same
 subject, so job separation rests on `infra/checks` (R2); the meter role can read
-every CloudWatch metric of the account (R3). The hard limits are IAM (runtime:
+every CloudWatch metric of the account (R3); B's Contents token can push to any
+unprotected branch, because fine-grained tokens do not limit branches and
+branch rulesets need GitHub Team, so only `main` and `development` are
+technically protected and the rest rests on the agents' rules (R4). The hard limits are IAM (runtime:
 `dsql:DbConnect` to this cluster; meter: `cloudwatch:GetMetricStatistics`), the
 DPU gate and the stop commands below.
 
@@ -258,13 +261,17 @@ settings → Fine-grained tokens; repository `CareLog` only; 30 days):
 | --- | --- | --- |
 | B | Contents read/write, Workflows read/write, Actions read, Metadata read | push `dsql-ci/run` (it contains the workflow file), read runs |
 | A | Actions read, Variables read/write, Metadata read | read runs and artifacts; kill switch `DSQL_CI_ENABLED` |
-| C | Actions read, Metadata read | read runs and artifacts |
+| C | none (agent C, E-T3); only if C must read runs: Actions read, Metadata read | – |
 
-No token gets Pull requests, Administration or Secrets. Save each token in its
-own file with mode 600 (`~/.config/sujuvast/github/agent-a.token`, `-b`, `-c`).
+No token gets Pull requests, Administration or Secrets. Agent C's conditions:
+tokens are never printed or written to memory, logs, commits or reports; they
+reach a process only through its environment or a credential helper; they are
+revoked after 30 days at the latest, or at once on suspicion (E-T1). The owner
+alone changes the sandbox settings; an agent never edits its own (E-T2). Save each token in its
+own file with mode 600 (`~/.config/sujuvast/github/agent-a.token`, `agent-b.token`).
 Make each file readable only to that agent's sandbox: in that agent's worktree,
 add the path to `sandbox.filesystem.allowRead` of `.claude/settings.local.json`
-(A: `CareLog`, B: `CareLog-DSQL-LIVE-B`, C: `CareLog-DSQL-LIVE-C`). Agents give
+(A: `CareLog`, B: `CareLog-DSQL-LIVE-B`). Agents give
 the token to one `gh` or `git` process at a time (environment or credential
 helper), never as an argument, and never print it.
 
