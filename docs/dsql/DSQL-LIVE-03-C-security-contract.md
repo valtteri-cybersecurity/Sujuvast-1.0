@@ -451,6 +451,14 @@ temporary file holds psql output only, and the results file holds identifiers,
 not secrets. `dev-suite` stops at `bootstrap-iam` until a trail exists or the
 event-history flag (E4 above) is implemented and given explicitly.
 
+A's d9ec9ac (`dsql_dev.sh` SHA-256 `662653da…6c91d8d49c`): GO for the owner's
+run. E4 flag reset in argument parsing (no environment switch), `after-run`
+stops when `DbConnectAdmin` or IAM events are missing (E2) and is run about
+15 minutes after the run (E3); admin parts (CT-02a, NI-01) only in
+`bootstrap-db`; the probes run without admin and drop their tables in a trap
+and in `rollback`. T-CON-04 approximates F32 (lock-free read, conditional
+UPDATE) and is accepted.
+
 About 57 statements and about 3,000 rows in T-LIM-01 (the only larger one; run
 it last and read `dpu` after it). Everything is dropped by the probe itself,
 and `rollback` proves nothing is left. RV-* (C-15) stay with phase 0 approval.
