@@ -623,6 +623,21 @@ keeps the last); allow only `--phase`, `--suite`, `--probe-ids`,
 uploaded bundle with the published value before extracting it (C could not
 rebuild it in this session).
 
+A's 43d2615 (FIX-02) and 96fc0c3 (M1, L1): GO; `dsql_dev.sh` SHA-256
+`4b95aa1a…3329c6`, bundle `5bfdb34d…ca3ce99`. M1 and L1 are closed; the
+access checks grant and revoke as the table owner, after a read-only state
+proof, and the restore runs once and is proven (no silent `|| true`).
+
+**C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
+superuser: a `REVOKE` on a table that another role owns fails with 42501.
+O3 and O4 must therefore run as the owner of the objects. In the phase 0
+probes `admin` creates and owns the probe objects, so the RV results stand.
+For the business baseline the lock-down needs one of: the baseline objects
+owned by the role that runs the break-glass runbook, or `admin` able to take
+the owner role for the runbook (`GRANT owner TO admin`, `SET ROLE`, the
+revokes, `RESET ROLE`, `REVOKE owner FROM admin`), proven by a probe
+(BG-01) before C-15 can become GO. Without one of them O3 cannot run at all.
+
 ### 7.5.3 Digest constraints (security requirements for B's parity migration)
 
 | Requirement | Rule |
