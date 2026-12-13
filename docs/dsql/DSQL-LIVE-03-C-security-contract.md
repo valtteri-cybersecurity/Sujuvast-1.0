@@ -522,19 +522,31 @@ RV probes run from CloudShell with A, under their own phase 0 approval
 
 | Requirement | Rule |
 | --- | --- |
-| Representation | lowercase hexadecimal `text`, computed by the application from the digest bytes; never a value from the client |
+| Representation | lowercase hexadecimal `text`, written in the same statement as the `bytea` value (`encode(%s, 'hex')` in SQL, B's refinement); never a value from the client |
 | Length and canonical form | `CHECK (char_length(x) = 64 AND encode(decode(x, 'hex'), 'hex') = x)`: exactly 32 bytes, lowercase only (no regular expression needed; invalid hex makes `decode` fail and the row is refused) |
 | Both engines | keep the `bytea` column where it is used and add the hex column with `CHECK (x = encode(<bytea column>, 'hex'))`, so the two can never differ; UNIQUE on the hex column only (DSQL cannot index `bytea`) |
 | Index | `CREATE UNIQUE INDEX ASYNC` on DSQL; the baseline runner proves `indisunique`, `indisvalid`, `indisready` before any grant |
 | Lookup | `WHERE x = %s` with the hex the application computed; the lookup never decodes on the server |
 | Organization isolation | alias nickname: `UNIQUE (organization_id, nickname_digest_hex)`; the HMAC key is organization-bound (`alias-lookup-digest`), so equal nicknames of two organizations give different digests anyway |
-| Concurrent writes | a duplicate is 23505 on PostgreSQL and 23505 or 40001 on DSQL; both mean refused, nothing written; `ON CONFLICT DO NOTHING` on DSQL only after DG-03 |
+| Refusals | 23514 (CHECK), 22023 (invalid hex in `decode`, raised before the CHECK), 23505 (duplicate), 40001 (DSQL concurrent insert): all mean refused, nothing written; `ON CONFLICT DO NOTHING` on DSQL only after DG-03; whether DSQL accepts `encode`/`decode` in a CHECK is probe B-DG-01 |
 | Gates | alias activation and the AAD v2 write gate stay closed; v026/v027 stay unregistered |
 
 Columns: the nine `bytea` UNIQUE digests of ARCH-01 5.4 (sessions,
 one-time tokens, MFA challenges, rate-limit buckets, invitations, activation
 processes, step-up proofs, password resets, recovery codes) and the alias
 nickname digest.
+
+B's review of 6c606bb…bc69da1 (2026-12-13): no database or integration
+blocker; only the test environment table conflicts textually (keep both rows).
+The pg_proc canary of 1a0b589 belongs to the PostgreSQL validator; on DSQL it
+fails closed (no pg_proc). The DSQL validator (L6) proves the definer
+functions through `to_regprocedure`, `has_function_privilege` and, if CT-01
+shows it, `pg_get_functiondef`. Where no catalog can list every SECURITY
+DEFINER function, "no other definer function" is replaced by a privilege
+posture that must be proven: default EXECUTE revoked from PUBLIC, no runtime
+role with CREATE on any schema, no runtime role owning a function; without a
+proof the validator fails. Column grants are reconciled through
+`pg_attribute.attacl` (B adds the column ACL reconciler; probe B-CAT-01h).
 
 ### 7.5.4 Timeouts and token transport (prepared, waiting for TO-01/02, TT-01)
 
