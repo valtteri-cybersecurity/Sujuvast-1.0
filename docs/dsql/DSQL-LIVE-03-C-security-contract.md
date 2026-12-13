@@ -414,6 +414,41 @@ be multi-Region, logging, with all management events and no KMS exclusion
 (basic or unnarrowed advanced selector); xtrace stops the script; the CI plan
 uses `StringEquals`. Accepted; every error path fails closed.
 
+### 7.4 Trail interim and the DSQL-LIVE-04 cloud test list
+
+**Interim audit (owner forbids new billed resources).** For the synthetic
+development phase only, the CloudTrail event history (90 days, free) may
+replace the trail of R1, with these conditions: synthetic `live_smoke` data
+only; no business baseline, no business capability mapping, no phase 0 RV
+probes; the first run proves that `DbConnectAdmin` and the IAM changes appear
+in the event history (else stop); the operator records UTC start and end of
+every run and saves a `lookup-events` summary of the run (free API, no secret
+in it); the script states "event history only" in its output and needs an
+explicit flag for it. A trail per R1 is mandatory before any non-synthetic
+data, business baseline, staging or production. Event history has no log file
+validation and no retention beyond 90 days: accepted for synthetic data only.
+
+**Cloud tests for DSQL-LIVE-04** (synthetic `live_smoke` only; admin only in A's
+bootstrap and access phases; one DDL per transaction; expected result =
+record, unless a PASS condition is given).
+
+| Id | Role | SQL (summary) | PASS / record | Stmts |
+| --- | --- | --- | --- | --- |
+| CT-01 | runtime | `pg_class` row and `relacl::text[]` of `live_smoke.smoke_items`; `has_table_privilege` for SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES; `pg_roles` attributes of `current_user`; `count(*)` of `pg_auth_members`; `count(*)` of `pg_proc`; `information_schema.routines`; `pg_get_functiondef` availability | catalog sources the L6 validator can use (record each: readable / refused / absent) | 9 |
+| CT-02 | admin (A access phase) + runtime | columns of `sys.iam_pg_role_mappings` (information_schema); runtime `SELECT count(*)` of it | record columns; runtime readable or refused | 2 |
+| NI-01 | admin (A bootstrap phase) | `CREATE ROLE c_probe_ni WITH LOGIN NOINHERIT`; read `rolinherit`; `DROP ROLE` | accepted and `rolinherit = f`, else record (F-R04 second layer) | 3 |
+| CP-01 | migrator + runtime | migrator: table `live_smoke.c_colpriv(id, a, b)`, one row, `GRANT SELECT, UPDATE (a)` to runtime; runtime: `UPDATE … SET a` ok, `UPDATE … SET b` 42501, `has_column_privilege(…, 'b', 'UPDATE') = f`; migrator: drop | PASS only if the column limit holds (F34, C-16, T-PRIV-01) | 8 |
+| TT-01 | runtime | `current_setting(…, true)` of `dsql_audit.log_parameter`, `dsql_audit.log_parameter_max_size`, `log_parameter_max_length`, `transaction_isolation`, `default_transaction_isolation`, `statement_timeout`, `lock_timeout`; `SET dsql_audit.log_parameter = on`; `pg_has_role(current_user, 'pg_dsql_audit_admin', 'MEMBER')`; `count(*)` of `pg_db_role_setting` | PASS: the SET is refused and no audit-admin membership; the rest recorded | 5 |
+| TO-01 | runtime | `BEGIN; SELECT set_config('statement_timeout', '100ms', true); SELECT pg_sleep(1); ROLLBACK`; the same `set_config` for `lock_timeout` | record: refused / 57014 (effective) / sleeps (ignored) — decides contract 3.3 | 6 |
+| SQL-F | runtime | `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` + SELECT (B's F8 path); `SET TRANSACTION …`; `SELECT … FOR UPDATE SKIP LOCKED`; connection with `options=-c timezone=UTC` | F8 path PASS; others recorded (S11, S5) | 5 |
+| T-CON-04 | migrator + runtime ×2 | migrator: `live_smoke.c_slots` with 2 free slots, grant SELECT, UPDATE to runtime; two runtime connections run the F32 read + conditional UPDATE on the same slot, commit both | PASS: exactly one commit, the other 40001 (record OC code) and no double lease | 10 |
+| T-LIM-01 | migrator | parent and child with `ON DELETE CASCADE` (record if FKs are refused); 1 parent and 2,999 children by `generate_series`; `DELETE` the parent | record: 54000 (cascade rows count) or success (they do not) — decides F36 | 6 |
+| PRIV-X | runtime | `TRUNCATE live_smoke.smoke_items`; `SELECT set_config('role', 'carelog_migrator', false)`; `SET SESSION AUTHORIZATION carelog_migrator` | PASS: all refused | 3 |
+
+About 57 statements and about 3,000 rows in T-LIM-01 (the only larger one; run
+it last and read `dpu` after it). Everything is dropped by the probe itself,
+and `rollback` proves nothing is left. RV-* (C-15) stay with phase 0 approval.
+
 ## 8. Findings
 
 | Sev. | Id | Finding | State |
