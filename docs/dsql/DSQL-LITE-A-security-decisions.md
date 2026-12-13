@@ -105,6 +105,31 @@ Whether Aurora DSQL accepts NOINHERIT is not confirmed.
   `trips.client_id` (table-wide UPDATE). A changed link makes the value
   unreadable; restricting the privilege needs approval.
 
+### Activation status (owner decision 2026-12-13: passive code only)
+
+No real version 2 write is approved before disaster recovery can verify
+version 2 and the other conditions are met.
+`envelope.ORGANIZATION_SEALING_ENABLED = False`: sealing and the reseal of a
+version 2 value are refused. Only a reviewed code change opens it. Rewrap stays
+allowed: it creates no version 2 value.
+
+| Item | Implemented | Tested (without a database) | Not enforced at run time |
+| --- | --- | --- | --- |
+| Required AAD version per field | partly: nickname is version 2 only, user-global fields version 1 only | yes | the 14 business fields approved in both can still be sealed as version 1; only the `seal_field` tripwire limits callers |
+| Organization, client, field binding | yes | yes | that a caller passes the real organization and client (no repository builds a binding yet) |
+| Blind index binding | yes | yes | that the digest is the HMAC of the nickname |
+| Downgrade protection | yes | yes | an existing version 1 value of a shared field still opens as version 1 |
+| KMS context has the organization | yes | fake KMS client only | no real key or IAM policy exists |
+| Disaster recovery for version 2 | **no** | the fail-closed result is pinned | |
+| `alias-lookup-digest` unregistered | yes | yes | |
+
+Activation needs, together: disaster recovery for version 2, a required version
+per field, the lookup key purpose and its KEK, v027 with its grants and client
+id privilege, real KMS policy checks, then opening the gate.
+
+`users.updated_at` (F34): no runtime, application or definer role can SELECT
+it, so no security decision can use it, and it is never a trusted audit time.
+
 ### Blind index: no recalculation on read
 
 The stored digest is authenticated, so a changed or moved digest makes the

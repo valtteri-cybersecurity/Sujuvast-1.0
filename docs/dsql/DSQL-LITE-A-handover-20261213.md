@@ -1,10 +1,20 @@
-# Handover from agent A (Security), 2026-12-13
+# Handover from agent A (Security) for SYNC-04, 2026-12-13
 
-For agent D (integration), with notes for B and C. No session of agent D could
-be identified, so this file is the handover. Nothing was pushed or merged.
-Production stays NO-GO.
+For agent D (integration), with notes for B and C. Nothing was pushed or
+merged, no migration was run and nothing was activated.
 
-## Commits on dsql/security (local, in order)
+## Verdict
+
+- **Development integration: CONDITIONAL GO.** The condition is one green run of
+  the database tests against a real PostgreSQL server. It has not happened.
+- **Independent review (Opus, 2 rounds):** no blocker or major. "No unfinished
+  function can be activated or used by accident": **YES**.
+- **Production: NO-GO.**
+
+## What to take
+
+Branch `dsql/security`; `git log origin/sync/03-integration..dsql/security` is
+the exact list. HEAD is the commit that contains this file.
 
 | Commit | Content |
 | --- | --- |
@@ -16,16 +26,30 @@ Production stays NO-GO.
 | d943f5f | F36: cleanup batch size required |
 | f28f7fe | tripwire entries for the F34 clock writes |
 | 2d3de2c | CORS test fixture restores the original application |
+| d1f2d17 | decisions, DSQL preparation, first handover |
+| f6e6163 | AAD version 2 write gate closed, limits pinned |
+| later | stricter activation tripwires and this handover |
 
-## Migration numbering
+`dabad6d` is already in `sync/03-integration` (3c7df37, the newest on origin).
 
-v025 activation verifier (registered), v026 profile type (PROFILE,
-unregistered), v027 reserved for alias storage (not written, not registered).
-`feature/profile-alias-01` still has the old file names
-(`v025_customer_profile_type.py`, `v026_activation_verifier.py`): it must take
-the renames. A textual merge of that branch is clean.
+**Merge:** `git merge-tree` against 3c7df37 reports no conflict. Both sides
+changed `tests/test_auth_time_safety_tripwire.py` and
+`tests/test_role_configuration_attacks.py`; both merge cleanly.
 
-## Before deploying this code
+**Dependencies:** `sync/03-integration` needs its hash-pinned packages
+(`pip install --require-hashes --no-deps -r requirements-hashes.txt`); without
+botocore `tests/test_dsql_credentials.py` does not load. This branch declares no
+new dependency.
+
+## Migrations
+
+v025 activation verifier: registered. v026 profile type: present, not
+registered. v027 alias storage: reserved, no file. `feature/profile-alias-01`
+still uses the old names and must take the renames; its textual merge is clean.
+`docs/dsql/DSQL-LITE-01B-handover.md:82` (B's document) still says v025 is the
+profile type: B should update it.
+
+## Before deploying
 
 1. `ALTER ROLE carelog_activation_verifier NOINHERIT` where it was created with
    the default.
@@ -34,61 +58,49 @@ the renames. A textual merge of that branch is clean.
 
 ## Test results
 
-Run in the sandbox of agent A, without a usable test server. The server on
-127.0.0.1:5434 first refused connections and later rejected the test password.
+All runs without a usable database server.
 
 | Run | Result |
 | --- | --- |
-| Complete suite on 2d3de2c content | 6849 passed, 0 failed, 5328 errors (all database authentication), 1 deselected |
-| Export of the merge with sync/03-integration (3c7df37), textual merge clean | 7003 passed, 0 failed, 5333 database setup errors, 1 module not loaded (`tests/test_dsql_credentials.py`: botocore not installed in this virtualenv) |
-| Database tests of F-R04, F34, F36 | **not run** |
-| F-R04 targeted run | 85 passed, including the 8 new database-free NOINHERIT tests |
-| Leftover test role audit | **not run**, nothing removed |
+| This branch, complete suite | 6895 passed, 0 failed, 5328 database authentication errors, 1 deselected |
+| Merge of f6e6163 with 3c7df37 | 7080 passed, 0 failed, 5333 database setup errors; `test_dsql_credentials.py` 52/52 |
+| Tests that need PostgreSQL | **not run** |
+| Leftover test database and role audit | **not run**, nothing removed |
 
-To run on the host:
+**Test server:** agent A's session still points at 127.0.0.1:5434, which is the
+alias worktree's server. The shared runner of agent C (DEV-INFRA-01, 190a162,
+port 5435 for this worktree) is not on this branch: picking it needs an approval
+this session could not get. It also stops inside the sandbox because the secret
+file is not readable there. **Do not exclude `devtools.carelog_test run` from a
+sandbox with 190a162 alone:** agent C reported that an argument starting with
+`@` lets it read and delete files outside the repository; a fix commit is to
+follow.
 
-```
-.venv/bin/python -m pytest
-.venv/bin/python -m pytest tests/test_parallel_isolation.py --audit-test-server-leftovers
-```
+## Open findings and blockers
 
-## Open DSQL blockers
+Activation blockers (the code stays passive until they close):
 
-- C-15 live-session revocation: BLOCKER.
-- F36: cleanup can exceed 3,000 rows through cascades.
-- F32: SKIP LOCKED replacement designed, not implemented.
-- Client id sequence privilege: not granted; the catalog validator needs a DSQL
-  source.
-- Definer owner model (DF probes), NOINHERIT support and `updated_at` parity of
-  other writers are unconfirmed or open.
-- No real DSQL probe has been run.
+| Item | State |
+| --- | --- |
+| Disaster recovery v2 | cannot verify v2 values, fails closed (pinned by a test) |
+| Required AAD version per field | only the nickname and user-global fields are fixed |
+| `alias-lookup-digest` registration and KEK | not registered; costs money, needs approval |
+| v027 registration, clients sequence USAGE, person filter, list rate limit | not done; sequence USAGE accepted conditionally, not granted |
+| uvicorn access log | writes record ids, dates and expense `category`: D's launch needs `--no-access-log` or a path template |
 
-Details: `DSQL-DB-02-A-preparation.md`.
+DSQL production blockers: F32 (designed only), F36 (cascades can exceed 3,000
+rows), C-15 (BLOCKER), no real Aurora DSQL test (column privileges, NOINHERIT,
+sequences, definer model), `updated_at` parity of other writers.
 
-## For D: uvicorn access log (privacy)
-
-The access log writes the request path and query string: client, visit, note
-and other record ids, report dates and the free-text expense `category`, next to
-the client address. These are personal data. The launch configuration is D's:
-start uvicorn with `--no-access-log`, or log a path template without ids and
-query string. Keep `--no-proxy-headers` and `--no-server-header`.
-
-## Independent review (Opus, 2026-12-13)
-
-No blocker. Integration: GO after the database tests pass on the host.
-Production: NO-GO.
-
-| Id | Finding | Gate |
-| --- | --- | --- |
-| M1 | disaster recovery cannot verify AAD v2 values (`StoredLocation` has no binding); fails closed | before any v2 writer |
-| m1 | no per-field required AAD version: a future writer could still seal an organization field as v1 | before v2 activation |
-| m3 | rotation raises `EncryptedDataError` for a version mismatch, other stored-record refusals raise `KeyUnavailableError` | before a batch runner exists |
+Minor, open: rotation raises `EncryptedDataError` for a version mismatch while
+its other stored-record refusals raise `KeyUnavailableError`; the SQL scan for
+`updated_at` judges each string constant on its own (the privilege matrices are
+the real control).
 
 ## For D: KMS policy
 
-The version 2 encryption context adds the key `organization` under the profile
-name `kms-context-v1`. An IAM or key policy that lists
-`kms:EncryptionContextKeys` must allow it, otherwise version 2 fails closed.
+The version 2 context adds the key `organization` under the profile name
+`kms-context-v1`. A policy that lists `kms:EncryptionContextKeys` must allow it.
 
 ## For C: alias nickname protector
 
@@ -96,15 +108,17 @@ name `kms-context-v1`. An IAM or key policy that lists
   `aad.OrganizationBinding(organization_id, client_id,
   aad.PROFILE_TYPE_ALIAS_CUSTOMER, blind_index=digest)`; call
   `envelope.seal_organization_field(..., field=aad.CLIENT_NICKNAME,
-  record_id=client_id, revision=..., binding=...)`.
+  record_id=client_id, revision=..., binding=...)`. It refuses while the write
+  gate is closed.
 - reveal: `encrypted_envelope_from_storage`, the same binding with the stored
   digest, `open_organization_field`.
 - Change in C's code: pass `organization_id` in `lookup_key_context` and
   `create_alias_lookup_key`; import the purpose constant from `key_management`;
   require AAD version exactly 2; hold the deployment scope in the protector.
-- The lookup purpose is not registered, so the nickname cannot be activated yet.
 
-## For B
+## Note for the owner
 
-The business repositories need the `profile_type = 'person'` filter together
-with v027, and the alias list needs its own rate limit.
+`docs/` is gitignored. d1f2d17 added two files under `docs/dsql/` by name
+(`git add -f`), like earlier DSQL documents. Confirm they may be pushed.
+
+Details: `DSQL-LITE-A-security-decisions.md`, `DSQL-DB-02-A-preparation.md`.

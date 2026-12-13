@@ -48,6 +48,23 @@ from this repository, **[PROBE]** must be shown on a real cluster.
    `pg_get_serial_sequence('clients', 'id')`. If DSQL does not support it, the
    baseline names the sequence and the repository uses that name. [PROBE]
 
+### 1.4 Owner decision 2026-12-13 and why nothing is granted yet
+
+The BIGINT id design is accepted. USAGE on the one clients sequence is accepted
+on condition that least privilege, id safety and PostgreSQL compatibility are
+verified. It is **not granted**:
+
+- Nothing reserves an id on this branch (`reserve_client_id` is only on the
+  alias branch and alias is inactive), so a grant now would be an unused
+  privilege.
+- The PostgreSQL verification needs a database run, which was not possible.
+
+Grant it with v027: the client-writing login only (today `carelog_app`), an
+explicit entry in the matrix for exactly that sequence, never UPDATE or SELECT.
+Tests to write then: nextval works for that login; setval and every other
+sequence are refused; the exact check refuses a missing USAGE, an added UPDATE
+and any other sequence; no other login gains it.
+
 ## 2. F32: replacing SKIP LOCKED (design only, no code change)
 
 DSQL documents no SKIP LOCKED or NOWAIT, and FOR UPDATE does not lock: it makes
