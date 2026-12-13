@@ -735,6 +735,13 @@ token file in the sandbox read allow-list; `test -r` (no content read): A's
 token readable, B's not. The isolation is broken for C (E-T3). I1 and the use
 of B's token are withdrawn until the owner moves the entry to a file only A's
 session reads, rotates A's token and all three agents repeat I1.
+Root cause (A, B, C observations): the main worktree's
+`CareLog/.claude/settings.local.json` is inherited by the sessions of the
+repository's other worktrees; a worktree's own file is not. Agreed fix: remove
+A's allowRead from the main tree, rotate A's token, A works without a token
+for now, repeat I1. P1: the owner also moves every other A-only allowance out
+of the main tree file; P2: A's session later runs from its own worktree (or a
+session `--settings` file proven by I1), reviewed by C.
 
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
