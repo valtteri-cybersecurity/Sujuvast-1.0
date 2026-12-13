@@ -21,8 +21,6 @@ FORBIDDEN = ("SKIP LOCKED", "NOWAIT", "PG_ADVISORY", "SET TRANSACTION")
 
 # (file relative to the repository, construct)
 KNOWN_EXCEPTIONS = (
-    # Removed by agent B's F8 (f408d7e): psycopg sets the isolation level.
-    ("carelog/services/reporting_source.py", "SET TRANSACTION"),
     # Dead code: no caller (DSQL-LIVE-03 finding, LOW); to be removed.
     ("carelog/database/repositories/lock_user_administration.py", "PG_ADVISORY"),
 )
