@@ -13,6 +13,7 @@ from carelog.config.runtime_mode import is_production_mode
 from carelog.database.database_settings import AUTH_MODE_IAM_TOKEN
 from carelog.database.database_settings import AUTH_MODE_SETTING
 from carelog.database.database_settings import DSQL_AUTH_MODE_ERROR
+from carelog.database.database_settings import DSQL_LIBPQ_VARIABLE_ERROR
 from carelog.database.database_settings import DSQL_TLS_ERROR
 from carelog.database.database_settings import ENGINE_DSQL
 from carelog.database.database_settings import ENGINE_SETTING
@@ -21,6 +22,7 @@ from carelog.database.database_settings import INVALID_SETTING_ERROR
 from carelog.database.database_settings import PRODUCTION_SSLMODE
 from carelog.database.database_settings import build_development_settings
 from carelog.database.database_settings import check_root_certificate_file
+from carelog.database.database_settings import contains_libpq_variables
 from carelog.database.database_settings import get_dsql_endpoint_region
 from carelog.database.database_settings import load_production_database_settings
 from carelog.database.workload_credentials import DSQL_MAX_CREDENTIAL_LIFETIME
@@ -40,6 +42,9 @@ TOKEN_TLS_ERROR = (
     "the auth mode iam-token needs sslmode verify-full and a root certificate file"
 )
 CONNECTION_FAILED_ERROR = "the database connection failed"
+TOKEN_LIBPQ_VARIABLE_ERROR = (
+    "PG environment variables are not allowed with the auth mode iam-token"
+)
 
 # TCP keepalive and user timeout of every connection (SEC-V1-04D-R4B, H2). A
 # peer that stops answering (a network black hole) fails the socket after
@@ -197,6 +202,13 @@ def open_database_connection(
         # settings object cannot point libpq at an unchecked trust store.
         # The production fingerprint stays the loader's check.
         check_root_certificate_file(settings.sslrootcert)
+        # libpq reads PG* variables of the process itself (for example
+        # PGSSLMAXPROTOCOLVERSION or PGSERVICEFILE), so the loader's check
+        # is repeated here for a settings object built by hand.
+        if contains_libpq_variables(os.environ):
+            if uses_dsql:
+                raise ConfigurationError(DSQL_LIBPQ_VARIABLE_ERROR)
+            raise ConfigurationError(TOKEN_LIBPQ_VARIABLE_ERROR)
 
     if production:
         if database is not None or user is not None or password is not None:

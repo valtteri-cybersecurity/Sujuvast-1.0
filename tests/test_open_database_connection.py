@@ -174,3 +174,19 @@ def test_the_scan_finds_a_planted_use(tmp_path):
     )
 
     assert opener_users(tmp_path, ("carelog",)) == ["carelog/services/planted.py"]
+
+
+@pytest.mark.parametrize("name", ["PGSSLMAXPROTOCOLVERSION", "PGSERVICEFILE", "PGPASSWORD", "pghost"])
+def test_a_pg_variable_of_the_process_is_refused_before_any_token(root_cert, monkeypatch, name):
+    # libpq reads these from the process itself; a hand-built settings
+    # object must not get around the loader's check.
+    recorder = install_connect_recorder(monkeypatch)
+    provider = CountingProvider()
+    settings = checked_dsql_settings(root_cert)
+    monkeypatch.setenv(name, "1")
+
+    with pytest.raises(ConfigurationError, match="PG environment variables"):
+        open_database_connection(settings, credential_provider=provider)
+
+    assert provider.calls == 0
+    assert recorder.calls == []
