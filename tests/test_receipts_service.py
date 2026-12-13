@@ -18,6 +18,7 @@ from carelog.services import receipts
 from carelog.services.exceptions import (
     ClientNotFoundError,
     InputValidationError,
+    ReceiptConflictError,
     ReceiptFileUnavailableError,
     ReceiptNotFoundError,
     ReceiptProtectionUnavailableError,
@@ -445,16 +446,45 @@ def test_sweeper_never_deletes_a_stored_row(world, open_gate):
 
 
 def test_old_pending_upload_is_swept(world, open_gate):
+    # B's finding: an unfinished upload row has a NULL envelope and can never
+    # become deleting; the sweeper deletes it directly, then its object.
     expense_id = create(world)
-    attachment_id = receipts.put_receipt_file(world.worker, world.protection, expense_id, png_bytes())
-    # An upload that stopped after its pending row and object
-    world.cursor.execute("UPDATE expenses SET current_attachment_id = NULL WHERE id = %s", (expense_id,))
     world.cursor.execute(
-        "UPDATE expense_attachments SET state = 'pending', stored_at = NULL, "
-        "created_at = created_at - interval '2 hours' WHERE id = %s",
-        (attachment_id,),
+        "INSERT INTO expense_attachments (organization_id, expense_id, created_by_user_id, "
+        "storage_key, content_type_code, plaintext_size, state, created_at) "
+        "VALUES (%s, %s, %s, %s, 2, 10, 'pending', "
+        "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - interval '2 hours') RETURNING storage_key",
+        (world.users.organization_id, expense_id, world.users["worker"], "ab" * 32),
     )
+    storage_key = world.cursor.fetchone()[0]
+    world.storage.put_new(storage_key, b"sealed bytes")
+
+    # A young pending row stays
+    world.cursor.execute(
+        "INSERT INTO expense_attachments (organization_id, expense_id, created_by_user_id, "
+        "storage_key, content_type_code, plaintext_size, state) "
+        "VALUES (%s, %s, %s, %s, 2, 10, 'pending')",
+        (world.users.organization_id, expense_id, world.users["worker"], "cd" * 32),
+    )
+
     assert receipts.sweep_receipt_files(world.storage) == 1
+    assert world.storage.list_keys(limit=10) == []
+    world.cursor.execute("SELECT storage_key FROM expense_attachments")
+    assert world.cursor.fetchall() == [("cd" * 32,)]
+
+
+def test_late_upload_after_sweep_fails_and_removes_its_object(world, open_gate, monkeypatch):
+    expense_id = create(world)
+    original = receipts.receipt_records.complete_attachment
+
+    def sweep_first(cursor, organization_id, receipt_id, attachment_id, sealed):
+        # The sweeper removed the pending row before the upload finished
+        cursor.execute("DELETE FROM expense_attachments WHERE id = %s", (attachment_id,))
+        return original(cursor, organization_id, receipt_id, attachment_id, sealed)
+
+    monkeypatch.setattr(receipts.receipt_records, "complete_attachment", sweep_first)
+    with pytest.raises(ReceiptConflictError):
+        receipts.put_receipt_file(world.worker, world.protection, expense_id, png_bytes())
     assert world.storage.list_keys(limit=10) == []
 
 
@@ -479,6 +509,24 @@ def test_inconsistent_attachment_row_fails_closed(world, open_gate):
     with pytest.raises(ReceiptFileUnavailableError):
         receipts.open_receipt_file(world.worker, world.protection, first)
     # Refused before any key call
+    assert len(world.provider.unwrap_contexts) == unwraps_before
+
+
+def test_deleting_row_is_never_opened(world, open_gate, monkeypatch):
+    # A's P3: a deleting row is refused before any storage or key call
+    expense_id = create(world)
+    attachment_id = receipts.put_receipt_file(world.worker, world.protection, expense_id, png_bytes())
+    world.cursor.execute(
+        "UPDATE expense_attachments SET state = 'deleting' WHERE id = %s", (attachment_id,)
+    )
+
+    def no_read(key):
+        raise AssertionError("storage must not be read")
+
+    monkeypatch.setattr(world.storage, "read", no_read)
+    unwraps_before = len(world.provider.unwrap_contexts)
+    with pytest.raises(ReceiptFileUnavailableError):
+        receipts.open_receipt_file(world.worker, world.protection, expense_id)
     assert len(world.provider.unwrap_contexts) == unwraps_before
 
 

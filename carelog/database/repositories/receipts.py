@@ -475,15 +475,14 @@ def select_sweep_candidates(cursor: Cursor, pending_before, limit: int) -> list[
     return candidates
 
 
-def claim_attachment_for_sweep(cursor: Cursor, organization_id: int, attachment_id: int,
-                               pending_before) -> bool:
-    # Before its object is removed, an old pending row becomes deleting in
-    # its own transaction, so a late upload can no longer mark it stored. A
-    # row that is already deleting stays so.
+def delete_old_pending_attachment(cursor: Cursor, organization_id: int, attachment_id: int,
+                                  pending_before) -> bool:
+    # An unfinished upload: the row goes first, so a late upload can no
+    # longer complete it (complete_attachment needs the pending row). Its
+    # envelope may still be NULL, so it is never moved to deleting.
     cursor.execute(
         """
-        UPDATE expense_attachments
-        SET state = 'deleting'
+        DELETE FROM expense_attachments
         WHERE organization_id = %s
           AND id = %s
           AND state = 'pending'
@@ -491,19 +490,13 @@ def claim_attachment_for_sweep(cursor: Cursor, organization_id: int, attachment_
         """,
         (organization_id, attachment_id, pending_before),
     )
-    if cursor.rowcount == 1:
-        return True
-    cursor.execute(
-        "SELECT 1 FROM expense_attachments "
-        "WHERE organization_id = %s AND id = %s AND state = 'deleting'",
-        (organization_id, attachment_id),
-    )
-    return cursor.fetchone() is not None
+    return cursor.rowcount == 1
 
 
 def delete_swept_attachment(cursor: Cursor, organization_id: int, attachment_id: int) -> bool:
     # B4: only a pending or deleting row, and never the current version of a
-    # receipt (also on Aurora DSQL, which has no foreign key here).
+    # receipt (also on Aurora DSQL, which has no foreign key here). Used for
+    # deleting rows, after their object is gone.
     cursor.execute(
         """
         DELETE FROM expense_attachments AS a

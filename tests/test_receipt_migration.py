@@ -442,14 +442,29 @@ def test_pending_row_without_envelope_is_accepted(receipt_cursor, receipt_users)
     assert attachment_id >= 1
 
 
-@pytest.mark.parametrize("state", ["stored", "deleting"])
-def test_stored_or_deleting_row_needs_the_envelope(receipt_cursor, receipt_users, state):
+def test_stored_row_needs_the_envelope(receipt_cursor, receipt_users):
     expense_id = insert_receipt(receipt_cursor, receipt_users)
     with pytest.raises(psycopg.errors.CheckViolation):
         insert_bare_attachment(
             receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"],
-            state=state, stored_at=date(2026, 12, 1),
+            state="stored", stored_at=date(2026, 12, 1),
         )
+
+
+def test_unfinished_upload_may_become_deleting(receipt_cursor, receipt_users):
+    # A's P3: a pending row without envelope can be moved to deleting
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    attachment_id = insert_bare_attachment(
+        receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"]
+    )
+    receipt_cursor.execute(
+        "UPDATE expense_attachments SET state = 'deleting' WHERE id = %s", (attachment_id,)
+    )
+    assert_postgres_error(
+        receipt_cursor, psycopg.errors.CheckViolation,
+        "UPDATE expense_attachments SET state = 'stored', stored_at = now() WHERE id = %s",
+        (attachment_id,),
+    )
 
 
 @pytest.mark.parametrize("column", ENVELOPE_COLUMNS)

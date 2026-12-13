@@ -157,7 +157,7 @@ CREATE_ATTACHMENTS_STATEMENT = """
             CHECK (chunk_size >= 1 AND chunk_size <= 65535),
         CONSTRAINT chk_expense_attachments_envelope
             CHECK (
-                (state = 'pending'
+                (state IN ('pending', 'deleting')
                  AND ciphertext_size IS NULL AND ciphertext_sha256 IS NULL
                  AND chunk_size IS NULL AND aad_version IS NULL
                  AND dek_id IS NULL AND provider_id IS NULL

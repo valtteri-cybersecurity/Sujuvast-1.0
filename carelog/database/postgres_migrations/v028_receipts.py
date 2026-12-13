@@ -167,9 +167,11 @@ CHECK_CONSTRAINTS = {
     ),
     # The envelope and ciphertext values are written when the file is
     # sealed, after the pending row has its id (the AAD revision). NULL only
-    # while pending; stored and deleting rows always have all of them.
+    # in pending and deleting rows (an unfinished upload may be removed);
+    # a stored row always has all of them. Deleting rows are never opened.
     ("expense_attachments", "chk_expense_attachments_envelope"): (
-        "(state = 'pending' AND ciphertext_size IS NULL AND ciphertext_sha256 IS NULL "
+        "(state = ANY (ARRAY['pending', 'deleting']) AND ciphertext_size IS NULL "
+        "AND ciphertext_sha256 IS NULL "
         "AND chunk_size IS NULL AND aad_version IS NULL AND dek_id IS NULL "
         "AND provider_id IS NULL AND kek_id IS NULL AND kek_version IS NULL "
         "AND wrapped_key IS NULL) "
@@ -361,7 +363,7 @@ def upgrade(cursor):
                 CHECK (chunk_size >= 1 AND chunk_size <= 65535),
             CONSTRAINT chk_expense_attachments_envelope
                 CHECK (
-                    (state = 'pending'
+                    (state IN ('pending', 'deleting')
                      AND ciphertext_size IS NULL AND ciphertext_sha256 IS NULL
                      AND chunk_size IS NULL AND aad_version IS NULL
                      AND dek_id IS NULL AND provider_id IS NULL

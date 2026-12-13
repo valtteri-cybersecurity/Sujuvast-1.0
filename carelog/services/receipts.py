@@ -676,7 +676,16 @@ def put_receipt_file(access, protection: ReceiptProtection, expense_id: int,
             raise ReceiptConflictError(CONFLICT_ERROR)
         return None
 
-    run_protected_transaction(get_postgres_connection, work)
+    try:
+        run_protected_transaction(get_postgres_connection, work)
+    except (ReceiptConflictError, ReceiptNotFoundError):
+        # The pending row is gone (swept, or the receipt was deleted): the
+        # object of this upload is removed at once
+        try:
+            protection.storage.delete(storage_key)
+        except ReceiptStorageError:
+            LOGGER.warning("receipt_file_cleanup_failed attachment_id=%s", attachment_id)
+        raise
     LOGGER.info("receipt_file_stored expense_id=%s attachment_id=%s", expense_id, attachment_id)
     return attachment_id
 
@@ -793,13 +802,23 @@ def sweep_receipt_files(storage, now: datetime | None = None,
         connection.commit()
 
         for attachment in candidates:
-            with connection.cursor() as cursor:
-                claimed = receipt_records.claim_attachment_for_sweep(
-                    cursor, attachment["organization_id"], attachment["id"], pending_before
-                )
-            connection.commit()
-            if not claimed:
+            if attachment["state"] == "pending":
+                # The row first (a late upload then fails), then the object
+                with connection.cursor() as cursor:
+                    deleted = receipt_records.delete_old_pending_attachment(
+                        cursor, attachment["organization_id"], attachment["id"], pending_before
+                    )
+                connection.commit()
+                if not deleted:
+                    continue
+                removed = removed + 1
+                try:
+                    storage.delete(attachment["storage_key"])
+                except ReceiptStorageError:
+                    LOGGER.warning("receipt_sweep_object_failed attachment_id=%s", attachment["id"])
                 continue
+
+            # A deleting row: the object first, then the row
             try:
                 storage.delete(attachment["storage_key"])
             except ReceiptStorageError:
