@@ -7,14 +7,17 @@
 #   bash docs/dsql/live/pg_joint_run.sh --expect FULL_40_CHAR_SHA
 #
 # It refuses to start unless HEAD is exactly the expected commit, the tracked
-# files are clean, no untracked file exists outside .claude/, and every test
-# file that agent C requires is in the commit. It then runs the full suite and,
+# files are clean, no untracked file exists outside .claude/, every reviewed
+# commit of agents B and C is an ancestor of HEAD (J1), and every test file that
+# agent C requires is in the commit and collects at least one test (J2). It then runs the full suite and,
 # separately, the leftovers audit against the worktree's own disposable test
 # server, and writes everything to one log outside the repository: the commit,
 # the worktree state, the commands, the results and the exit codes. A
 # fingerprint of HEAD, the status and the content of every tracked and
 # untracked file is taken before and after; any change during the run is a
-# FAIL. Exit status 0 only if both runs passed and nothing changed.
+# FAIL. The summary line of the full suite must show no skipped, deselected,
+# xfailed, xpassed or error result (J3). Exit status 0 only if both runs
+# passed, the summary is clean and nothing changed.
 
 set -u -o pipefail
 
@@ -36,6 +39,17 @@ C_REQUIRED_TESTS=(
   tests/test_auth_time_safety_tripwire.py
   tests/test_cleanup_row_budget.py
   tests/test_validator_catalog_sources.py
+)
+
+# J1: the reviewed commits that the merge must contain.
+REQUIRED_COMMITS=(
+  "b8ec62724d65c29d4d22f381dcc50e52c161dd25 B tip (PG run 13242 passed)"
+  "3f9b7a94229378487796fee4f10a3d8033b6830d C F32"
+  "aa901fbd3f2d699b4666ed7e0b29f934ac487531 C C6 login read"
+  "6c606bbb75d78f9b10f33e127ea369aaad179156 C test server dsql-live-c"
+  "c97a2026f3c9e7b6176727020784b4ec41bd2562 C F32"
+  "5126822800b5e040dbb485b158a52907c5963152 C F36 matrix rows"
+  "1a0b5890314200324e47bdb8f3474ec7d3525bfa C validator sources"
 )
 
 stop() {
@@ -78,6 +92,13 @@ if [ -n "${UNTRACKED_OUTSIDE}" ]; then
   stop "untracked files outside .claude/:${UNTRACKED_OUTSIDE}"
 fi
 
+for entry in "${REQUIRED_COMMITS[@]}"; do
+  commit="${entry%% *}"
+  if ! git merge-base --is-ancestor "${commit}" HEAD 2>/dev/null; then
+    stop "reviewed commit ${entry} is not in HEAD"
+  fi
+done
+
 for test_file in "${C_REQUIRED_TESTS[@]}"; do
   if ! git cat-file -e "HEAD:${test_file}" 2>/dev/null; then
     stop "agent C's required test ${test_file} is not in the commit"
@@ -113,6 +134,23 @@ log() {
 FULL_COMMAND=("${PYTHON}" -m devtools.carelog_test run)
 AUDIT_COMMAND=("${PYTHON}" -m devtools.carelog_test run -- --audit-test-server-leftovers)
 
+# J2: every required file collects at least one test
+COLLECT_COUNTS=""
+for test_file in "${C_REQUIRED_TESTS[@]}"; do
+  collected="$("${PYTHON}" -m devtools.carelog_test run -- --collect-only -q "${test_file}" 2>&1)" \
+    || stop "collecting ${test_file} failed"
+  count=0
+  while IFS= read -r line; do
+    case "${line}" in
+      "${test_file}::"*) count=$((count + 1)) ;;
+    esac
+  done <<< "${collected}"
+  if [ "${count}" -lt 1 ]; then
+    stop "${test_file} collects no test"
+  fi
+  COLLECT_COUNTS="${COLLECT_COUNTS} $(basename "${test_file}" .py)=${count}"
+done
+
 BEFORE="$(fingerprint)"
 log "== joint PostgreSQL run"
 log "started:      $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -123,15 +161,41 @@ log "tracked:      clean"
 log "untracked:    $(git ls-files --others --exclude-standard | wc -l) file(s), all under .claude/"
 log "python:       $("${PYTHON}" --version 2>&1)"
 log "pytest:       $("${PYTHON}" -m pytest --version 2>&1 | head -1)"
-log "C's tests:    ${#C_REQUIRED_TESTS[@]} required files present in the commit"
+log "commits:      ${#REQUIRED_COMMITS[@]} reviewed B and C commits are ancestors of HEAD"
+for entry in "${REQUIRED_COMMITS[@]}"; do
+  log "              ${entry}"
+done
+log "C's tests:    ${#C_REQUIRED_TESTS[@]} required files collected:${COLLECT_COUNTS}"
 log "fingerprint:  ${BEFORE}"
 log "command 1:    ${FULL_COMMAND[*]}"
 log "command 2:    ${AUDIT_COMMAND[*]}"
 
 log "== run 1: full suite"
-"${FULL_COMMAND[@]}" 2>&1 | tee -a "${LOG}"
+RUN1_OUT="${LOG}.run1"
+: > "${RUN1_OUT}"
+chmod 600 "${RUN1_OUT}"
+"${FULL_COMMAND[@]}" 2>&1 | tee -a "${LOG}" "${RUN1_OUT}"
 FULL_EXIT="${PIPESTATUS[0]}"
 log "run 1 exit:   ${FULL_EXIT}"
+
+# J3: the last pytest summary line ("==== N passed in Ss ====")
+SUMMARY=""
+while IFS= read -r line; do
+  case "${line}" in
+    "="*" in "*"s"*"="*) SUMMARY="${line}" ;;
+  esac
+done < "${RUN1_OUT}"
+rm -f "${RUN1_OUT}"
+SUMMARY_CLEAN="yes"
+if [ -z "${SUMMARY}" ]; then
+  SUMMARY_CLEAN="no"
+fi
+for word in skipped deselected xfailed xpassed error failed; do
+  case "${SUMMARY}" in
+    *"${word}"*) SUMMARY_CLEAN="no" ;;
+  esac
+done
+log "run 1 summary: ${SUMMARY:-none found}"
 
 log "== run 2: leftovers audit (alone, after the suite)"
 "${AUDIT_COMMAND[@]}" 2>&1 | tee -a "${LOG}"
@@ -149,10 +213,10 @@ fi
 log "== summary"
 log "finished:     $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 log "commit:       ${HEAD_SHA}"
-log "full suite:   exit ${FULL_EXIT}"
+log "full suite:   exit ${FULL_EXIT}, summary clean: ${SUMMARY_CLEAN}"
 log "leftovers:    exit ${AUDIT_EXIT}"
 log "unchanged:    ${UNCHANGED}"
-if [ "${FULL_EXIT}" = "0" ] && [ "${AUDIT_EXIT}" = "0" ] && [ "${UNCHANGED}" = "yes" ]; then
+if [ "${FULL_EXIT}" = "0" ] && [ "${SUMMARY_CLEAN}" = "yes" ] && [ "${AUDIT_EXIT}" = "0" ] && [ "${UNCHANGED}" = "yes" ]; then
   log "RESULT:       PASS"
   log "log:          ${LOG}"
   exit 0
