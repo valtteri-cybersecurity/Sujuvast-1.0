@@ -696,6 +696,15 @@ owner's `protect --apply` and `check` (VERIFY PASS for `main` and
 frontend checks are not required yet. R5: an agent could print its own token
 in Bash; this rests on E-T1.
 
+A's 2cb4fdc (agents kept away from the owner's GitHub credentials): GO with
+G1 and G2. G1 (MEDIUM): Edit and Write run outside the sandbox and could put
+a credential helper, `core.sshCommand`, `core.hooksPath`, a `url.*.insteadOf`
+rewrite or a shell start-up command into the owner's configuration, which
+runs outside the sandbox later; the owner adds Edit/Write deny rules for
+`~/.gitconfig`, `~/.config/git/**`, `~/.ssh/**`, `~/.aws/**`, the shell
+start-up files and `~/.config/carelog/**`, proven by a refused edit. G2: the
+owner, never the agent, edits each agent's `settings.local.json`.
+
 **C-15 runbook correction (from FIX-02).** The Aurora DSQL `admin` is not a
 superuser: a `REVOKE` on a table that another role owns fails with 42501.
 O3 and O4 must therefore run as the owner of the objects. In the phase 0
