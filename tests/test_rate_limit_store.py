@@ -981,6 +981,22 @@ def test_capacity_race_allows_exactly_the_slots(rl_env):
     assert len(read_leases(rl_env.cursor, POOL)) == 3
 
 
+def test_capacity_race_on_a_larger_pool_allows_exactly_the_slots(rl_env):
+    # F32: every caller reads all free slots and tries them in a random
+    # order, so callers meet on the same rows. Each must still end with
+    # exactly one slot or capacity full, never an error or a shared slot.
+    store = make_store(rl_env)
+    outcomes = scenario_capacity_race(store, rl_env.cursor, slots=8, thread_count=24)
+
+    assert count_allowed(outcomes) == 8
+    capacity_full = 0
+    for outcome in outcomes:
+        if outcome.kind == STORE_CAPACITY_FULL:
+            capacity_full += 1
+    assert capacity_full == 16
+    assert len(read_leases(rl_env.cursor, POOL)) == 8
+
+
 def test_slots_are_reusable_after_release(rl_env):
     store = make_store(rl_env)
     outcomes = scenario_capacity_race(store, rl_env.cursor, slots=3, thread_count=12)
