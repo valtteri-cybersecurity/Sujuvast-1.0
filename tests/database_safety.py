@@ -48,7 +48,7 @@ DEVELOPMENT_DATABASE_PORT = 5433
 MAX_PASSWORD_FILE_BYTES = 1024
 
 # Host name endings of AWS managed databases (Aurora DSQL, RDS and others).
-# The tests create and drop databases and accounts, so they never run against
+# The tests create and remove databases and accounts, so they never run against
 # a cloud database, even a development cluster (DSQL-LIVE-01).
 CLOUD_DATABASE_HOST_SUFFIXES = (".on.aws", ".amazonaws.com", ".amazonaws.com.cn")
 
