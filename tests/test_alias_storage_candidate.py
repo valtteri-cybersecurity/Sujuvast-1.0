@@ -327,7 +327,12 @@ def test_a_ciphertext_moved_to_another_client_does_not_open(alias_database):
 # person row, and no alias row without its envelope or digest
 
 
-def insert_raw_alias(cursor, organization_id, **changes):
+def assert_refused(error, sqlstate, constraint_name):
+    assert error.value.sqlstate == sqlstate
+    assert error.value.diag.constraint_name == constraint_name
+
+
+def insert_raw_alias(cursor, organization_id, created_by_user_id, **changes):
     values = {
         "nickname_revision": 1,
         "nickname_aad_version": 2,
@@ -340,8 +345,8 @@ def insert_raw_alias(cursor, organization_id, **changes):
         "alias_lookup_digest": b"t" * 32,
     }
     values.update(changes)
-    columns = ["organization_id", "profile_type"]
-    parameters = [organization_id, "alias"]
+    columns = ["organization_id", "profile_type", "created_by_user_id"]
+    parameters = [organization_id, "alias", created_by_user_id]
     for name in values:
         columns.append(name)
         parameters.append(values[name])
@@ -373,14 +378,29 @@ def insert_raw_alias(cursor, organization_id, **changes):
     ],
 )
 def test_the_row_check_refuses_a_broken_alias_row(alias_database, change):
-    with pytest.raises(psycopg.errors.CheckViolation):
-        insert_raw_alias(alias_database.cursor, alias_database.organization_id, **change)
+    with pytest.raises(psycopg.errors.CheckViolation) as error:
+        insert_raw_alias(
+            alias_database.cursor,
+            alias_database.organization_id,
+            alias_database.users["admin"],
+            **change,
+        )
+    assert_refused(error, "23514", alias_storage_candidate.FIELDS_CHECK)
 
 
 def test_a_null_digest_can_never_bypass_uniqueness(alias_database):
-    insert_raw_alias(alias_database.cursor, alias_database.organization_id)
-    with pytest.raises(psycopg.errors.UniqueViolation):
-        insert_raw_alias(alias_database.cursor, alias_database.organization_id)
+    cursor = alias_database.cursor
+    organization_id = alias_database.organization_id
+    admin = alias_database.users["admin"]
+    insert_raw_alias(cursor, organization_id, admin)
+    with pytest.raises(psycopg.errors.UniqueViolation) as error:
+        insert_raw_alias(cursor, organization_id, admin)
+    assert_refused(error, "23505", alias_storage_candidate.UNIQUE_INDEX)
+
+    # A NULL digest would escape the unique index, so the row check refuses it.
+    with pytest.raises(psycopg.errors.CheckViolation) as error:
+        insert_raw_alias(cursor, organization_id, admin, alias_lookup_digest=None)
+    assert_refused(error, "23514", alias_storage_candidate.FIELDS_CHECK)
 
 
 def test_business_rows_keep_working_without_alias_columns(alias_database):
@@ -405,11 +425,12 @@ def test_business_rows_keep_working_without_alias_columns(alias_database):
         (business_id, second_id),
     )
     assert cursor.fetchall() == [("person", None), ("person", None)]
-    with pytest.raises(psycopg.errors.CheckViolation):
+    with pytest.raises(psycopg.errors.CheckViolation) as error:
         cursor.execute(
             "UPDATE clients SET alias_lookup_digest = %s WHERE id = %s",
             (b"t" * 32, business_id),
         )
+    assert_refused(error, "23514", alias_storage_candidate.FIELDS_CHECK)
 
 
 def test_the_business_update_cannot_write_names_on_an_alias_row(alias_database):
@@ -418,7 +439,7 @@ def test_the_business_update_cannot_write_names_on_an_alias_row(alias_database):
         alias_database.access(), {"nickname": "Hilma"}, shared
     )
 
-    with pytest.raises(psycopg.errors.CheckViolation):
+    with pytest.raises(psycopg.errors.CheckViolation) as error:
         update_client_record(
             alias_database.cursor,
             alias_database.organization_id,
@@ -426,6 +447,7 @@ def test_the_business_update_cannot_write_names_on_an_alias_row(alias_database):
             client_id,
             {"first_name": "Oikea", "city": "Kaupunki"},
         )
+    assert_refused(error, "23514", alias_storage_candidate.FIELDS_CHECK)
 
 
 def test_a_reserved_id_never_collides_with_a_business_insert(alias_database):
@@ -523,11 +545,12 @@ def test_the_hex_column_is_generated_and_cannot_be_written(alias_database):
     assert digest_hex == bytes(digest).hex()
     assert len(digest_hex) == 64
 
-    with pytest.raises(psycopg.errors.GeneratedAlways):
+    with pytest.raises(psycopg.errors.GeneratedAlways) as error:
         alias_database.cursor.execute(
             "UPDATE clients SET alias_lookup_digest_hex = %s WHERE id = %s",
             ("0" * 64, client_id),
         )
+    assert_refused(error, "428C9", None)
 
 
 def test_copying_a_digest_to_another_row_is_refused(alias_database):
@@ -535,12 +558,13 @@ def test_copying_a_digest_to_another_row_is_refused(alias_database):
     first = alias_clients.add_alias_client(alias_database.access(), {"nickname": "Eka"}, shared)
     second = alias_clients.add_alias_client(alias_database.access(), {"nickname": "Toka"}, shared)
 
-    with pytest.raises(psycopg.errors.UniqueViolation):
+    with pytest.raises(psycopg.errors.UniqueViolation) as error:
         alias_database.cursor.execute(
             "UPDATE clients SET alias_lookup_digest = "
             "(SELECT alias_lookup_digest FROM clients WHERE id = %s) WHERE id = %s",
             (first, second),
         )
+    assert_refused(error, "23505", alias_storage_candidate.UNIQUE_INDEX)
 
 
 def test_clearing_a_digest_directly_is_refused(alias_database):
@@ -549,10 +573,11 @@ def test_clearing_a_digest_directly_is_refused(alias_database):
         alias_database.access(), {"nickname": "Hilma"}, shared
     )
 
-    with pytest.raises(psycopg.errors.CheckViolation):
+    with pytest.raises(psycopg.errors.CheckViolation) as error:
         alias_database.cursor.execute(
             "UPDATE clients SET alias_lookup_digest = NULL WHERE id = %s", (client_id,)
         )
+    assert_refused(error, "23514", alias_storage_candidate.FIELDS_CHECK)
 
 
 def test_switching_a_row_to_the_business_profile_is_refused(alias_database):
@@ -561,12 +586,13 @@ def test_switching_a_row_to_the_business_profile_is_refused(alias_database):
         alias_database.access(), {"nickname": "Hilma"}, shared
     )
 
-    with pytest.raises(psycopg.errors.CheckViolation):
+    with pytest.raises(psycopg.errors.CheckViolation) as error:
         alias_database.cursor.execute(
             "UPDATE clients SET profile_type = 'person', first_name = 'A', last_name = 'B' "
             "WHERE id = %s",
             (client_id,),
         )
+    assert_refused(error, "23514", alias_storage_candidate.FIELDS_CHECK)
 
 
 def test_two_concurrent_renames_to_the_same_nickname(alias_database):
