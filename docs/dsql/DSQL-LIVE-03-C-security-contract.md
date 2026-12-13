@@ -664,6 +664,8 @@ stdin). LOW-b: the CLI credential cache on an ephemeral runner, accepted.
 DPU limit: option (b), a daily `dpu-window` check by A with a recorded
 threshold and CI switched off by `bootstrap-iam` on excess; no CloudWatch
 permission for the runtime role (its only permission stays `DbConnect`).
+942b205 closes LOW-a (the request token reaches curl on stdin through the
+`printf` builtin); DPU threshold 2,000 DPU per CI run day, accepted.
 The `infra_checks` exception is acceptable only as a file-specific rule that
 enforces the workflow's shape, with negative tests; owner decision via A.
 
