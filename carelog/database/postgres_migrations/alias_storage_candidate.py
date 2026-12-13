@@ -83,6 +83,12 @@ CHECK_ERROR = "Invalid constraint: chk_clients_profile_fields"
 KEY_TABLE_ERROR = "Invalid table: alias_lookup_keys"
 HEX_COLUMN_ERROR = "Invalid column: clients.alias_lookup_digest_hex"
 
+# The generation expression of the hex column as PostgreSQL prints it
+# (pg_get_expr). It is compared exactly: a longer expression that only
+# contains it, for example one that appends the revision, would give every
+# revision its own value and defeat the uniqueness.
+HEX_COLUMN_EXPRESSION = "encode(alias_lookup_digest, 'hex'::text)"
+
 
 def _all_null(columns):
     parts = []
@@ -249,7 +255,7 @@ def validate(cursor):
     rows = cursor.fetchall()
     if len(rows) != 1 or rows[0][0] != "s" or rows[0][1] is None:
         raise RuntimeError(HEX_COLUMN_ERROR)
-    if "encode(alias_lookup_digest, 'hex'" not in rows[0][1]:
+    if rows[0][1] != HEX_COLUMN_EXPRESSION:
         raise RuntimeError(HEX_COLUMN_ERROR)
 
     cursor.execute(

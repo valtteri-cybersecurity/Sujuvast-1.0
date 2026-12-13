@@ -574,3 +574,24 @@ def test_the_validator_refuses_a_plain_hex_column(alias_database):
     )
     with pytest.raises(RuntimeError):
         alias_storage_candidate.validate(cursor)
+
+
+def test_the_validator_refuses_a_hex_column_that_only_contains_the_digest(
+    alias_database,
+):
+    # Appending the revision gives every revision its own value, so the same
+    # digest could be stored twice. A substring check would accept it.
+    cursor = alias_database.cursor
+    cursor.execute("DROP INDEX " + alias_storage_candidate.UNIQUE_INDEX)
+    cursor.execute("ALTER TABLE clients DROP COLUMN alias_lookup_digest_hex")
+    cursor.execute(
+        "ALTER TABLE clients ADD COLUMN alias_lookup_digest_hex TEXT"
+        " GENERATED ALWAYS AS"
+        " (encode(alias_lookup_digest, 'hex') || nickname_revision::text) STORED"
+    )
+    cursor.execute(
+        "CREATE UNIQUE INDEX " + alias_storage_candidate.UNIQUE_INDEX
+        + " ON clients (organization_id, alias_lookup_digest_hex)"
+    )
+    with pytest.raises(RuntimeError):
+        alias_storage_candidate.validate(cursor)
