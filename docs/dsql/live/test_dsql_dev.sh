@@ -91,6 +91,21 @@ esac
 if [ "${PGPASSWORD}" != "${expected}" ]; then echo "psql: error: FATAL:  28000" >&2; exit 2; fi
 if [ "${user}" = "carelog_app" ] && [ ! -f "${STUB_STATE}/mapped" ]; then echo "psql: error: FATAL:  28000" >&2; exit 2; fi
 refuse() { echo "ERROR:  42501" >&2; exit 1; }
+shape() {
+  # FIX-03: DSQL prints a boolean joined with || as true/false (STUB_BOOLS=long,
+  # the default, as seen in AWS); "short" gives t/f; the rest are broken answers.
+  local value="$1"
+  case "${STUB_BOOLS:-long}" in
+    long) value="${value//f/false}"; value="${value//t/true}" ;;
+    short) ;;
+    empty) value="" ;;
+    unknown) value="${value//t/yes}" ;;
+    upper) value="${value//f/FALSE}"; value="${value//t/TRUE}" ;;
+    short_list) value="${value%/*}" ;;
+    trailing) value="${value}/" ;;
+  esac
+  echo "${value}"
+}
 while [ "$#" -gt 0 ]; do
   if [ "$1" != "-c" ]; then shift; continue; fi
   sql="$2"
@@ -112,9 +127,9 @@ while [ "$#" -gt 0 ]; do
     *"sys.iam_pg_role_mappings WHERE pg_role_name = 'carelog_app'"*)
       if [ -f "${STUB_STATE}/mapped" ]; then echo "1"; else echo "0"; fi ;;
     *"pg_get_userbyid"*) echo "carelog_migrator" ;;
-    *"has_schema_privilege('carelog_migrator', 'live_smoke', 'CREATE')"*) echo "t/f" ;;
+    *"has_schema_privilege('carelog_migrator', 'live_smoke', 'CREATE')"*) shape "t/f" ;;
     *"has_table_privilege('carelog_app', 'live_smoke.smoke_items', 'SELECT')"*)
-      if [ -f "${STUB_STATE}/revoked" ]; then echo "f/t/t/t/f"; else echo "t/t/t/t/f"; fi ;;
+      if [ -f "${STUB_STATE}/revoked" ]; then shape "f/t/t/t/f"; else shape "t/t/t/t/f"; fi ;;
     "SELECT 1") echo "1" ;;
     *) : ;;
   esac
@@ -159,8 +174,8 @@ run_case() {
   local name="$1" expected="$2" must="$3" must_not="$4" output status
   shift 4
   status=0
-  output="$(env -i STUB_MODE="existing" STUB_STATE="${TEST_ROOT}/state" PATH="${TEST_ROOT}/bin:/usr/bin:/bin" \
-    HOME="${TEST_ROOT}/home" TMPDIR="${TEST_ROOT}" \
+  output="$(env -i STUB_MODE="existing" STUB_STATE="${TEST_ROOT}/state" STUB_BOOLS="${STUB_BOOLS}" \
+    PATH="${TEST_ROOT}/bin:/usr/bin:/bin" HOME="${TEST_ROOT}/home" TMPDIR="${TEST_ROOT}" \
     bash "${SCRIPT}" "$@" --cluster-id abc --apply --cloudshell --event-history-only 2>&1)" || status=$?
   if [ "${expected}" = "0" ]; then
     check "${name}: exit status 0 (got ${status})" "$([ "${status}" = "0" ]; echo $?)"
@@ -184,7 +199,9 @@ restored() {
   if [ ! -f "${TEST_ROOT}/state/revoked" ] && [ -f "${TEST_ROOT}/state/mapped" ]; then echo 0; else echo 1; fi
 }
 
-# FIX-02: expected 42501 (REVOKE-01) and a full restore.
+# FIX-02: expected 42501 (REVOKE-01) and a full restore. Booleans in the DSQL
+# form true/false (FIX-03) unless a case sets STUB_BOOLS.
+STUB_BOOLS="long"
 reset_state
 run_case access-checks 0 "REVOKE-01   PASS" "RESTORE     FAIL" access-checks
 check "access-checks: SELECT and mapping restored" "$(restored)"
@@ -204,6 +221,18 @@ touch "${TEST_ROOT}/state/revoked"
 run_case access-checks-bad-state nonzero "STATE-PRIV  FAIL" "REVOKE-01" access-checks
 check "access-checks-bad-state: no REVOKE was made" "$([ -f "${TEST_ROOT}/state/revoked" ] && [ -f "${TEST_ROOT}/state/mapped" ]; echo $?)"
 run_case state-check-bad-state nonzero "STATE-PRIV  FAIL" "" state-check
+
+# FIX-03: both boolean forms pass; empty, unknown, upper case, short and
+# malformed lists fail closed.
+reset_state
+STUB_BOOLS="short"
+run_case state-check-short-bools 0 "STATE-SCHEMA PASS" "FAIL" state-check
+for broken in empty unknown upper short_list trailing; do
+  STUB_BOOLS="${broken}"
+  run_case "state-check-${broken}-bools" nonzero "STATE-PRIV  FAIL" "STATE-PRIV  PASS" state-check
+done
+STUB_BOOLS="long"
+run_case state-check-long-bools 0 "STATE-SCHEMA PASS" "FAIL" state-check
 
 # Agent C M1 and L1 (phase0-run): a fake bundle with a stub venv python.
 BUNDLE="${TEST_ROOT}/bundle"

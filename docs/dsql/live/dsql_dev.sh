@@ -142,6 +142,26 @@ refuse_libpq_variables() {
   done
 }
 
+bool_list() {
+  # FIX-03: a boolean column prints as t or f, but a boolean joined with ||
+  # becomes the text true or false. Prints the slash-separated list as t/f, or
+  # "invalid" for an empty, unknown or malformed value (fail-closed).
+  local raw="${1// /}" item out="" separator=""
+  local -a items=()
+  if [ -z "${raw}" ]; then echo "invalid"; return 0; fi
+  IFS='/' read -r -a items <<< "${raw}"
+  for item in "${items[@]}"; do
+    case "${item}" in
+      t|true) out="${out}${separator}t" ;;
+      f|false) out="${out}${separator}f" ;;
+      *) echo "invalid"; return 0 ;;
+    esac
+    separator="/"
+  done
+  case "${raw}" in */) echo "invalid"; return 0 ;; esac
+  echo "${out}"
+}
+
 remove_work_dir() {
   if [ -n "${WORK_DIR}" ]; then
     rm -rf "${WORK_DIR}"
@@ -580,7 +600,7 @@ cmd_bootstrap_db() {
   ni_out="$(try_sql admin "${admin_token}" "CREATE ROLE c_probe_ni WITH LOGIN NOINHERIT")"
   ni_inherit="$(run_sql admin "${admin_token}" "SELECT rolinherit FROM pg_roles WHERE rolname = 'c_probe_ni'")"
   run_sql admin "${admin_token}" "DROP ROLE IF EXISTS c_probe_ni" >/dev/null 2>&1 || true
-  if [ "${ni_out}" = "OK" ] && [ "${ni_inherit}" = "f" ]; then
+  if [ "${ni_out}" = "OK" ] && [ "$(bool_list "${ni_inherit}")" = "f" ]; then
     result "NI-01" "PASS" "NOINHERIT accepted, rolinherit=f"
   else
     result "NI-01" "RECORDED" "create: ${ni_out}; rolinherit=${ni_inherit:-none}"
@@ -641,8 +661,8 @@ state_check_report() {
   schema_create="$(run_sql admin "${token}" "SELECT has_schema_privilege('${MIGRATOR_DB_ROLE}', '${SMOKE_SCHEMA}', 'CREATE') || '/' || has_schema_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}', 'CREATE')")"
   if [ "${mappings}" = "2" ]; then result "STATE-MAP" "PASS" "both IAM mappings present"; else result "STATE-MAP" "FAIL" "${mappings} of 2 mappings"; status=1; fi
   if [ "${owner}" = "${MIGRATOR_DB_ROLE}" ]; then result "STATE-OWNER" "PASS" "smoke_items owned by ${owner}"; else result "STATE-OWNER" "FAIL" "owner=${owner:-none}"; status=1; fi
-  if [ "${privileges}" = "t/t/t/t/f" ]; then result "STATE-PRIV" "PASS" "runtime S/I/U/D/T=${privileges}"; else result "STATE-PRIV" "FAIL" "runtime S/I/U/D/T=${privileges} (expected t/t/t/t/f)"; status=1; fi
-  if [ "${schema_create}" = "t/f" ]; then result "STATE-SCHEMA" "PASS" "CREATE on ${SMOKE_SCHEMA}: migrator/runtime=${schema_create}"; else result "STATE-SCHEMA" "FAIL" "CREATE on ${SMOKE_SCHEMA}: migrator/runtime=${schema_create} (expected t/f)"; status=1; fi
+  if [ "$(bool_list "${privileges}")" = "t/t/t/t/f" ]; then result "STATE-PRIV" "PASS" "runtime S/I/U/D/T=${privileges}"; else result "STATE-PRIV" "FAIL" "runtime S/I/U/D/T=${privileges} (expected t/t/t/t/f)"; status=1; fi
+  if [ "$(bool_list "${schema_create}")" = "t/f" ]; then result "STATE-SCHEMA" "PASS" "CREATE on ${SMOKE_SCHEMA}: migrator/runtime=${schema_create}"; else result "STATE-SCHEMA" "FAIL" "CREATE on ${SMOKE_SCHEMA}: migrator/runtime=${schema_create} (expected t/f)"; status=1; fi
   return "${status}"
 }
 
@@ -942,12 +962,15 @@ cmd_live04_probes() {
     "\\echo insert" "INSERT INTO ${SMOKE_SCHEMA}.b_probe VALUES (1, 'x');" "ROLLBACK;" | session_sql "${MIGRATOR_DB_ROLE}" "${mtoken}")"
   job="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE UNIQUE INDEX ASYNC b_probe_v ON ${SMOKE_SCHEMA}.b_probe (v)" 2>&1 | tail -1 | cut -c1-90)"
   result "B-DDL-01d" "RECORDED" "job_id=${job}"
-  out="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT pg_typeof('${job}'::text) || ':' || sys.wait_for_job('${job}')")"
-  out="${out} valid=$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_probe_v'")"
-  case "${out}" in
-    *:t\ valid=t) result "B-DDL-01e" "PASS" "${out}" ;;
-    *) result "B-DDL-01e" "RECORDED" "${out}" ;;
-  esac
+  local ddl_wait ddl_valid
+  ddl_wait="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT sys.wait_for_job('${job}')")"
+  ddl_valid="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_probe_v'")"
+  out="wait_for_job=${ddl_wait} valid=${ddl_valid}"
+  if [ "$(bool_list "${ddl_wait}")/$(bool_list "${ddl_valid}")" = "t/t" ]; then
+    result "B-DDL-01e" "PASS" "${out}"
+  else
+    result "B-DDL-01e" "RECORDED" "${out}"
+  fi
   result "B-DDL-01f" "RECORDED" "drop index: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_probe_v"); drop table: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.b_probe")"
 
   # B-DG-01: digest columns with CHECK constraints that use encode/decode.
@@ -1018,9 +1041,9 @@ COMMIT;")"
   local tt_set tt_member
   tt_set="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "SET dsql_audit.log_parameter = on")"
   tt_member="$(try_sql_value "${token}" "SELECT pg_has_role(current_user, 'pg_dsql_audit_admin', 'MEMBER')")"
-  case "${tt_set}:${tt_member}" in
+  case "${tt_set}:$(bool_list "${tt_member}"):${tt_member}" in
     OK:*) result "TT-01" "FAIL" "the runtime role changed dsql_audit.log_parameter" ;;
-    *:"f "|*:*42704*) result "TT-01" "PASS" "SET refused (${tt_set}); audit admin member: ${tt_member}" ;;
+    *:f:*|*:*42704*) result "TT-01" "PASS" "SET refused (${tt_set}); audit admin member: ${tt_member}" ;;
     *) result "TT-01" "FAIL" "SET: ${tt_set}; audit admin member: ${tt_member}" ;;
   esac
 
@@ -1041,8 +1064,8 @@ COMMIT;")"
   cp_b="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${SMOKE_SCHEMA}.c_colpriv SET b = 'b2' WHERE id = 1")"
   cp_has="$(try_sql_value "${token}" "SELECT has_column_privilege('${SMOKE_SCHEMA}.c_colpriv', 'b', 'UPDATE')")"
   run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.c_colpriv" >/dev/null 2>&1 || true
-  case "${cp_grant}|${cp_a}|${cp_b}|${cp_has}" in
-    "OK|OK|"*42501*"|f ") result "CP-01" "PASS" "column limit holds: a allowed, b 42501" ;;
+  case "${cp_grant}|${cp_a}|${cp_b}|$(bool_list "${cp_has}")" in
+    "OK|OK|"*42501*"|f") result "CP-01" "PASS" "column limit holds: a allowed, b 42501" ;;
     *) result "CP-01" "FAIL" "grant=${cp_grant}; a=${cp_a}; b=${cp_b}; has b=${cp_has}" ;;
   esac
 
