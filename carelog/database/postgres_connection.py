@@ -203,10 +203,54 @@ def get_postgres_connection(
     if budget is not None:
         connect_timeout = budget.get_connect_timeout_seconds(settings.connect_timeout)
 
+    arguments = build_connection_arguments(
+        host=settings.host,
+        port=settings.port,
+        dbname=database,
+        user=user,
+        password=password,
+        connect_timeout=connect_timeout,
+        sslmode=settings.sslmode,
+        sslrootcert=settings.sslrootcert,
+        strict_transport=production or uses_token,
+    )
+
+    # The values are in the arguments now. The local names are cleared, so
+    # that a traceback or a debugger does not show the secrets.
+    password = None
+    credential = None
+
+    if production or uses_token:
+        return _connect_with_fixed_error(arguments)
+
+    connection = psycopg.connect(**arguments)
+
+    return connection
+
+
+def build_connection_arguments(
+    *,
+    host,
+    port,
+    dbname,
+    user,
+    password,
+    connect_timeout,
+    sslmode,
+    sslrootcert,
+    strict_transport,
+):
+    """Return the psycopg arguments of a connection.
+
+    The runtime connection and the Aurora DSQL administrator connection
+    (dsql_admin_connection) both use this, so their TLS and socket rules can
+    never drift apart. strict_transport is True in production and for every
+    token connection: no Kerberos encryption and no TLS older than 1.2.
+    """
     arguments = {
-        "host": settings.host,
-        "port": settings.port,
-        "dbname": database,
+        "host": host,
+        "port": port,
+        "dbname": dbname,
         "user": user,
         "password": password,
         "connect_timeout": connect_timeout,
@@ -220,28 +264,27 @@ def get_postgres_connection(
 
     # These TLS settings go to psycopg (libpq) unchanged. Production always
     # has sslmode verify-full and a root certificate file.
-    if settings.sslmode is not None:
-        arguments["sslmode"] = settings.sslmode
-    if settings.sslrootcert is not None:
-        arguments["sslrootcert"] = settings.sslrootcert
+    if sslmode is not None:
+        arguments["sslmode"] = sslmode
+    if sslrootcert is not None:
+        arguments["sslrootcert"] = sslrootcert
 
     # Production and every connection with a token (so also Aurora DSQL)
     # never try Kerberos encryption and never accept an old TLS version.
-    if production or uses_token:
+    if strict_transport:
         arguments["gssencmode"] = "disable"
         arguments["ssl_min_protocol_version"] = "TLSv1.2"
 
-    # The values are in the arguments now. The local names are cleared, so
-    # that a traceback or a debugger does not show the secrets.
-    password = None
-    credential = None
+    return arguments
 
-    if production or uses_token:
-        return _connect_with_fixed_error(arguments)
 
-    connection = psycopg.connect(**arguments)
+def connect_with_fixed_error(arguments):
+    """Open a connection; a failure raises the fixed connection error.
 
-    return connection
+    For the administrator connection of Aurora DSQL, which must hide the
+    driver error like the runtime does.
+    """
+    return _connect_with_fixed_error(arguments)
 
 
 def _get_dsql_runtime_provider(host):
