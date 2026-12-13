@@ -612,6 +612,11 @@ TIME_USES = {
     REPO + "update_expense.py": {
         "update_expense_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
     },
+    # RECEIPT-02: one module constant of the database clock, written into
+    # updated_at, deleted_at and stored_at of receipt rows. No decision reads it.
+    REPO + "receipts.py": {
+        "<module>": [("current_timestamp", 1, "STAMP", "updated_at, deleted_at, stored_at " + R_STAMP_DB)],
+    },
     REPO + "update_service.py": {
         "update_service_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
     },
@@ -896,6 +901,9 @@ TIME_USES = {
         "context_has_expired": [("_now", 1, "DECISION_APP_IN_BODY", "context expiry judged by the caller after its fences")],
         "_session_is_current": [("_now", 1, "DECISION_APP_IN_BODY", "context expiry judged after the fences, next to the database state of the same statement")],
         "_now": [("datetime.now", 1, "PASS_THROUGH", "the application clock of the authorization")],
+    },
+    SVC + "receipts.py": {
+        "sweep_receipt_files": [("datetime.now", 1, "CLEANUP", "age cut of the sweep of unfinished receipt uploads; no access or session decision")],
     },
     SVC + "expenses.py": {
         "validate_expense_date": [("datetime.now", 1, "BUSINESS", "business date check")],
