@@ -146,20 +146,13 @@ def open_chunked(key: bytes, stored: bytes, aad: bytes, *, plaintext_size: int,
     released. The returned iterator decrypts one chunk at a time.
     """
     _check_key(key)
-    _check_bytes_type(stored, OBJECT_TYPE_ERROR)
     _check_aad(aad)
-    _check_sizes(plaintext_size, chunk_size)
-    _check_bytes_type(expected_digest, DIGEST_TYPE_ERROR)
-    if len(expected_digest) != DIGEST_BYTE_LENGTH:
-        raise ValueError(DIGEST_LENGTH_ERROR)
-
-    # Integrity of the whole object first, without any key
-    if not hmac.compare_digest(object_digest(stored), expected_digest):
-        raise EncryptedDataError(REJECTED_DATA_ERROR)
-    if len(stored) != object_size(plaintext_size, chunk_size):
-        raise EncryptedDataError(REJECTED_DATA_ERROR)
-    if stored[0] != PAYLOAD_FORMAT:
-        raise EncryptedDataError(REJECTED_DATA_ERROR)
+    check_stored_object(
+        stored,
+        plaintext_size=plaintext_size,
+        chunk_size=chunk_size,
+        expected_digest=expected_digest,
+    )
 
     # Every tag is checked before the first chunk is given out. The
     # plaintext of this pass is dropped at once.
@@ -167,6 +160,29 @@ def open_chunked(key: bytes, stored: bytes, aad: bytes, *, plaintext_size: int,
         del chunk
 
     return _decrypt_chunks(key, stored, aad, plaintext_size, chunk_size)
+
+
+def check_stored_object(stored: bytes, *, plaintext_size: int, chunk_size: int,
+                        expected_digest: bytes) -> None:
+    """Check a stored object without any key: digest, exact size and format.
+
+    Passing this check does not prove that the object is authentic; only the
+    tags do. It lets a caller refuse a damaged or swapped object before it
+    asks the key provider for the data key.
+    """
+    _check_bytes_type(stored, OBJECT_TYPE_ERROR)
+    _check_sizes(plaintext_size, chunk_size)
+    _check_bytes_type(expected_digest, DIGEST_TYPE_ERROR)
+    if len(expected_digest) != DIGEST_BYTE_LENGTH:
+        raise ValueError(DIGEST_LENGTH_ERROR)
+
+    # Integrity of the whole object first
+    if not hmac.compare_digest(object_digest(stored), expected_digest):
+        raise EncryptedDataError(REJECTED_DATA_ERROR)
+    if len(stored) != object_size(plaintext_size, chunk_size):
+        raise EncryptedDataError(REJECTED_DATA_ERROR)
+    if stored[0] != PAYLOAD_FORMAT:
+        raise EncryptedDataError(REJECTED_DATA_ERROR)
 
 
 def _decrypt_chunks(key, stored, aad, plaintext_size, chunk_size):
