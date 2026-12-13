@@ -3313,6 +3313,57 @@ def test_a_bound_above_the_expired_rows_removes_them_all(env):
     assert removed == {"sessions": 3, "one_time_tokens": 0}
 
 
+# F36 (DSQL-LIVE-03R): the step-up proofs of an expired session are removed
+# first and in bounded batches; a session goes only when none is left, and
+# the proofs of a live session are never touched.
+def insert_proofs(env, identity, session_id, count):
+    now = utc_now()
+    for index in range(count):
+        env.cursor.execute(
+            "INSERT INTO step_up_proofs (user_id, session_id, purpose, proof_digest, "
+            "auth_generation, credential_id, credential_version, issued_at, expires_at) "
+            "VALUES (%s, %s, 'mfa-change', %s, 1, %s, %s, %s, %s)",
+            (identity["user_id"], session_id, token_bytes(32), identity["credential_id"],
+             identity["credential_version"], now - timedelta(minutes=5), FUTURE),
+        )
+
+
+def proofs_of(env, session_id):
+    return scalar(env.cursor, "SELECT COUNT(*) FROM step_up_proofs WHERE session_id = %s", (session_id,))
+
+
+def test_the_proofs_of_an_expired_session_go_first_and_live_ones_stay(env):
+    identity = insert_active_identity(env.cursor, "cleanup.drain@example.com", False)
+    user_id = identity["user_id"]
+    expired_id = insert_session(env.cursor, user_id, token_bytes(32), 1, "aal2", FUTURE)
+    insert_proofs(env, identity, expired_id, 3)
+    expire_session(env.cursor, expired_id)
+    live_id = insert_session(env.cursor, user_id, token_bytes(32), 1, "aal2", FUTURE)
+    insert_proofs(env, identity, live_id, 2)
+
+    # batch 2: two proofs of the expired session go, the session stays
+    first = env.call("auth_maintenance", delete_expired_auth_records, 2)
+    assert first == {"sessions": 0, "one_time_tokens": 0}
+    assert proofs_of(env, expired_id) == 1
+
+    # the last proof goes, then the session in the same call
+    second = env.call("auth_maintenance", delete_expired_auth_records, 2)
+    assert second == {"sessions": 1, "one_time_tokens": 0}
+    assert proofs_of(env, expired_id) == 0
+    assert rows(env.cursor, "SELECT id FROM sessions ORDER BY id") == [(live_id,)]
+    assert proofs_of(env, live_id) == 2
+
+
+def test_auth_maintenance_cannot_read_a_proof_digest(env):
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        env.call("auth_maintenance", read_proof_digests)
+
+
+def read_proof_digests(cursor):
+    cursor.execute("SELECT proof_digest FROM step_up_proofs")
+    return cursor.fetchall()
+
+
 class NoStatementAuthCursor:
     # Fails the test if any statement is sent
     def execute(self, query, parameters=()):
@@ -3336,8 +3387,9 @@ def test_the_batch_size_is_required():
         delete_expired_auth_records(NoStatementAuthCursor())
 
 
-def test_a_valid_batch_size_is_sent_as_the_limit_of_both_statements():
-    # RecordingCursor (section 5) answers every statement with one row
+def test_a_valid_batch_size_is_sent_as_the_limit_of_every_statement():
+    # RecordingCursor (section 5) answers every statement with one row.
+    # F36: the step-up proofs of expired sessions are removed first.
     cursor = RecordingCursor()
 
     assert delete_expired_auth_records(cursor, 1) == {"sessions": 1, "one_time_tokens": 1}
@@ -3345,7 +3397,8 @@ def test_a_valid_batch_size_is_sent_as_the_limit_of_both_statements():
     for query, values in cursor.statements:
         assert "LIMIT %s" in query
         parameters.append(values)
-    assert parameters == [(1,), (1,)]
+    assert parameters == [(1,), (1,), (1,)]
+    assert "DELETE FROM step_up_proofs" in cursor.statements[0][0]
 
 
 # 9. THE STATUS OF THE SECOND FACTOR (SEC-V1-04, P4)

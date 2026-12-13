@@ -627,7 +627,9 @@ TIME_USES = {
         "reactivate_account": [("current_timestamp", 1, "STAMP", "users.updated_at " + R_STAMP_DB)],
     },
     REPO + "delete_expired_auth_records.py": {
-        "delete_expired_auth_records": [("current_timestamp", 2, "CLEANUP", "retention cut of the cleanup of expired sessions and one-time tokens")],
+        # F36: the third use selects the step-up proofs of expired sessions,
+        # which are removed before their session (same expiry cut).
+        "delete_expired_auth_records": [("current_timestamp", 3, "CLEANUP", "retention cut of the cleanup of expired sessions, their step-up proofs and one-time tokens")],
     },
     REPO + "insert_authenticated_session.py": {
         "insert_authenticated_session": [("current_timestamp", 1, "FAIL_CLOSED_STALE", "unexpired sessions for the soft session cap: " + R_CAP_STALE)],

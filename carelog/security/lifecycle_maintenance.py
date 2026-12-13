@@ -65,7 +65,23 @@ from carelog.config.runtime_mode import get_runtime_mode
 from carelog.config.runtime_mode import is_production_mode
 from carelog.database.postgres_connection import get_postgres_connection
 from carelog.database.repositories.delete_expired_auth_records import (
+    ONE_TIME_TOKEN_LIMIT,
+)
+from carelog.database.repositories.delete_expired_auth_records import SESSION_LIMIT
+from carelog.database.repositories.delete_expired_auth_records import (
     delete_expired_auth_records,
+)
+from carelog.database.repositories.delete_expired_lifecycle_records import (
+    ACTIVATION_LIMIT,
+)
+from carelog.database.repositories.delete_expired_lifecycle_records import (
+    INVITATION_LIMIT,
+)
+from carelog.database.repositories.delete_expired_lifecycle_records import (
+    PASSWORD_RESET_LIMIT,
+)
+from carelog.database.repositories.delete_expired_lifecycle_records import (
+    STEP_UP_PROOF_LIMIT,
 )
 from carelog.database.repositories.delete_expired_lifecycle_records import (
     delete_expired_lifecycle_records,
@@ -113,6 +129,18 @@ CLEANUP_KINDS = (
     "password_resets",
     "step_up_proofs",
 )
+
+# F36: the cap of each kind per round (the repositories never remove more,
+# so one round stays below the transaction row limit of Aurora DSQL). A kind
+# that reached its effective limit may have more rows for the next round.
+KIND_CAPS = {
+    "sessions": SESSION_LIMIT,
+    "one_time_tokens": ONE_TIME_TOKEN_LIMIT,
+    "account_activations": ACTIVATION_LIMIT,
+    "invitations": INVITATION_LIMIT,
+    "password_resets": PASSWORD_RESET_LIMIT,
+    "step_up_proofs": STEP_UP_PROOF_LIMIT,
+}
 
 EXIT_REFUSED = 2
 EXIT_UNAVAILABLE = 4
@@ -163,13 +191,21 @@ def run_lifecycle_cleanup(
         more = False
         for kind in CLEANUP_KINDS:
             totals[kind] = totals[kind] + counts[kind]
-            if counts[kind] >= batch_limit:
+            if counts[kind] >= effective_limit(batch_limit, kind):
                 more = True
         if not more:
             break
 
     totals["rounds"] = rounds
     return totals
+
+
+def effective_limit(batch_limit: int, kind: str) -> int:
+    """Return the most rows of a kind that one round can remove."""
+    cap = KIND_CAPS[kind]
+    if batch_limit < cap:
+        return batch_limit
+    return cap
 
 
 def _run_one_round(

@@ -331,7 +331,9 @@ EXPECTED_RUNTIME_PRIVILEGES = {
     },
     "auth_maintenance": {
         "sessions": {"SELECT": ("id", "expires_at"), "DELETE": True},
-        "step_up_proofs": {"SELECT": ("id", "expires_at"), "DELETE": True},
+        # F36: session_id selects the proofs of an expired session, removed
+        # before their session in a bounded batch
+        "step_up_proofs": {"SELECT": ("id", "session_id", "expires_at"), "DELETE": True},
         "password_resets": {"SELECT": ("id", "expires_at"), "DELETE": True},
         "one_time_tokens": {"SELECT": ("id", "expires_at"), "DELETE": True},
         "account_activations": {

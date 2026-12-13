@@ -1300,8 +1300,11 @@ RUNTIME_CAPABILITIES = {
             "SELECT": ("id", "expires_at"),
             "DELETE": True,
         },
+        # F36: the step-up proofs of an expired session are removed first
+        # and explicitly, in a bounded batch, so removing the session
+        # cascades no unbounded number of rows; session_id shows the owner.
         "step_up_proofs": {
-            "SELECT": ("id", "expires_at"),
+            "SELECT": ("id", "session_id", "expires_at"),
             "DELETE": True,
         },
     },
@@ -1362,7 +1365,15 @@ RUNTIME_CAPABILITIES = {
     # Removal of ended MFA records (SEC-25). It sees only the columns that
     # decide whether a row has ended. The markers of a removed row go with it
     # (ON DELETE CASCADE). It cannot read a seed or a digest.
+    # F36: the TOTP steps of an authenticator that is removed are deleted
+    # first and explicitly, in a bounded batch (an authenticator has one step
+    # row per accepted code). The account sees only which authenticator a
+    # step belongs to, never the time step, and it cannot write a step.
     "mfa_maintenance": {
+        "mfa_totp_steps": {
+            "SELECT": ("id", "authenticator_id"),
+            "DELETE": True,
+        },
         "mfa_challenges": {
             "SELECT": ("id", "expires_at"),
             "DELETE": True,

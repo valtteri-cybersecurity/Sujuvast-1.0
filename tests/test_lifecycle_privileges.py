@@ -75,6 +75,16 @@ PROBES = (
     ("authenticator insert", "INSERT INTO mfa_authenticators DEFAULT VALUES", ("mfa",)),
     ("authenticator update", "UPDATE mfa_authenticators SET id = id", ()),
     ("authenticator delete", "DELETE FROM mfa_authenticators", ("mfa_maintenance",)),
+    # F36: the purge removes TOTP steps first, but it can neither read the
+    # time step nor write a step (the replay record of an active factor)
+    ("totp step delete", "DELETE FROM mfa_totp_steps", ("mfa_maintenance",)),
+    ("totp time step read", "SELECT time_step FROM mfa_totp_steps", ("auth", "auth_state", "recovery")),
+    (
+        "totp step insert",
+        "INSERT INTO mfa_totp_steps DEFAULT VALUES",
+        ("auth", "auth_state", "recovery"),
+    ),
+    ("totp step update", "UPDATE mfa_totp_steps SET id = id", ()),
     (
         "recovery set insert",
         "INSERT INTO mfa_recovery_sets DEFAULT VALUES",
