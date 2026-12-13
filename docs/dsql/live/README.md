@@ -150,7 +150,31 @@ mappings, drops both database roles, deletes both IAM roles and the boundary
 policy. The cluster is not touched (deletion protection stays on). Then remove the
 two profile sections from `~/.aws/config`.
 
-## 10. Remaining blockers
+Before any business baseline is installed on the cluster, `rollback` must run
+first: `live_smoke`, `carelog_app` and `carelog_migrator` are smoke-test
+objects only and must not collide with the capability roles of the baseline (C9).
+
+The cluster `sujuvast-dev` is persistent. The cluster creation and deletion steps of
+`../phase0/P1-APPROVAL.md` (sections 4 and 8) do not apply to it: phase 0 teardown
+(P7) removes only its probe objects, and this cluster is never deleted.
+
+## 10. Emergency revocation order (C-15 runbook, agent C contract chapter 4)
+
+For a compromised runtime identity, in this order, writing down the UTC time of
+each step (evidence for the RV probes):
+
+1. IAM deny: put an explicit `Deny dsql:DbConnect` inline policy on the IAM role.
+2. `AWS IAM REVOKE <db role> FROM '<role arn>'` (admin).
+3. `REVOKE` the table privileges and role memberships of the database role.
+4. `REVOKE USAGE` on its schemas.
+5. Application kill switch.
+
+New connections stop at step 1; already open connections may continue until a
+later step takes effect (C-15 stays a BLOCKER). Business mappings follow the
+rule of one IAM role per database capability and are created only after the
+baseline validator passes.
+
+## 11. Remaining blockers
 
 - Network root cause not confirmed (section 5).
 - Full business schema on DSQL: waits for B's parity migration and baseline
