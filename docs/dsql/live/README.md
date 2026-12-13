@@ -289,22 +289,46 @@ Agent A, in `/home/nordman/Development/CareLog/.claude/settings.local.json`:
                              "Edit(//home/nordman/.config/carelog/agent-secrets/**)",
                              "Write(//home/nordman/.config/carelog/agent-secrets/**)"]}
 
-Agent B, in B's worktree `.claude/settings.local.json`: the same with
-`agent-b.token`. Agent C gets no entry. The two worktrees are different projects,
-so A's settings never apply to B's sessions and B's never to A's. After the
-change each agent checks, without reading the content, that `test -r` is true
-for its own file and false for the other one, and reports it.
+Agent B, in `/home/nordman/Development/CareLog-DSQL-LIVE-B/.claude/settings.local.json`:
+the same with `agent-b.token`. Agent C gets no entry. The two worktrees are
+different projects, so A's settings never apply to B's sessions and B's never
+to A's.
+
+Conditions of agent C:
+
+- I1, proof before use: in its sandbox each agent checks that `test -r` is
+  true for its own token and false for the other one. It then tries the Read
+  tool on `agent-secrets/deny-probe.txt`, a harmless file that the owner
+  creates (`echo probe > .../deny-probe.txt`). The Read must be refused, which
+  proves the deny rule without risking a token. Results go to agent C.
+- I2: all agents run as the same Unix user, so mode 600 does not separate
+  them. The isolation rests on the sandbox and the deny rules alone. No agent
+  session runs commands outside the sandbox, and no other `allowRead` names
+  `agent-secrets`. The session in `.claude/worktrees/gps` may inherit A's
+  project settings; it does not run while A's token is in use, or the owner
+  checks that it does not inherit them.
+- I3: `github_setup.sh check` shows VERIFY PASS for `main` and `development`.
+  B's write token is used only after I1 and I3.
 
 **How an agent uses its token** (no argument, no file, no output):
 
     GH_TOKEN="$(cat /home/nordman/.config/carelog/agent-secrets/agent-a.token)" gh run list -R valtteri-cybersecurity/CareLog -w dsql-live.yml
 
-    git -c credential.helper= \
+    GIT_TERMINAL_PROMPT=0 git -c credential.interactive=never -c credential.helper= \
         -c 'credential.helper=!f() { test "$1" = get || exit 0; echo username=x-access-token; printf "password=%s\n" "$(cat /home/nordman/.config/carelog/agent-secrets/agent-b.token)"; }; f' \
         push origin dsql-ci/run
 
 The empty `credential.helper=` first disables any stored helper, so the token is
-never saved to `~/.git-credentials` or a keyring. No `set -x`, no `env` dump.
+never saved to `~/.git-credentials` or a keyring. With `GIT_TERMINAL_PROMPT=0`
+and `credential.interactive=never` (I4), a failed login stops and tries no
+other source. No `set -x`, no `env` dump. The push to `dsql-ci/run` also needs
+the owner's approval given in B's own session.
+
+R5: the Bash sandbox lets an agent `cat` its own token, so the token could
+reach the conversation and its transcript. Only E-T1 (never print) prevents
+this. I5 (LOW): `frontend-ci.yml` is path filtered and not required, so a pull
+request with only frontend changes can merge without it. A later fix: run it
+always (a no-op job when the paths do not change) and require it.
 
 **Step 3, AWS** (CloudShell, `dsql_dev.sh` of the reviewed commit, sha256
 checked; the first two lines also finish the interrupted admin run):
