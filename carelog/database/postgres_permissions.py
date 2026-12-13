@@ -632,12 +632,10 @@ def check_app_permissions(cursor, app_user):
 
     # Identity columns do not need sequence privileges. Changing a sequence
     # could break the id values of new rows.
-    cursor.execute("""
-        SELECT sequencename
-        FROM pg_sequences
-        WHERE schemaname = 'public'
-        ORDER BY sequencename
-    """)
+    # The sequences come from pg_class (relkind 'S'), not from the view
+    # pg_sequences, which Aurora DSQL does not provide: the same rows on
+    # PostgreSQL, and one source for both engines (DSQL-LIVE-03R).
+    cursor.execute(SEQUENCES_QUERY)
 
     sequences = []
 
@@ -1618,6 +1616,18 @@ RUNTIME_CAPABILITIES = {
 # (SEC-V1-04C).
 DEFINER_ROLE = postgres_migrate.DEFINER_ROLE
 DEFINER_SCHEMA = postgres_migrate.DEFINER_SCHEMA
+
+# The sequences of the public schema, from pg_class: Aurora DSQL has no
+# pg_sequences view (DSQL-ARCH-01 5.2).
+SEQUENCES_QUERY = """
+    SELECT c.relname
+    FROM pg_class AS c
+    JOIN pg_namespace AS n
+      ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind = 'S'
+    ORDER BY c.relname
+"""
 V024_DEFINER_FUNCTIONS = (
     ("redeem_invitation", "bytea, text, text, bytea, integer"),
     ("complete_account_activation", "bytea, bigint, bigint, integer, bytea[]"),
@@ -2383,6 +2393,14 @@ def check_other_definer_functions(cursor, role_user, label):
     # functions of the note history are revoked from PUBLIC, and a new
     # function would get EXECUTE for PUBLIC by default. has_function_privilege()
     # includes grants to PUBLIC and inherited grants (F-R04, R03D-R3).
+    #
+    # DSQL-LIVE-03R: an empty answer is trusted only from a catalog that
+    # shows functions at all. When the definer schema exists, pg_proc must
+    # list its v024 functions; a catalog that hides them could hide another
+    # definer function too, so the check fails closed.
+    if definer_schema_exists(cursor):
+        check_function_catalog_is_visible(cursor, label)
+
     cursor.execute("""
         SELECT n.nspname, p.proname
         FROM pg_proc AS p
@@ -2401,6 +2419,30 @@ def check_other_definer_functions(cursor, role_user, label):
             f"{label} has excessive privilege: EXECUTE on security definer "
             f"function {row[0]}.{row[1]}. Manual review required"
         )
+
+
+def check_function_catalog_is_visible(cursor, label):
+    # The functions of v024 exist in every database that has the definer
+    # schema. They must all be visible in pg_proc.
+    cursor.execute("""
+        SELECT p.proname, oidvectortypes(p.proargtypes)
+        FROM pg_proc AS p
+        JOIN pg_namespace AS n
+          ON n.oid = p.pronamespace
+        WHERE n.nspname = %s
+    """, (DEFINER_SCHEMA,))
+
+    found = []
+
+    for row in cursor.fetchall():
+        found.append((row[0], row[1]))
+
+    for function in V024_DEFINER_FUNCTIONS:
+        if function not in found:
+            raise RuntimeError(
+                f"{label}: the function catalog is incomplete. "
+                "Manual review required"
+            )
 
 
 def check_definer_function_access(cursor, role_user, allowed_functions, label):
@@ -2838,6 +2880,8 @@ def check_runtime_role(cursor, role_user):
             "Runtime account has role memberships. Manual review required"
         )
 
+    check_no_role_membership(cursor, role_user, "Runtime account")
+
     # The owner of a table, function, schema or database can always change
     # it.
     cursor.execute("""
@@ -2909,6 +2953,40 @@ def check_runtime_role(cursor, role_user):
             raise RuntimeError(
                 "Runtime account can create database objects. "
                 "Manual review required"
+            )
+
+
+def check_no_role_membership(cursor, role_user, label):
+    # A second, independent source for the membership check above
+    # (DSQL-LIVE-03R): pg_has_role() resolves membership itself, so a
+    # catalog that hides rows of pg_auth_members cannot make an account look
+    # free of memberships. Every other role is checked in both directions;
+    # an unreadable or empty role list is refused (fail closed). A superuser
+    # counts as a member of every role without any grant, so the reverse
+    # direction is not asked for one (it already has every privilege).
+    cursor.execute("""
+        SELECT r.rolname,
+               pg_has_role(%s, r.oid, 'MEMBER'),
+               CASE
+                   WHEN r.rolsuper THEN FALSE
+                   ELSE pg_has_role(r.oid, %s, 'MEMBER')
+               END
+        FROM pg_roles AS r
+        WHERE r.rolname <> %s
+        ORDER BY r.rolname
+    """, (role_user, role_user, role_user))
+
+    rows = cursor.fetchall()
+
+    if len(rows) == 0:
+        raise RuntimeError(
+            f"{label}: the role catalog is empty. Manual review required"
+        )
+
+    for name, member_of, has_member in rows:
+        if member_of is not False or has_member is not False:
+            raise RuntimeError(
+                f"{label} has a role membership. Manual review required"
             )
 
 
@@ -3174,12 +3252,10 @@ def check_exact_table_privileges(cursor, role_user, privileges_by_table):
 
     # Identity columns do not need sequence privileges. Changing a sequence
     # could break the id values of new rows.
-    cursor.execute("""
-        SELECT sequencename
-        FROM pg_sequences
-        WHERE schemaname = 'public'
-        ORDER BY sequencename
-    """)
+    # The sequences come from pg_class (relkind 'S'), not from the view
+    # pg_sequences, which Aurora DSQL does not provide: the same rows on
+    # PostgreSQL, and one source for both engines (DSQL-LIVE-03R).
+    cursor.execute(SEQUENCES_QUERY)
 
     sequences = []
 
