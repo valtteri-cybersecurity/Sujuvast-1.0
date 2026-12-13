@@ -1173,9 +1173,12 @@ cmd_dpu_window() {
     esac
     date -u -d "${value}" >/dev/null 2>&1 || fail "${value} is not a valid time"
   done
+  # At most 1440 data points per call: one-minute data up to a day, hourly beyond.
+  local period="60"
+  if [ $(( $(date -u -d "${UNTIL}" +%s) - $(date -u -d "${SINCE}" +%s) )) -gt 86400 ]; then period="3600"; fi
   result "DPU-WINDOW" "info" "$(aws_admin cloudwatch get-metric-statistics --namespace AWS/AuroraDSQL --metric-name TotalDPU \
     --dimensions "Name=ClusterId,Value=${CLUSTER_ID}" --start-time "${SINCE}" --end-time "${UNTIL}" \
-    --period 60 --statistics Sum --query 'sum(Datapoints[].Sum)' --output text) DPU ${SINCE} .. ${UNTIL}"
+    --period "${period}" --statistics Sum --query 'sum(Datapoints[].Sum)' --output text) DPU ${SINCE} .. ${UNTIL}"
 }
 
 # ---------------------------------------------------------------- dev suite
