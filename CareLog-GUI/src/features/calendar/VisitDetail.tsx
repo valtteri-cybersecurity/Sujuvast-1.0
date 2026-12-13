@@ -2,7 +2,7 @@ import { CircleCheck, Copy, Pencil, Trash2, XCircle } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { formatFinnishCurrency } from '../home/financialResult';
 import { PRIORITY_CHOICES, formatDuration, formatPriceInput } from '../visits/visitRules';
-import type { CalendarOptions, VisitRecord } from '../../types/visitRecord';
+import type { CalendarOptions, VisitDetailField, VisitRecord } from '../../types/visitRecord';
 import { calculateTotals, canComplete, completedMinutes, findName, formatDistance } from './calendarRules';
 import { clientLabel, dayLabel, serviceLabel, statusLabel, timeLabel } from './visitDisplay';
 import type { VisitActions } from './visitDisplay';
@@ -14,7 +14,19 @@ interface VisitDetailProps {
   today: string;
 }
 
-function priorityLabel(priority: number): string {
+const UNAVAILABLE_TEXT = 'Ei saatavilla';
+
+function isUnavailable(visit: VisitRecord, field: VisitDetailField): boolean {
+  if (!visit.unavailableFields) {
+    return false;
+  }
+  return visit.unavailableFields.includes(field);
+}
+
+function priorityLabel(priority: number | null): string {
+  if (priority === null) {
+    return UNAVAILABLE_TEXT;
+  }
   for (const choice of PRIORITY_CHOICES) {
     if (choice.value === priority) {
       return choice.label;
@@ -75,23 +87,29 @@ export function VisitDetail({ visit, options, actions, today }: VisitDetailProps
   } else {
     rows.push({ label: 'Kiireellisyys', value: priorityLabel(visit.priority) });
   }
-  if (visit.description) {
+  // A field the data source did not give is shown as not available, never left out as empty.
+  if (isUnavailable(visit, 'description')) {
+    rows.push({ label: 'Työn kuvaus', value: UNAVAILABLE_TEXT });
+  } else if (visit.description) {
     rows.push({ label: 'Työn kuvaus', value: visit.description });
   }
-  if (visit.note) {
+  if (isUnavailable(visit, 'note')) {
+    rows.push({ label: 'Muistiinpanot', value: UNAVAILABLE_TEXT });
+  } else if (visit.note) {
     rows.push({ label: 'Muistiinpanot', value: visit.note });
   }
 
   let editButton = null;
-  if (visit.status === 'planned') {
+  const edit = actions.edit;
+  if (edit && visit.status === 'planned') {
     editButton = (
-      <Button variant="secondary" icon={Pencil} onClick={() => actions.edit(visit)}>
+      <Button variant="secondary" icon={Pencil} onClick={() => edit(visit)}>
         Muokkaa
       </Button>
     );
-  } else if (visit.status === 'completed') {
+  } else if (edit && visit.status === 'completed') {
     editButton = (
-      <Button variant="secondary" icon={Pencil} onClick={() => actions.edit(visit)}>
+      <Button variant="secondary" icon={Pencil} onClick={() => edit(visit)}>
         Täydennä tietoja
       </Button>
     );
@@ -105,9 +123,10 @@ export function VisitDetail({ visit, options, actions, today }: VisitDetailProps
     );
   }
   let cancelButton = null;
-  if (visit.status === 'planned') {
+  const cancel = actions.cancel;
+  if (cancel && visit.status === 'planned') {
     cancelButton = (
-      <Button variant="secondary" icon={XCircle} onClick={() => actions.cancel(visit)}>
+      <Button variant="secondary" icon={XCircle} onClick={() => cancel(visit)}>
         Peru käynti
       </Button>
     );
