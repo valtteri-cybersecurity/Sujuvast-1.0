@@ -15,7 +15,9 @@ The nonce of chunk i is prefix || i (4 bytes, big endian) || final flag
 (1 byte: 1 for the last chunk, else 0). The data key is new for every file,
 so a nonce never repeats under one key. The AAD of chunk i is the AAD of
 version 2 of the field (111 bytes: organization, record and revision) ||
-i (4 bytes) || final flag || plaintext size (8 bytes). Changing, swapping,
+payload format (1 byte) || i (4 bytes) || final flag || plaintext size
+(8 bytes). The format byte in the AAD binds the format to every tag and
+separates format 2 from any later format. Changing, swapping,
 removing, adding or truncating a chunk, moving the final flag, or using the
 object for another receipt, version, organization or size makes the
 decryption fail.
@@ -28,6 +30,10 @@ the stored object, its exact size, its format byte and the tag of every
 chunk. Only then the chunks are decrypted again, one at a time, so at most
 one plaintext chunk is held in memory and a broken object never gives
 partial content.
+
+Performance: a read therefore runs AES-GCM twice over the file (a 10 MiB
+file is about 2 x 10 MiB of AES-GCM, a few milliseconds) and asks the key
+provider nothing more; that price is accepted (RECEIPT-SEC-01 L2).
 
 This is a low-level building block of the Security Layer. It does not ask
 the key provider for keys and does not open any write gate; the caller
@@ -207,6 +213,7 @@ def _nonce(prefix, index, final):
 def _chunk_aad(aad, index, final, plaintext_size):
     return (
         aad
+        + bytes([PAYLOAD_FORMAT])
         + index.to_bytes(INDEX_BYTE_LENGTH, "big")
         + bytes([final])
         + plaintext_size.to_bytes(SIZE_BYTE_LENGTH, "big")

@@ -171,6 +171,16 @@ def test_unknown_format_is_rejected():
         assert_rejected(key, changed, aad, 20, digest=chunked_aead.object_digest(changed))
 
 
+def test_format_byte_is_authenticated(monkeypatch):
+    # L1: with the format check of open_chunked bypassed, an object whose
+    # format byte was changed still fails, because the format byte is part
+    # of every chunk's AAD.
+    key, aad, stored = seal(secrets.token_bytes(40))
+    changed = bytes([3]) + stored[1:]
+    monkeypatch.setattr(chunked_aead, "PAYLOAD_FORMAT", 3)
+    assert_rejected(key, changed, aad, 40, digest=chunked_aead.object_digest(changed))
+
+
 def test_broken_last_chunk_releases_nothing():
     # The error comes from open_chunked itself, before any chunk is given
     # out, so a caller never streams partial content.
