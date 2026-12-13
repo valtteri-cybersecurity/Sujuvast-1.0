@@ -247,7 +247,7 @@ def run_cleanup(runtime_roles):
     connection = connect()
     try:
         cursor = connection.cursor()
-        counts = delete_expired_auth_records(cursor)
+        counts = delete_expired_auth_records(cursor, 100)
         connection.commit()
     finally:
         connection.close()

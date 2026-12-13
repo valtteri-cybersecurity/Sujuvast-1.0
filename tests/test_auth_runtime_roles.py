@@ -737,7 +737,7 @@ def test_auth_maintenance_role_removes_expired_rows(migrated_cursor, runtime_rol
     connection.autocommit = True
 
     with connection, connection.cursor() as cursor:
-        deleted = delete_expired_auth_records(cursor)
+        deleted = delete_expired_auth_records(cursor, 100)
         cursor.execute("SELECT id, expires_at FROM sessions")
         remaining = cursor.fetchall()
 

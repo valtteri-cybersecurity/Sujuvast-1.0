@@ -3297,7 +3297,10 @@ def test_expired_sessions_are_removed_in_bounded_batches_and_live_ones_stay(env)
     assert rows(env.cursor, "SELECT id FROM sessions ORDER BY id") == [(live_id,)]
 
 
-def test_expired_auth_records_without_a_bound_are_all_removed(env):
+# CHANGED (F36): the unbounded run ("None means no limit") was removed, so
+# the former test test_expired_auth_records_without_a_bound_are_all_removed
+# now uses a bound above the number of expired rows.
+def test_a_bound_above_the_expired_rows_removes_them_all(env):
     identity = insert_active_identity(env.cursor, "cleanup.unbounded@example.com", False)
     for index in range(3):
         session_id = insert_session(
@@ -3305,9 +3308,44 @@ def test_expired_auth_records_without_a_bound_are_all_removed(env):
         )
         expire_session(env.cursor, session_id)
 
-    removed = env.call("auth_maintenance", delete_expired_auth_records)
+    removed = env.call("auth_maintenance", delete_expired_auth_records, 10)
 
     assert removed == {"sessions": 3, "one_time_tokens": 0}
+
+
+class NoStatementAuthCursor:
+    # Fails the test if any statement is sent
+    def execute(self, query, parameters=()):
+        raise AssertionError("no statement may be sent")
+
+
+@pytest.mark.parametrize(
+    "batch_size",
+    [None, 0, -1, True, False, 1.0, "10"],
+    ids=["none", "zero", "negative", "true", "false", "float", "text"],
+)
+def test_an_invalid_batch_size_is_refused_before_any_statement(batch_size):
+    with pytest.raises(ValueError) as raised:
+        delete_expired_auth_records(NoStatementAuthCursor(), batch_size)
+
+    assert str(raised.value) == "batch_size must be an int of at least 1"
+
+
+def test_the_batch_size_is_required():
+    with pytest.raises(TypeError):
+        delete_expired_auth_records(NoStatementAuthCursor())
+
+
+def test_a_valid_batch_size_is_sent_as_the_limit_of_both_statements():
+    # RecordingCursor (section 5) answers every statement with one row
+    cursor = RecordingCursor()
+
+    assert delete_expired_auth_records(cursor, 1) == {"sessions": 1, "one_time_tokens": 1}
+    parameters = []
+    for query, values in cursor.statements:
+        assert "LIMIT %s" in query
+        parameters.append(values)
+    assert parameters == [(1,), (1,)]
 
 
 # 9. THE STATUS OF THE SECOND FACTOR (SEC-V1-04, P4)
