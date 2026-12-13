@@ -4,6 +4,8 @@ No database: a recording cursor keeps the statements. The PostgreSQL
 behaviour of the page is tested in tests/test_clients.py.
 """
 
+from pathlib import Path
+
 import pytest
 
 from carelog.database.repositories import select_clients as select_clients_module
@@ -135,3 +137,52 @@ def test_an_invalid_page_is_refused_before_any_connection(monkeypatch, after_id,
 @pytest.mark.parametrize("after_id, limit", [(None, None), (0, 1), (2147483647, CLIENT_PAGE_MAX_LIMIT)])
 def test_valid_pages_are_accepted(after_id, limit):
     check_client_page(after_id, limit)
+
+
+# Approval gate (owner decision DSQL-LIVE-02R): the unpaged client list may
+# stay only while the client fields are not encrypted. Before any client
+# field is sealed or opened, the unpaged list (select_clients, ordered by
+# name in the database) must be removed or replaced by a bounded page.
+
+CLIENT_CODE_FILES = (
+    "carelog/services/clients.py",
+    "carelog/database/repositories/select_client.py",
+    "carelog/database/repositories/select_clients.py",
+    "carelog/database/repositories/insert_client.py",
+    "carelog/database/repositories/update_client.py",
+    "carelog/api/v1/routers/clients.py",
+)
+ENCRYPTION_WORDS = (
+    "seal_field",
+    "open_field",
+    "seal_organization_field",
+    "open_organization_field",
+    "carelog.security.envelope",
+    "CLIENT_FIRST_NAME",
+    "CLIENT_LAST_NAME",
+)
+
+
+def client_code_uses_field_encryption(root):
+    users = []
+    for name in CLIENT_CODE_FILES:
+        source = (root / name).read_text(encoding="utf-8")
+        for word in ENCRYPTION_WORDS:
+            if word in source:
+                users.append(name + ": " + word)
+    return users
+
+
+def unpaged_list_exists(root):
+    source = (root / "carelog/services/clients.py").read_text(encoding="utf-8")
+    return "select_clients(" in source
+
+
+def test_the_unpaged_client_list_is_gone_before_client_fields_are_encrypted():
+    root = Path(__file__).resolve().parent.parent
+    encryption = client_code_uses_field_encryption(root)
+
+    if unpaged_list_exists(root):
+        # The gate: encryption of the client fields is refused while the
+        # unpaged, name-ordered list exists.
+        assert encryption == []
