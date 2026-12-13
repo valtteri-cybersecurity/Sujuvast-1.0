@@ -946,9 +946,9 @@ class DsqlLiveWorkflowTest(unittest.TestCase):
         self.assertTrue(any_contains(self.check(text), "kill switch condition"))
 
     def test_environment_file_secrets_and_xtrace_are_refused(self):
-        marker = "          set -euo pipefail\n          today="
+        marker = "          now=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"\n"
         for added in ("echo x >> \"${GITHUB_ENV}\"", "set -x", "echo ${{ secrets.X }}"):
-            text = self.changed(marker, "          set -euo pipefail\n          " + added + "\n          today=")
+            text = self.changed(marker, "          " + added + "\n" + marker)
             self.assertNotEqual(self.check(text), [], added)
 
     def test_long_timeout_concurrency_and_extra_job_are_refused(self):

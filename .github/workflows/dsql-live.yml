@@ -53,20 +53,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Daily run cap and spacing
+      # One step: the run list, the runtime runs of the day and the DPU sum are
+      # judged together; the meter credentials exist only in this step.
+      - name: Daily run cap, spacing and DPU of the day (meter role, metrics read only)
         env:
           API_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          today="$(date -u +%Y-%m-%d)"
-          printf 'Authorization: bearer %s\n' "${API_TOKEN}" \
-            | curl -sSf --max-time 20 -H @- -H "Accept: application/vnd.github+json" \
-              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/dsql-live.yml/runs?created=%3E%3D${today}&per_page=100" \
-            | python3 -I docs/dsql/live/ci_gate.py runs --run-id "${GITHUB_RUN_ID}" \
-              --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --max-runs 6 --min-gap-minutes 20
-
-      - name: DPU of the day (meter role, metrics read only)
-        env:
           METER_ROLE_ARN: ${{ vars.DSQL_CI_METER_ROLE_ARN }}
           ACCOUNT_ID: ${{ vars.DSQL_ACCOUNT_ID }}
           CLUSTER_ID: ${{ vars.DSQL_CLUSTER_ID }}
@@ -86,6 +77,24 @@ jobs:
           umask 077
           work="$(mktemp -d)"
           trap 'rm -rf "${work}"' EXIT
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          today="${now%%T*}"
+          api_get() {
+            # $1 API path; the token reaches curl on stdin.
+            printf 'Authorization: bearer %s\n' "${API_TOKEN}" \
+              | curl -sSf --max-time 20 -H @- -H "Accept: application/vnd.github+json" "${GITHUB_API_URL}$1"
+          }
+          api_get "/repos/${GITHUB_REPOSITORY}/actions/workflows/dsql-live.yml/runs?created=%3E%3D${today}&per_page=100" > "${work}/runs.json"
+          python3 -I docs/dsql/live/ci_gate.py runs --run-id "${GITHUB_RUN_ID}" --now "${now}" \
+            --max-runs 6 --min-gap-minutes 20 < "${work}/runs.json"
+          ids="$(python3 -I docs/dsql/live/ci_gate.py completed-ids --run-id "${GITHUB_RUN_ID}" --now "${now}" < "${work}/runs.json")"
+          runtime_runs=0
+          for id in ${ids}; do
+            case "${id}" in ""|*[!0-9]*) echo "STOP: malformed run id"; exit 1 ;; esac
+            api_get "/repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs" > "${work}/jobs.json"
+            ran="$(python3 -I docs/dsql/live/ci_gate.py runtime-ran --job-name "Runtime role checks (OIDC, DbConnect only)" < "${work}/jobs.json")"
+            case "${ran}" in 0|1) runtime_runs=$((runtime_runs + ran)) ;; *) echo "STOP: malformed job answer"; exit 1 ;; esac
+          done
           printf 'Authorization: bearer %s\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
             | curl -sSf --max-time 20 -H @- "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
             | python3 -I -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' > "${work}/oidc"
@@ -96,9 +105,9 @@ jobs:
             echo "IDENTITY    FAIL     unexpected caller identity"; exit 1
           fi
           aws cloudwatch get-metric-statistics --namespace AWS/AuroraDSQL --metric-name TotalDPU \
-            --dimensions "Name=ClusterId,Value=${CLUSTER_ID}" --start-time "$(date -u +%Y-%m-%dT00:00:00Z)" \
-            --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --period 3600 --statistics Sum --output json \
-            | python3 -I docs/dsql/live/ci_gate.py dpu --limit 2000 --reserve 500
+            --dimensions "Name=ClusterId,Value=${CLUSTER_ID}" --start-time "${today}T00:00:00Z" \
+            --end-time "${now}" --period 3600 --statistics Sum --output json > "${work}/dpu.json"
+          python3 -I docs/dsql/live/ci_gate.py dpu --limit 2000 --reserve 500 --runtime-runs "${runtime_runs}" < "${work}/dpu.json"
 
   network:
     name: TCP 5432 and TLS without credentials

@@ -387,7 +387,7 @@ gate nonzero "malformed run list" '{"runs": []}' runs "${NOW[@]}"
 gate nonzero "malformed time" "{\"workflow_runs\": [{\"id\": 9, \"status\": \"in_progress\", \"created_at\": \"today\", \"updated_at\": \"now\"}]}" runs "${NOW[@]}"
 gate nonzero "not JSON" 'curl: (22) 403' runs "${NOW[@]}"
 gate nonzero "bad --now" "{\"workflow_runs\": [${SELF}]}" runs --run-id 9 --now "" --max-runs 6
-LIMIT=(--limit 2000 --reserve 500)
+LIMIT=(--limit 2000 --reserve 500 --runtime-runs 0)
 gate 0 "no DPU today" '{"Label": "TotalDPU", "Datapoints": []}' dpu "${LIMIT[@]}"
 gate 0 "1400 DPU" '{"Label": "TotalDPU", "Datapoints": [{"Sum": 900.0}, {"Sum": 500}]}' dpu "${LIMIT[@]}"
 gate nonzero "1600 DPU" '{"Label": "TotalDPU", "Datapoints": [{"Sum": 1600.0}]}' dpu "${LIMIT[@]}"
@@ -398,6 +398,24 @@ gate nonzero "boolean sum" '{"Label": "TotalDPU", "Datapoints": [{"Sum": true}]}
 gate nonzero "no data point list" '{"Label": "TotalDPU"}' dpu "${LIMIT[@]}"
 gate nonzero "AWS error text" 'An error occurred (AccessDenied)' dpu "${LIMIT[@]}"
 gate nonzero "empty input" '' dpu "${LIMIT[@]}"
+# Agent C: no data point after runtime runs today is not zero use.
+gate nonzero "no data point after a runtime run" '{"Label": "TotalDPU", "Datapoints": []}' dpu --limit 2000 --reserve 500 --runtime-runs 1
+gate 0 "data points after a runtime run" '{"Label": "TotalDPU", "Datapoints": [{"Sum": 40}]}' dpu --limit 2000 --reserve 500 --runtime-runs 1
+gate nonzero "dpu without --runtime-runs" '{"Label": "TotalDPU", "Datapoints": []}' dpu --limit 2000 --reserve 500
+JOB="Runtime role checks (OIDC, DbConnect only)"
+gate_out() {
+  # Prints the gate output for stdin $1 and the arguments after it.
+  local input="$1"
+  shift
+  printf '%s' "${input}" | python3 -I "${GATE}" "$@" 2>/dev/null || true
+}
+check "gate runtime-ran: ran" "$([ "$(gate_out '{"jobs": [{"name": "'"${JOB}"'", "conclusion": "failure"}]}' runtime-ran --job-name "${JOB}")" = "1" ]; echo $?)"
+check "gate runtime-ran: skipped" "$([ "$(gate_out '{"jobs": [{"name": "'"${JOB}"'", "conclusion": "skipped"}]}' runtime-ran --job-name "${JOB}")" = "0" ]; echo $?)"
+check "gate runtime-ran: gate stopped (no runtime job)" "$([ "$(gate_out '{"jobs": [{"name": "gate", "conclusion": "failure"}]}' runtime-ran --job-name "${JOB}")" = "0" ]; echo $?)"
+gate nonzero "runtime-ran malformed" '{"runs": []}' runtime-ran --job-name "${JOB}"
+gate nonzero "runtime-ran without --job-name" '{"jobs": []}' runtime-ran
+check "gate completed-ids: other completed runs of today only" "$([ "$(gate_out "{\"workflow_runs\": [${SELF}, $(done_at 8 11:30), {\"id\": 1, \"status\": \"completed\", \"created_at\": \"2026-12-12T23:00:00Z\", \"updated_at\": \"2026-12-12T23:10:00Z\"}]}" completed-ids --run-id 9 --now 2026-12-13T12:00:00Z)" = "8" ]; echo $?)"
+gate nonzero "completed-ids with a text id" "{\"workflow_runs\": [{\"id\": \"8; rm\", \"status\": \"completed\", \"created_at\": \"2026-12-13T11:00:00Z\", \"updated_at\": \"2026-12-13T11:00:00Z\"}]}" completed-ids --run-id 9 --now 2026-12-13T12:00:00Z
 
 # Agent C M1 and L1 (phase0-run): a fake bundle with a stub venv python.
 BUNDLE="${TEST_ROOT}/bundle"
