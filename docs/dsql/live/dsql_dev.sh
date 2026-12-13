@@ -162,6 +162,28 @@ bool_list() {
   echo "${out}"
 }
 
+tt01_verdict() {
+  # Agent C M2: $1 the SET outcome (OK or the refusal), $2 the membership
+  # answer ("t", "f", ... or "refused: <SQLSTATE>"). Both conditions are judged
+  # apart; a refusal text never satisfies the membership condition.
+  local set_refused="no" member_ok="no"
+  case "$1" in *ERROR*) set_refused="yes" ;; esac
+  if [ "$(bool_list "$2")" = "f" ]; then member_ok="yes"; fi
+  case "$2" in "refused: "*42704*) member_ok="yes" ;; esac
+  if [ "${set_refused}" = "yes" ] && [ "${member_ok}" = "yes" ]; then echo "PASS"; else echo "FAIL"; fi
+}
+
+dg01_verdict() {
+  # B-DG-01: each of the five inserts is judged on its own field.
+  local status="PASS"
+  if [ "$1" != "OK" ]; then status="RECORDED"; fi
+  case "$2" in *23505*) ;; *) status="RECORDED" ;; esac
+  case "$3" in *23514*) ;; *) status="RECORDED" ;; esac
+  case "$4" in *22023*) ;; *) status="RECORDED" ;; esac
+  case "$5" in *23514*) ;; *) status="RECORDED" ;; esac
+  echo "${status}"
+}
+
 remove_work_dir() {
   if [ -n "${WORK_DIR}" ]; then
     rm -rf "${WORK_DIR}"
@@ -989,10 +1011,8 @@ cmd_live04_probes() {
     dg_upper="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 3, d, upper(encode(d, 'hex')) FROM (SELECT decode(md5('c') || md5('d'), 'hex') AS d) s")"
     dg_bad="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} VALUES (4, '\x00'::bytea, repeat('zz', 32))")"
     dg_mix="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 5, decode(md5('e') || md5('f'), 'hex'), encode(decode(md5('g') || md5('h'), 'hex'), 'hex')")"
-    case "${dg_ok}|${dg_dup}|${dg_upper}|${dg_bad}|${dg_mix}" in
-      "OK|"*23505*"|"*23514*"|"*22023*"|"*23514*) result "B-DG-01" "PASS" "valid OK, duplicate 23505, upper 23514, bad hex 22023, mismatch 23514" ;;
-      *) result "B-DG-01" "RECORDED" "valid=${dg_ok}; duplicate=${dg_dup}; upper=${dg_upper}; bad hex=${dg_bad}; mismatch=${dg_mix}" ;;
-    esac
+    result "B-DG-01" "$(dg01_verdict "${dg_ok}" "${dg_dup}" "${dg_upper}" "${dg_bad}" "${dg_mix}")" \
+      "valid=${dg_ok}; duplicate=${dg_dup}; upper=${dg_upper}; bad hex=${dg_bad}; mismatch=${dg_mix}"
     result "B-DG-01c" "RECORDED" "drop index: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_digest_hex"); drop table: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${dg_table}")"
   fi
 
@@ -1042,11 +1062,8 @@ COMMIT;")"
   local tt_set tt_member
   tt_set="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "SET dsql_audit.log_parameter = on")"
   tt_member="$(try_sql_value "${token}" "SELECT pg_has_role(current_user, 'pg_dsql_audit_admin', 'MEMBER')")"
-  case "${tt_set}:$(bool_list "${tt_member}"):${tt_member}" in
-    OK:*) result "TT-01" "FAIL" "the runtime role changed dsql_audit.log_parameter" ;;
-    *:f:*|*:*42704*) result "TT-01" "PASS" "SET refused (${tt_set}); audit admin member: ${tt_member}" ;;
-    *) result "TT-01" "FAIL" "SET: ${tt_set}; audit admin member: ${tt_member}" ;;
-  esac
+  # A SET refused with 42704 is the fact "no such parameter", recorded as such.
+  result "TT-01" "$(tt01_verdict "${tt_set}" "${tt_member}")" "SET: ${tt_set}; audit admin member: ${tt_member}"
 
   # SQL-F: SKIP LOCKED (the read-only path is B-F8-01, the options B-CONN-01).
   result "SQL-F" "RECORDED" "FOR UPDATE SKIP LOCKED: $(try_sql_value "${token}" "SELECT count(*) FROM (SELECT id FROM ${table} WHERE run_id = '${run_id}' FOR UPDATE SKIP LOCKED) s")"
@@ -1498,6 +1515,9 @@ cmd_diagnose_network() {
 }
 
 # ---------------------------------------------------------------- main
+
+# Sourced by test_dsql_dev.sh to test the decision functions: define only.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 parse_arguments "$@"
 case "${COMMAND}" in

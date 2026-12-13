@@ -234,6 +234,36 @@ done
 STUB_BOOLS="long"
 run_case state-check-long-bools 0 "STATE-SCHEMA PASS" "FAIL" state-check
 
+# Decision functions, sourced without running a command.
+verdict() {
+  # $1 function, the rest its arguments; prints its answer.
+  bash -c 'source "$1"; shift; "$@"' verdict "${SCRIPT}" "$@"
+}
+expect_verdict() {
+  # $1 name, $2 expected answer, the rest the call.
+  local name="$1" expected="$2" answer
+  shift 2
+  answer="$(verdict "$@" 2>/dev/null)" || answer="error"
+  check "${name}: ${expected} (got ${answer})" "$([ "${answer}" = "${expected}" ]; echo $?)"
+}
+# Agent C M2: TT-01 judges the SET refusal and the membership apart.
+expect_verdict "TT-01 SET 42704 and member true" FAIL tt01_verdict "ERROR:  42704" "t "
+expect_verdict "TT-01 SET 42704 and member TRUE text" FAIL tt01_verdict "ERROR:  42704" "true"
+expect_verdict "TT-01 SET allowed" FAIL tt01_verdict "OK" "f "
+expect_verdict "TT-01 SET empty" FAIL tt01_verdict "" "f "
+expect_verdict "TT-01 member empty" FAIL tt01_verdict "ERROR:  42501" ""
+expect_verdict "TT-01 member refused 42501" FAIL tt01_verdict "ERROR:  42501" "refused: ERROR:  42501"
+expect_verdict "TT-01 SET 42501 and member false" PASS tt01_verdict "ERROR:  42501" "f "
+expect_verdict "TT-01 SET 42704 and member false" PASS tt01_verdict "ERROR:  42704" "false"
+expect_verdict "TT-01 SET 42501 and no audit role" PASS tt01_verdict "ERROR:  42501" "refused: ERROR:  42704"
+# B-DG-01: every field on its own.
+expect_verdict "B-DG-01 expected outcomes" PASS dg01_verdict "OK" "ERROR:  23505" "ERROR:  23514" "ERROR:  22023" "ERROR:  23514"
+expect_verdict "B-DG-01 duplicate allowed" RECORDED dg01_verdict "OK" "OK" "ERROR:  23514" "ERROR:  22023" "ERROR:  23514"
+expect_verdict "B-DG-01 codes shifted" RECORDED dg01_verdict "OK" "ERROR:  23514" "ERROR:  23505" "ERROR:  22023" "ERROR:  23514"
+expect_verdict "B-DG-01 valid refused" RECORDED dg01_verdict "ERROR:  23514" "ERROR:  23505" "ERROR:  23514" "ERROR:  22023" "ERROR:  23514"
+# Sourcing defines functions only: no command runs and nothing is printed.
+check "sourcing runs no command" "$([ -z "$(bash -c 'source "$1"' verdict "${SCRIPT}" 2>&1)" ]; echo $?)"
+
 # Agent C M1 and L1 (phase0-run): a fake bundle with a stub venv python.
 BUNDLE="${TEST_ROOT}/bundle"
 mkdir -p "${BUNDLE}/docs/dsql/phase0" "${TEST_ROOT}/home/.venv-dsql/bin"
