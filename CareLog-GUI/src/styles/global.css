@@ -982,6 +982,95 @@ svg {
   display: none;
 }
 
+/* Profile choice: alias is selectable, business is locked until 2.0. */
+.login-profile {
+  min-width: 0;
+  margin: 24px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.login-profile__title {
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 0;
+  color: var(--color-burgundy-800);
+  font-size: 1rem;
+  font-weight: var(--font-weight-semibold);
+  text-align: center;
+}
+
+.login-profile__options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.login-profile__option {
+  display: grid;
+  min-height: 60px;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  column-gap: 10px;
+  padding: 8px 14px;
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-cream-50);
+  color: var(--color-burgundy-800);
+  cursor: pointer;
+}
+
+.login-profile__option:has(input:checked) {
+  border-color: var(--color-burgundy-800);
+  background: var(--color-pink-100);
+}
+
+.login-profile__option:has(input:focus-visible) {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+
+.login-profile__option input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--color-burgundy-800);
+}
+
+.login-profile__option input:focus-visible {
+  outline: none;
+}
+
+.login-profile__name {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.25;
+}
+
+.login-profile__lock {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+}
+
+.login-profile__note {
+  grid-column: 1 / -1;
+  margin-top: 2px;
+  font-size: var(--font-size-xs);
+  line-height: 1.25;
+}
+
+.login-profile__option--locked {
+  border-style: dashed;
+  background: var(--color-cream-100);
+  color: var(--color-text-secondary);
+  cursor: not-allowed;
+}
+
 .login-card__preview {
   position: fixed;
   right: 4px;

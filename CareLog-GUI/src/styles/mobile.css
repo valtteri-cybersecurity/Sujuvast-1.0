@@ -286,6 +286,27 @@
     padding-bottom: 0.35rem;
   }
 
+  .login-profile {
+    margin-top: 12px;
+  }
+
+  .login-profile__title {
+    margin-bottom: 6px;
+    font-size: var(--font-size-sm);
+    line-height: 1.25;
+  }
+
+  .login-profile__options {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .login-profile__option {
+    min-height: 48px;
+    column-gap: 8px;
+    padding: 5px 12px;
+  }
+
   .auth-page__lily {
     width: 110px;
   }
@@ -476,6 +497,18 @@
 
   .login-card__mobile-heading-image {
     width: min(46%, 180px);
+  }
+
+  .login-profile {
+    margin-top: 8px;
+  }
+
+  .login-profile__title {
+    margin-bottom: 4px;
+  }
+
+  .login-profile__option {
+    min-height: 44px;
   }
 
   .auth-page__lily {
