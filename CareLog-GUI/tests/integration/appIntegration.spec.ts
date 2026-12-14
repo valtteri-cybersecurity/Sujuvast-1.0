@@ -26,11 +26,11 @@ function base32Bytes(text: string): Buffer {
   return Buffer.from(bytes);
 }
 
-/** RFC 6238 with HMAC-SHA1, 30 second steps and 6 digits, as carelog/security/totp.py. */
+/** RFC 6238 with HMAC-SHA256, 30 second steps and 6 digits, as carelog/security/totp.py. */
 function totpCode(secret: string, now: number): string {
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(Math.floor(now / 30000)));
-  const digest = createHmac('sha1', base32Bytes(secret)).update(counter).digest();
+  const digest = createHmac('sha256', base32Bytes(secret)).update(counter).digest();
   const offset = digest[digest.length - 1] & 0x0f;
   const value = (digest.readUInt32BE(offset) & 0x7fffffff) % 1000000;
   return String(value).padStart(6, '0');
@@ -48,7 +48,7 @@ async function freshCode(): Promise<string> {
 async function signIn(page: Page) {
   await page.goto('/kirjaudu');
   await page.getByLabel('Sähköposti tai käyttäjätunnus').fill(email);
-  await page.getByLabel('Salasana').fill(password);
+  await page.getByLabel('Salasana', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Kirjaudu sisään' }).click();
   await page.getByLabel('Vahvistuskoodi').fill(await freshCode());
   await page.getByRole('button', { name: 'Vahvista' }).click();
@@ -90,7 +90,7 @@ test.describe.serial('APP-INT-01B frontend and backend', () => {
   test('a wrong password gets the one generic answer', async () => {
     await page.goto('/kirjaudu');
     await page.getByLabel('Sähköposti tai käyttäjätunnus').fill(email);
-    await page.getByLabel('Salasana').fill(`${password}-wrong`);
+    await page.getByLabel('Salasana', { exact: true }).fill(`${password}-wrong`);
     await page.getByRole('button', { name: 'Kirjaudu sisään' }).click();
     await expect(page.getByText('Kirjautuminen epäonnistui. Tarkista tiedot ja yritä uudelleen.')).toBeVisible();
     await expect(page.getByLabel('Vahvistuskoodi')).toHaveCount(0);
