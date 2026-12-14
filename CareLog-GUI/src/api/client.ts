@@ -121,6 +121,15 @@ async function fetchWithTimeout(path: string, init: ApiRequestOptions, defaultTi
   }
 }
 
+/** An error body is never read. Cancelling it ends the request instead of leaving it open. */
+async function discardBody(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The status of the answer is what the caller gets.
+  }
+}
+
 export async function apiClient<T>(path: string, init: ApiRequestOptions = {}): Promise<T> {
   checkPath(path);
 
@@ -137,6 +146,7 @@ export async function apiClient<T>(path: string, init: ApiRequestOptions = {}): 
   );
 
   if (!response.ok) {
+    await discardBody(response);
     throw new ApiError(response.status);
   }
 
@@ -154,6 +164,7 @@ export async function apiDownload(path: string, init: ApiRequestOptions = {}): P
   const response = await fetchWithTimeout(path, init, DOWNLOAD_TIMEOUT_MS);
 
   if (!response.ok) {
+    await discardBody(response);
     throw new ApiError(response.status);
   }
 
