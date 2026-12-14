@@ -17,5 +17,5 @@ export const publicFeatures: PublicFeature[] = [
   { icon: ChartColumn, title: 'Raportit', text: 'Muodosta yhteenvetoja ja vie tiedot eteenpäin.' },
 ];
 
-// The owner's rule goes before the mockup: no absolute security promise (GUI-PUBLIC-01, point 3).
-export const SECURITY_LINE = 'Tietoturva on suunniteltu mukaan alusta asti.';
+// The owner's wording (2026-12-14) replaces the mockup's absolute promise (GUI-PUBLIC-01, point 3).
+export const SECURITY_LINE = 'Vahva tietoturva on ollut Sujuvastin suunnittelun lähtökohtana alusta asti.';

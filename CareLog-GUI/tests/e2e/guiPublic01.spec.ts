@@ -106,6 +106,19 @@ test.describe('GUI-PUBLIC-01 public home page', () => {
       await expect(page.getByRole('main').getByRole('link', { name: 'Tutustu esittelyyn' })).toBeVisible();
       expect(await inFirstScreen(page, '.public-hero__title')).toBe(true);
       expect(await inFirstScreen(page, '.public-hero__actions .public-button--primary')).toBe(true);
+      // Nothing covers the actions: the centre of each button is the button itself.
+      const covered = await page.evaluate(() => {
+        const names: string[] = [];
+        for (const button of Array.from(document.querySelectorAll('.public-hero__actions .public-button'))) {
+          const box = button.getBoundingClientRect();
+          const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          if (!top || !button.contains(top)) {
+            names.push(button.textContent ?? '');
+          }
+        }
+        return names;
+      });
+      expect(covered).toEqual([]);
 
       if (viewport.width <= NARROW_LIMIT) {
         await expect(page.getByRole('button', { name: 'Valikko' })).toBeVisible();

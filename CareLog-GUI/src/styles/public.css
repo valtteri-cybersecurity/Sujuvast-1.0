@@ -111,6 +111,8 @@
 /* Hero */
 
 .public-hero {
+  position: relative;
+  z-index: 1;
   display: grid;
   width: min(100%, 1440px);
   margin: 0 auto;
@@ -204,11 +206,16 @@
 
 /* The gold wave under the hero */
 
+/* The wave overlaps the bottom of the hero; it is decoration only, so it never takes a click
+   and the hero with its buttons is drawn above it. */
 .public-wave {
+  position: relative;
+  z-index: 0;
   width: 100%;
   margin-top: clamp(-3rem, -3vw, -1rem);
   overflow: hidden;
   line-height: 0;
+  pointer-events: none;
 }
 
 .public-wave__image {

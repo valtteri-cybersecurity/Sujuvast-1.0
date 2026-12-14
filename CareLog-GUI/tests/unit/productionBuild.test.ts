@@ -45,7 +45,7 @@ const demoMarkers = [
 const productionPageMarkers = [
   // GUI-PUBLIC-01: the public home page is part of the production build.
   'Mitä Sujuvast tarjoaa?',
-  'Tietoturva on suunniteltu mukaan alusta asti.',
+  'Vahva tietoturva on ollut Sujuvastin suunnittelun lähtökohtana alusta asti.',
   'Vahvistuskoodi',
   'Valitse organisaatio',
   'Tallenna käynti',

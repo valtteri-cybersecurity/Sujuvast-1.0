@@ -50,7 +50,7 @@ describe('public home page', () => {
 
   it('makes no absolute security promise', () => {
     renderRoute('/');
-    expect(screen.getByText('Tietoturva on suunniteltu mukaan alusta asti.')).toBeInTheDocument();
+    expect(screen.getByText('Vahva tietoturva on ollut Sujuvastin suunnittelun lähtökohtana alusta asti.')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('kaikissa tilanteissa');
     expect(document.body.textContent).not.toContain('Tiukka tietoturvallisuus');
   });
