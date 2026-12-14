@@ -79,7 +79,7 @@ describe('public home page', () => {
     expect(within(navigation).getByRole('link', { name: 'Tietosuoja' })).toHaveAttribute('aria-current', 'page');
 
     await user.click(within(navigation).getByRole('link', { name: 'Esittely' }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Esittely' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Näin Sujuvast helpottaa arkea' })).toBeInTheDocument();
 
     await user.click(within(navigation).getByRole('link', { name: 'Kirjaudu sisään' }));
     expect(screen.getByRole('heading', { name: 'Tervetuloa!' })).toBeInTheDocument();

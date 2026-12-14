@@ -6,6 +6,7 @@ import { ClientsPage } from '../features/clients/ClientsPage';
 import { HomePage } from '../features/home/HomePage';
 import { PublicHomePage } from '../features/public/PublicHomePage';
 import { PublicInfoPage } from '../features/public/PublicInfoPage';
+import { PublicIntroPage } from '../features/public/PublicIntroPage';
 import { PublicLayout } from '../features/public/PublicLayout';
 import { ReportsPage } from '../features/reports/ReportsPage';
 import { RoutesPage } from '../features/routes/RoutesPage';
@@ -101,7 +102,7 @@ export function AppRoutes() {
       {/* The public pages: open to everyone, also in production, with no request to the server. */}
       <Route element={<PublicLayout />}>
         <Route path="/" element={<PublicHomePage />} />
-        <Route path="/esittely" element={<PublicInfoPage title="Esittely" />} />
+        <Route path="/esittely" element={<PublicIntroPage />} />
         <Route path="/tietosuoja" element={<PublicInfoPage title="Tietosuoja" />} />
       </Route>
       <Route element={<AuthLayout />}>

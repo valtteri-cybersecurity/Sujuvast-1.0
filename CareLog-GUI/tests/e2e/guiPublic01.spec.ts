@@ -59,7 +59,7 @@ test.describe('GUI-PUBLIC-01 public home page', () => {
 
     await navigation.getByRole('link', { name: 'Esittely' }).click();
     await expect(page).toHaveURL(/\/esittely$/);
-    await expect(page.getByRole('heading', { level: 1, name: 'Esittely' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Näin Sujuvast helpottaa arkea' })).toBeVisible();
 
     await navigation.getByRole('link', { name: 'Tietosuoja' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Tietosuoja' })).toBeVisible();
