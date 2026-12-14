@@ -133,7 +133,11 @@ log() {
 }
 
 FULL_COMMAND=("${PYTHON}" -m devtools.carelog_test run)
-AUDIT_COMMAND=("${PYTHON}" -m devtools.carelog_test run -- --audit-test-server-leftovers)
+# Only the audit itself: without the path and -k, pytest runs the whole suite again. It only
+# reads the server and removes nothing, also after an interrupted earlier run.
+AUDIT_TEST="test_no_test_databases_or_accounts_are_left_on_the_server"
+AUDIT_COMMAND=("${PYTHON}" -m devtools.carelog_test run -- tests/test_parallel_isolation.py
+  -k "${AUDIT_TEST}" --audit-test-server-leftovers)
 
 # J2: every required file collects at least one test
 COLLECT_COUNTS=""
@@ -191,17 +195,32 @@ SUMMARY_CLEAN="yes"
 if [ -z "${SUMMARY}" ]; then
   SUMMARY_CLEAN="no"
 fi
+# The one test that a normal run always deselects is the leftover audit (tests/conftest.py);
+# run 2 runs it. Any other count of deselected tests still fails.
+CHECKED_SUMMARY="${SUMMARY/, 1 deselected/}"
 for word in skipped deselected xfailed xpassed error failed; do
-  case "${SUMMARY}" in
+  case "${CHECKED_SUMMARY}" in
     *"${word}"*) SUMMARY_CLEAN="no" ;;
   esac
 done
 log "run 1 summary: ${SUMMARY:-none found}"
 
 log "== run 2: leftovers audit (alone, after the suite)"
-"${AUDIT_COMMAND[@]}" 2>&1 | tee -a "${LOG}"
+AUDIT_OUT="${LOG}.run2"
+: > "${AUDIT_OUT}"
+chmod 600 "${AUDIT_OUT}"
+"${AUDIT_COMMAND[@]}" 2>&1 | tee -a "${LOG}" "${AUDIT_OUT}"
 AUDIT_EXIT="${PIPESTATUS[0]}"
 log "run 2 exit:   ${AUDIT_EXIT}"
+
+# The audit must really have run: exactly one passed test
+AUDIT_RAN="no"
+while IFS= read -r line; do
+  case "${line}" in
+    "="*" 1 passed"*) AUDIT_RAN="yes" ;;
+  esac
+done < "${AUDIT_OUT}"
+rm -f "${AUDIT_OUT}"
 
 AFTER="$(fingerprint)"
 log "fingerprint after: ${AFTER}"
@@ -215,9 +234,9 @@ log "== summary"
 log "finished:     $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 log "commit:       ${HEAD_SHA}"
 log "full suite:   exit ${FULL_EXIT}, summary clean: ${SUMMARY_CLEAN}"
-log "leftovers:    exit ${AUDIT_EXIT}"
+log "leftovers:    exit ${AUDIT_EXIT}, audit ran: ${AUDIT_RAN}"
 log "unchanged:    ${UNCHANGED}"
-if [ "${FULL_EXIT}" = "0" ] && [ "${SUMMARY_CLEAN}" = "yes" ] && [ "${AUDIT_EXIT}" = "0" ] && [ "${UNCHANGED}" = "yes" ]; then
+if [ "${FULL_EXIT}" = "0" ] && [ "${SUMMARY_CLEAN}" = "yes" ] && [ "${AUDIT_EXIT}" = "0" ] && [ "${AUDIT_RAN}" = "yes" ] && [ "${UNCHANGED}" = "yes" ]; then
   log "RESULT:       PASS"
   log "log:          ${LOG}"
   exit 0
