@@ -14,7 +14,7 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
-    // The app calls /api/v1/...; the local backend serves /v1/... (see apiProxy.ts).
+    // The app calls /api/v1/..., which the local backend serves as such (see apiProxy.ts).
     proxy: devServerProxy(process.env),
   },
   preview: {

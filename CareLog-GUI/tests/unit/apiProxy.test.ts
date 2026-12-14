@@ -34,10 +34,9 @@ describe('API proxy of the Vite servers', () => {
     }
   });
 
-  it('removes the /api prefix on the way', () => {
+  it('forwards the /api path unchanged, as the backend serves /api/v1', () => {
     const proxy = devServerProxy({});
-    expect(proxy['/api'].target).toBe('http://127.0.0.1:8000');
-    expect(proxy['/api'].rewrite('/api/v1/auth/session')).toBe('/v1/auth/session');
+    expect(proxy['/api']).toEqual({ target: 'http://127.0.0.1:8000' });
   });
 
   it('gives the preview a proxy only for the integration run (L-B2)', () => {

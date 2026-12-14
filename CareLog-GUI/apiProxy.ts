@@ -2,6 +2,8 @@
 // and CSRF cookies and the sign-in bodies, so it may only reach a backend on this machine: any
 // other target stops the configuration from loading.
 
+// The backend serves its routes under /api/v1 (carelog/api/v1/router.py), so the path is
+// forwarded unchanged.
 export const API_PREFIX = '/api';
 const DEFAULT_TARGET = 'http://127.0.0.1:8000';
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost'];
@@ -10,7 +12,7 @@ const TARGET_ERROR = 'CARELOG_API_TARGET must be http://127.0.0.1:<port> or http
 type Environment = Record<string, string | undefined>;
 
 export interface ApiProxy {
-  [prefix: string]: { target: string; rewrite: (path: string) => string };
+  [prefix: string]: { target: string };
 }
 
 /** The validated loopback address of the backend, without a path. Throws for anything else. */
@@ -53,7 +55,6 @@ function proxyTo(target: string): ApiProxy {
   return {
     [API_PREFIX]: {
       target,
-      rewrite: (path: string) => path.slice(API_PREFIX.length),
     },
   };
 }
