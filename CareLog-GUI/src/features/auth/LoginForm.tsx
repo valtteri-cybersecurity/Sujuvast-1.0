@@ -19,9 +19,10 @@ const CODE_FORMAT = 'Syötä kuusinumeroinen koodi.';
 
 interface LoginFormProps {
   api?: AuthApi;
+  invitationToken?: string;
 }
 
-export function LoginForm({ api = defaultAuthApi }: LoginFormProps) {
+export function LoginForm({ api = defaultAuthApi, invitationToken = '' }: LoginFormProps) {
   const navigate = useNavigate();
   const session = useSession();
   const [identifier, setIdentifier] = useState('');
@@ -80,6 +81,14 @@ export function LoginForm({ api = defaultAuthApi }: LoginFormProps) {
       if (result.status !== 'authenticated') {
         setNotice(result.message);
         return;
+      }
+      if (invitationToken && api.acceptInvitation) {
+        try {
+          await api.acceptInvitation(invitationToken);
+        } catch {
+          setNotice(UNAVAILABLE);
+          return;
+        }
       }
       // The pages read the session and its organizations from the server.
       if (session) {

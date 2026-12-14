@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { LoginPage } from '../features/auth/LoginPage';
+import { InvitationPage } from '../features/auth/InvitationPage';
 import { VisitsPage } from '../features/calendar/VisitsPage';
 import { AliasClientsPage } from '../features/clients/alias/AliasClientsPage';
 import { ClientsPage } from '../features/clients/ClientsPage';
@@ -107,6 +108,7 @@ export function AppRoutes() {
       </Route>
       <Route element={<AuthLayout />}>
         <Route path="/kirjaudu" element={<LoginPage />} />
+        <Route path="/kutsu" element={<InvitationPage />} />
       </Route>
       {renderPreviewRoutes()}
       {renderBusinessRoutes()}

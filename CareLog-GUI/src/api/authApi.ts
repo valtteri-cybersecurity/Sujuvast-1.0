@@ -4,6 +4,7 @@ import type { AuthServiceResult, LoginCredentials, OrganizationMembership, SignO
 import { ApiError, apiClient } from './client';
 import { ensureCsrfToken } from './csrf';
 import { isValidId } from './organizationRequests';
+import { invitationApi } from './invitationApi';
 
 const MFA_CODE_LENGTH = 6;
 
@@ -66,6 +67,7 @@ export interface AuthApi {
   signIn(credentials: LoginCredentials): Promise<AuthServiceResult>;
   /** The second factor. Success sets the session cookie. */
   verifyMfa(code: string): Promise<AuthServiceResult>;
+  acceptInvitation?(token: string): Promise<void>;
   /** True when the session cookie names a valid session, false when it does not. Throws when unknown. */
   hasSession(): Promise<boolean>;
   /** The organizations the signed-in person may select. Throws when they cannot be read. */
@@ -102,6 +104,10 @@ export const authApi: AuthApi = {
     } catch (error) {
       return failure(error);
     }
+  },
+
+  async acceptInvitation(token) {
+    await invitationApi.accept(token);
   },
 
   async hasSession() {

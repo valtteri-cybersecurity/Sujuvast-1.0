@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { isDevPreviewEnabled } from '../../app/env';
 import mobileLoginHeadingUrl from '../../assets/decorations/mobile-kirjaudu-heading.webp';
 import { BrandLogo } from '../../components/BrandLogo';
@@ -8,6 +8,14 @@ import { LoginForm } from './LoginForm';
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  let invitationToken = '';
+  if (typeof location.state === 'object' && location.state !== null) {
+    const state = location.state as { invitationToken?: unknown };
+    if (typeof state.invitationToken === 'string') {
+      invitationToken = state.invitationToken;
+    }
+  }
   let previewButton = null;
   if (!import.meta.env.PROD && isDevPreviewEnabled()) {
     previewButton = (
@@ -45,7 +53,7 @@ export function LoginPage() {
           </h1>
           <p>Tervetuloa takaisin Sujuvasti arkeen.</p>
         </div>
-        <LoginForm />
+        <LoginForm invitationToken={invitationToken} />
       </Card>
       {previewButton}
     </div>
