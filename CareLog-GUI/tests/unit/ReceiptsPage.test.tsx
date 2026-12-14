@@ -40,8 +40,10 @@ function makeGateway(overrides: Partial<ReceiptGateway> = {}): ReceiptGateway {
 
 describe('Kuittivarasto', () => {
   it('shows the count, the sum and the rows with a paperclip', async () => {
+    // Testing Library collapses every whitespace of the DOM text, the no-break space of the
+    // euro format included, into one plain space before it compares.
     render(<ReceiptsPage gateway={makeGateway()} />);
-    expect(await screen.findByText('1 kuitti · 18,40\u00a0€')).toBeInTheDocument();
+    expect(await screen.findByText('1 kuitti · 18,40 €')).toBeInTheDocument();
     expect(screen.getByText('2.12.2026')).toBeInTheDocument();
     expect(screen.getByLabelText('Kuva liitetty')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Lisää kuitti' })).toBeInTheDocument();
@@ -50,7 +52,7 @@ describe('Kuittivarasto', () => {
   it('filters by client and by nothing else from the user', async () => {
     const gateway = makeGateway();
     render(<ReceiptsPage gateway={gateway} />);
-    await screen.findByText('1 kuitti · 18,40\u00a0€');
+    await screen.findByText('1 kuitti · 18,40 €');
     await userEvent.selectOptions(screen.getByLabelText('Asiakas'), 'Ilman asiakasta');
     await waitFor(() =>
       expect(gateway.loadReceipts).toHaveBeenLastCalledWith({ clientId: null, noClient: true, month: null }, null),
