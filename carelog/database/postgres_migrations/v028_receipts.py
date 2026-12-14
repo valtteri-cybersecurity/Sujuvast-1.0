@@ -138,7 +138,11 @@ CHECK_CONSTRAINTS = {
         "AND details_provider_id IS NULL AND details_kek_id IS NULL "
         "AND details_kek_version IS NULL AND details_wrapped_key IS NULL "
         "AND details_payload IS NULL) "
-        "OR (details_aad_version = 2 AND octet_length(details_dek_id) = 16 "
+        "OR (details_aad_version IS NOT NULL AND details_dek_id IS NOT NULL "
+        "AND details_provider_id IS NOT NULL AND details_kek_id IS NOT NULL "
+        "AND details_kek_version IS NOT NULL AND details_wrapped_key IS NOT NULL "
+        "AND details_payload IS NOT NULL "
+        "AND details_aad_version = 2 AND octet_length(details_dek_id) = 16 "
         "AND char_length(details_provider_id) > 0 AND char_length(details_kek_id) > 0 "
         "AND details_kek_version >= 1 AND octet_length(details_wrapped_key) >= 1 "
         "AND octet_length(details_wrapped_key) <= 4096 "
@@ -274,7 +278,16 @@ def upgrade(cursor):
                      AND details_wrapped_key IS NULL
                      AND details_payload IS NULL)
                     OR
-                    (details_aad_version = 2
+                    -- Every column is named with IS NOT NULL: without it a NULL
+                    -- makes this branch NULL, and a CHECK accepts NULL.
+                    (details_aad_version IS NOT NULL
+                     AND details_dek_id IS NOT NULL
+                     AND details_provider_id IS NOT NULL
+                     AND details_kek_id IS NOT NULL
+                     AND details_kek_version IS NOT NULL
+                     AND details_wrapped_key IS NOT NULL
+                     AND details_payload IS NOT NULL
+                     AND details_aad_version = 2
                      AND octet_length(details_dek_id) = 16
                      AND char_length(details_provider_id) > 0
                      AND char_length(details_kek_id) > 0
@@ -471,6 +484,17 @@ def _validate_columns(cursor, table, expected, at_end):
         raise RuntimeError(COLUMN_ERROR + table)
 
 
+def printed_check_condition(definition):
+    """Return a CHECK as pg_get_constraintdef prints it, on one line.
+
+    pg_get_constraintdef indents some expressions (a CASE is printed over
+    several lines). Line breaks and tabs are white space like the spaces that
+    normalize_check_condition removes; no condition of this migration has one
+    inside a string literal.
+    """
+    return definition.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+
 def _validate_checks(cursor):
     # Every expected CHECK exists and is validated. The attachment table
     # has no other CHECK; on expenses the older ones are checked by
@@ -493,7 +517,7 @@ def _validate_checks(cursor):
             continue
         if validated is not True:
             raise RuntimeError(CONSTRAINT_ERROR + name)
-        found[key] = normalize_check_condition(definition)
+        found[key] = normalize_check_condition(printed_check_condition(definition))
 
     for key in CHECK_CONSTRAINTS:
         if key not in found:

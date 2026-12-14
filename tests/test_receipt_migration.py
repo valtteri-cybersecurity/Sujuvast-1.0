@@ -496,3 +496,189 @@ def test_pending_row_becomes_stored_with_its_envelope(receipt_cursor, receipt_us
     )
     cursor.execute("SELECT state FROM expense_attachments WHERE id = %s", (attachment_id,))
     assert cursor.fetchone()[0] == "stored"
+
+
+# RECEIPT-BE-FIX-01: three-valued logic of the envelope CHECKs and the size CHECK
+
+DETAILS_COLUMNS = (
+    "details_aad_version", "details_dek_id", "details_provider_id", "details_kek_id",
+    "details_kek_version", "details_wrapped_key", "details_payload",
+)
+
+
+def full_details():
+    return {
+        "details_aad_version": 2,
+        "details_dek_id": token_bytes(16),
+        "details_provider_id": "test-provider",
+        "details_kek_id": "test-kek",
+        "details_kek_version": 1,
+        "details_wrapped_key": token_bytes(64),
+        "details_payload": token_bytes(40),
+    }
+
+
+def write_details(cursor, expense_id, values):
+    assignments = []
+    parameters = []
+    for column in DETAILS_COLUMNS:
+        assignments.append(column + " = %s")
+        parameters.append(values[column])
+    parameters.append(expense_id)
+    cursor.execute(
+        "UPDATE expenses SET " + ", ".join(assignments) + " WHERE id = %s", parameters
+    )
+
+
+@pytest.mark.parametrize("column", DETAILS_COLUMNS)
+def test_one_details_column_alone_is_refused(receipt_cursor, receipt_users, column):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    values = {}
+    for name in DETAILS_COLUMNS:
+        values[name] = None
+    values[column] = full_details()[column]
+    with pytest.raises(psycopg.errors.CheckViolation):
+        write_details(receipt_cursor, expense_id, values)
+
+
+@pytest.mark.parametrize("column", DETAILS_COLUMNS)
+def test_full_details_without_one_column_is_refused(receipt_cursor, receipt_users, column):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    values = full_details()
+    values[column] = None
+    with pytest.raises(psycopg.errors.CheckViolation):
+        write_details(receipt_cursor, expense_id, values)
+
+
+@pytest.mark.parametrize(
+    "column, value",
+    [
+        ("details_aad_version", 1),
+        ("details_aad_version", 3),
+        ("details_dek_id", token_bytes(15)),
+        ("details_dek_id", token_bytes(17)),
+        ("details_provider_id", ""),
+        ("details_kek_id", ""),
+        ("details_kek_version", 0),
+        ("details_wrapped_key", b""),
+        ("details_wrapped_key", token_bytes(4097)),
+        ("details_payload", b""),
+    ],
+)
+def test_invalid_details_value_is_refused(receipt_cursor, receipt_users, column, value):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    values = full_details()
+    values[column] = value
+    with pytest.raises(psycopg.errors.CheckViolation):
+        write_details(receipt_cursor, expense_id, values)
+
+
+def test_no_details_and_full_details_are_accepted(receipt_cursor, receipt_users):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    write_details(receipt_cursor, expense_id, full_details())
+    empty = {}
+    for name in DETAILS_COLUMNS:
+        empty[name] = None
+    write_details(receipt_cursor, expense_id, empty)
+    values = full_details()
+    values["details_wrapped_key"] = token_bytes(4096)
+    values["details_payload"] = b"x"
+    write_details(receipt_cursor, expense_id, values)
+
+
+@pytest.mark.parametrize(
+    "plaintext_size, chunk_size, ciphertext_size",
+    [
+        (1, 1, 8 + 1 + 16),
+        (10, 1, 8 + 10 + 16 * 10),
+        (65535, 65535, 8 + 65535 + 16),
+        (65536, 65535, 8 + 65536 + 32),
+        (10485760, 65535, 8 + 10485760 + 16 * 161),
+    ],
+)
+def test_exact_ciphertext_size_is_accepted(receipt_cursor, receipt_users, plaintext_size,
+                                           chunk_size, ciphertext_size):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    insert_attachment(
+        receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"],
+        plaintext_size=plaintext_size, chunk_size=chunk_size, ciphertext_size=ciphertext_size,
+    )
+
+
+@pytest.mark.parametrize(
+    "plaintext_size, chunk_size, ciphertext_size",
+    [
+        (1, 1, 8 + 1 + 16 - 1),
+        (1, 1, 8 + 1 + 16 + 1),
+        (10, 1, 8 + 10 + 16 * 9),
+        (65535, 65535, 8 + 65535 + 32),
+        (65536, 65535, 8 + 65536 + 16),
+        (10485760, 65535, 8 + 10485760 + 16 * 160),
+        (100, 100, 0),
+        (100, 100, -1),
+    ],
+)
+def test_wrong_ciphertext_size_is_refused(receipt_cursor, receipt_users, plaintext_size,
+                                          chunk_size, ciphertext_size):
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        insert_attachment(
+            receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"],
+            plaintext_size=plaintext_size, chunk_size=chunk_size, ciphertext_size=ciphertext_size,
+        )
+
+
+@pytest.mark.parametrize("state", ["stored", "deleting", "pending"])
+def test_missing_ciphertext_size_needs_an_unsealed_row(receipt_cursor, receipt_users, state):
+    # A NULL size is allowed only together with the whole NULL envelope of a
+    # pending or deleting row, never in a sealed row of any state
+    expense_id = insert_receipt(receipt_cursor, receipt_users)
+    stored_at = None
+    if state == "stored":
+        stored_at = date(2026, 12, 1)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        insert_attachment(
+            receipt_cursor, receipt_users.organization_id, expense_id, receipt_users["worker"],
+            ciphertext_size=None, state=state, stored_at=stored_at,
+        )
+
+
+@pytest.mark.parametrize(
+    "weaker",
+    [
+        "CASE WHEN chunk_size IS NULL OR ciphertext_size IS NULL THEN true "
+        "WHEN chunk_size >= 1 THEN ciphertext_size >= plaintext_size ELSE false END",
+        "CASE WHEN chunk_size IS NULL OR ciphertext_size IS NULL THEN true "
+        "WHEN chunk_size >= 1 THEN ciphertext_size = 8 + plaintext_size "
+        "+ 16 * ((plaintext_size + chunk_size - 1) / chunk_size) ELSE true END",
+    ],
+)
+def test_validate_raises_for_a_weaker_size_check(receipt_cursor, weaker):
+    receipt_cursor.execute(
+        "ALTER TABLE expense_attachments DROP CONSTRAINT chk_expense_attachments_ciphertext_size"
+    )
+    receipt_cursor.execute(
+        "ALTER TABLE expense_attachments ADD CONSTRAINT chk_expense_attachments_ciphertext_size "
+        "CHECK (" + weaker + ")"
+    )
+    with pytest.raises(RuntimeError):
+        v028_receipts.validate(receipt_cursor)
+
+
+def test_validate_raises_for_a_details_check_without_not_null_guards(receipt_cursor):
+    # The CHECK of the old draft: a NULL column made it pass a partial envelope
+    receipt_cursor.execute("ALTER TABLE expenses DROP CONSTRAINT chk_expenses_details_envelope")
+    receipt_cursor.execute(
+        "ALTER TABLE expenses ADD CONSTRAINT chk_expenses_details_envelope CHECK ("
+        "(details_aad_version IS NULL AND details_dek_id IS NULL "
+        "AND details_provider_id IS NULL AND details_kek_id IS NULL "
+        "AND details_kek_version IS NULL AND details_wrapped_key IS NULL "
+        "AND details_payload IS NULL) "
+        "OR (details_aad_version = 2 AND octet_length(details_dek_id) = 16 "
+        "AND char_length(details_provider_id) > 0 AND char_length(details_kek_id) > 0 "
+        "AND details_kek_version >= 1 AND octet_length(details_wrapped_key) >= 1 "
+        "AND octet_length(details_wrapped_key) <= 4096 "
+        "AND octet_length(details_payload) >= 1))"
+    )
+    with pytest.raises(RuntimeError):
+        v028_receipts.validate(receipt_cursor)

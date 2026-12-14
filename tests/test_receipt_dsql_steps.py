@@ -227,3 +227,61 @@ def test_cost_class_reconcile_accepts_the_printed_form():
     )
     reconcile = steps_by_name()["receipt_validate_chk_expenses_cost_class"].reconcile
     assert reconcile(FakeCursor([("c", printed, True)])) == RECONCILE_PRESENT
+
+
+# RECEIPT-BE-FIX-01: pg_get_constraintdef prints a CASE over several lines
+
+PRINTED_SIZE_CHECK = (
+    "CHECK (\n"
+    "CASE\n"
+    "    WHEN ((chunk_size IS NULL) OR (ciphertext_size IS NULL)) THEN true\n"
+    "    WHEN (chunk_size >= 1) THEN (ciphertext_size = ((8 + plaintext_size) + "
+    "(16 * (((plaintext_size + chunk_size) - 1) / chunk_size))))\n"
+    "    ELSE false\n"
+    "END)"
+)
+
+
+def test_a_multi_line_case_matches_the_expected_size_check():
+    from carelog.database.postgres_migrations.v028_receipts import printed_check_condition
+
+    expected = v028_receipts.CHECK_CONSTRAINTS[("expense_attachments", "chk_expense_attachments_ciphertext_size")]
+    found = normalize_check_condition(printed_check_condition(PRINTED_SIZE_CHECK))
+    assert found == normalize_check_condition(expected)
+    # Without the line breaks handled, the same text never matched
+    assert normalize_check_condition(PRINTED_SIZE_CHECK) != normalize_check_condition(expected)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        PRINTED_SIZE_CHECK.replace("ELSE false", "ELSE true"),
+        PRINTED_SIZE_CHECK.replace("(ciphertext_size = ", "(ciphertext_size >= "),
+        PRINTED_SIZE_CHECK.replace("(16 * ", "(15 * "),
+        PRINTED_SIZE_CHECK.replace("THEN true\n", "THEN false\n"),
+    ],
+)
+def test_a_changed_size_check_never_matches(changed):
+    from carelog.database.postgres_migrations.v028_receipts import printed_check_condition
+
+    expected = v028_receipts.CHECK_CONSTRAINTS[("expense_attachments", "chk_expense_attachments_ciphertext_size")]
+    assert normalize_check_condition(printed_check_condition(changed)) != normalize_check_condition(expected)
+
+
+def test_the_details_check_names_every_column_with_is_not_null():
+    # Three-valued logic: a branch without these guards is NULL for a partial
+    # envelope, and a CHECK accepts NULL
+    for condition in (
+        v028_receipts.CHECK_CONSTRAINTS[("expenses", "chk_expenses_details_envelope")],
+        dsql_receipt_steps.DETAILS_ENVELOPE_CONDITION,
+    ):
+        second_branch = condition.split(" OR ", 1)[1]
+        for column in ("details_aad_version", "details_dek_id", "details_provider_id",
+                       "details_kek_id", "details_kek_version", "details_wrapped_key",
+                       "details_payload"):
+            assert column + " IS NOT NULL" in second_branch
+    attachment = v028_receipts.CHECK_CONSTRAINTS[("expense_attachments", "chk_expense_attachments_envelope")]
+    second_branch = attachment.split(" OR ", 1)[1]
+    for column in ("ciphertext_size", "ciphertext_sha256", "chunk_size", "aad_version", "dek_id",
+                   "provider_id", "kek_id", "kek_version", "wrapped_key"):
+        assert column + " IS NOT NULL" in second_branch

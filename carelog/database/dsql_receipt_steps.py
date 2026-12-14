@@ -41,6 +41,7 @@ from carelog.database.dsql_baseline import (
     make_table_reconciler,
 )
 from carelog.database.postgres_migrate import normalize_check_condition
+from carelog.database.postgres_migrations.v028_receipts import printed_check_condition
 
 
 # Columns added to expenses: (name, type as format_type prints it, DDL type).
@@ -66,7 +67,11 @@ DETAILS_ENVELOPE_CONDITION = (
     "AND details_provider_id IS NULL AND details_kek_id IS NULL "
     "AND details_kek_version IS NULL AND details_wrapped_key IS NULL "
     "AND details_payload IS NULL) "
-    "OR (details_aad_version = 2 AND octet_length(details_dek_id) = 16 "
+    "OR (details_aad_version IS NOT NULL AND details_dek_id IS NOT NULL "
+    "AND details_provider_id IS NOT NULL AND details_kek_id IS NOT NULL "
+    "AND details_kek_version IS NOT NULL AND details_wrapped_key IS NOT NULL "
+    "AND details_payload IS NOT NULL "
+    "AND details_aad_version = 2 AND octet_length(details_dek_id) = 16 "
     "AND char_length(details_provider_id) > 0 AND char_length(details_kek_id) > 0 "
     "AND details_kek_version >= 1 AND octet_length(details_wrapped_key) >= 1 "
     "AND octet_length(details_wrapped_key) <= 4096 "
@@ -291,7 +296,7 @@ def make_check_reconciler(table, name, printed_condition, require_validated):
             definition = definition[:len(definition) - len(NOT_VALID_SUFFIX)]
         elif not validated:
             return RECONCILE_DIFFERENT
-        if normalize_check_condition(definition) != expected:
+        if normalize_check_condition(printed_check_condition(definition)) != expected:
             return RECONCILE_DIFFERENT
         if require_validated and not validated:
             return RECONCILE_ABSENT
