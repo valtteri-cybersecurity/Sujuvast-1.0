@@ -18,12 +18,19 @@ export function PublicHomePage() {
   const cards = [];
   for (const feature of publicFeatures) {
     const Icon = feature.icon;
+    let status = null;
+    if (feature.status) {
+      status = <span className="intro-feature__status">{feature.status}</span>;
+    }
     cards.push(
       <li key={feature.title} className="feature-card">
         <span className="feature-card__icon" aria-hidden="true">
           <Icon />
         </span>
-        <h3 className="feature-card__title">{feature.title}</h3>
+        <h3 className="feature-card__title">
+          {feature.title}
+          {status}
+        </h3>
         <p className="feature-card__text">{feature.text}</p>
       </li>,
     );

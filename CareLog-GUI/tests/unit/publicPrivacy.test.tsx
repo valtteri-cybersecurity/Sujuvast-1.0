@@ -78,7 +78,8 @@ describe('public privacy page (development draft)', () => {
     expect(within(cookies).getByText(/vain palvelun toiminnalle välttämättömiä evästeitä/)).toBeInTheDocument();
     expect(within(cookies).getByText(/ei tallenna tietoja selaimen tallennustilaan/)).toBeInTheDocument();
     const decisions = document.getElementById('automaattinen-paatoksenteko') as HTMLElement;
-    expect(within(decisions).getByText(/ei tee henkilöä koskevia automaattisia päätöksiä/)).toBeInTheDocument();
+    expect(within(decisions).getByText(/ei tee henkilöä koskevia 22 artiklassa tarkoitettuja automaattisia päätöksiä/)).toBeInTheDocument();
+    expect(within(decisions).getByText(/liian monien yritysten estäminen, toimivat automaattisesti/)).toBeInTheDocument();
   });
 
   it('makes no invented or absolute claim', () => {

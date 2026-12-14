@@ -41,11 +41,18 @@ describe('public home page', () => {
     const cards = within(screen.getByRole('region', { name: 'Mitä Sujuvast tarjoaa?' })).getAllByRole('listitem');
     expect(cards).toHaveLength(6);
     for (let index = 0; index < features.length; index += 1) {
-      expect(within(cards[index]).getByRole('heading', { level: 3, name: features[index][0] })).toBeInTheDocument();
+      expect(within(cards[index]).getByRole('heading', { level: 3, name: new RegExp(`^${features[index][0]}`) })).toBeInTheDocument();
       expect(within(cards[index]).getByText(features[index][1])).toBeInTheDocument();
     }
     expect(screen.getByText('Helppokäyttöinen, suomalainen, suunniteltu modernit tietoturvauhat huomioiden.')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /Kannettava tietokone/ })).toBeInTheDocument();
+  });
+
+  it('marks only the receipt storage card as not in use yet', () => {
+    renderRoute('/');
+    const marks = screen.getAllByText('Kehitteillä');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].closest('h3')).toHaveTextContent('Kuittivarasto');
   });
 
   it('makes no absolute security promise', () => {

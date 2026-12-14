@@ -14,10 +14,16 @@ export const introSteps: IntroStep[] = [
   { title: 'Katso yhteenveto', text: 'Raportit kokoavat käynnit, tunnit ja kilometrit jaksoittain ja vievät ne Exceliin.' },
 ];
 
+/** One point of a feature; status marks a point that is not in use yet. */
+export interface IntroPoint {
+  text: string;
+  status?: string;
+}
+
 export interface IntroFeature {
   icon: LucideIcon;
   title: string;
-  points: string[];
+  points: IntroPoint[];
   /** Shown when the feature is not in use yet. */
   status?: string;
 }
@@ -27,33 +33,42 @@ export const introFeatures: IntroFeature[] = [
   {
     icon: CalendarCheck,
     title: 'Käynnit',
-    points: ['Pikamerkintä tavallisiin käynteihin', 'Laaja näkymä lisätietoja varten', 'Suunnitellun käynnin voi merkitä toteutuneeksi'],
+    points: [
+      { text: 'Pikamerkintä tavallisiin käynteihin' },
+      { text: 'Laaja näkymä lisätietoja varten' },
+      { text: 'Suunnitellun käynnin voi merkitä toteutuneeksi' },
+    ],
   },
   {
     icon: CalendarDays,
     title: 'Viikkosuunnitelma',
-    points: ['Viikko-, kuukausi- ja vuosinäkymä', 'Haku asiakkaan, palvelun ja ajan mukaan', 'Käynnin muokkaus ja peruminen kalenterista'],
+    points: [
+      { text: 'Viikko-, kuukausi- ja vuosinäkymä' },
+      { text: 'Haku asiakkaan, palvelun ja ajan mukaan' },
+      { text: 'Käynnin muokkaus ja peruminen kalenterista' },
+    ],
   },
   {
     icon: Users,
     title: 'Asiakkaat',
-    points: ['Asiakas tunnistetaan kutsumanimellä', 'Arkistoitu asiakas säilyy historiassa'],
+    // The nickname model is built but closed until the alias gate (X3) opens.
+    points: [{ text: 'Asiakas tunnistetaan kutsumanimellä', status: 'Kehitteillä' }, { text: 'Arkistoitu asiakas säilyy historiassa' }],
   },
   {
     icon: CarFront,
     title: 'Reitit ja kilometrit',
-    points: ['Asiakaskohtaiset vakioreitit', 'Kilometrit tallentuvat käynnin yhteyteen'],
+    points: [{ text: 'Asiakaskohtaiset vakioreitit' }, { text: 'Kilometrit tallentuvat käynnin yhteyteen' }],
   },
   {
     icon: ReceiptText,
     title: 'Kuittivarasto',
-    points: ['Kuitit asiakkaan ja käynnin yhteyteen', 'Haku ajan ja asiakkaan mukaan'],
+    points: [{ text: 'Kuitit asiakkaan ja käynnin yhteyteen' }, { text: 'Haku ajan ja asiakkaan mukaan' }],
     status: 'Kehitteillä',
   },
   {
     icon: ChartColumn,
     title: 'Raportit',
-    points: ['Yhteenvedot viikoittain, kuukausittain ja vuosittain', 'Vienti Exceliin'],
+    points: [{ text: 'Yhteenvedot viikoittain, kuukausittain ja vuosittain' }, { text: 'Vienti Exceliin' }],
   },
 ];
 

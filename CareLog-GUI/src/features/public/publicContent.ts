@@ -5,6 +5,8 @@ export interface PublicFeature {
   icon: LucideIcon;
   title: string;
   text: string;
+  /** Shown when the feature is not in use yet. */
+  status?: string;
 }
 
 /** The six features of the public home page, in the order of the approved mockup. */
@@ -13,7 +15,7 @@ export const publicFeatures: PublicFeature[] = [
   { icon: CalendarDays, title: 'Viikkosuunnitelma', text: 'Näe viikon kokonaisuus yhdellä silmäyksellä.' },
   { icon: Users, title: 'Asiakkaat', text: 'Pidä asiakastiedot hyvässä järjestyksessä.' },
   { icon: CarFront, title: 'Reitit ja kilometrit', text: 'Seuraa matkoja ja ajokilometrejä vaivattomasti.' },
-  { icon: ReceiptText, title: 'Kuittivarasto', text: 'Tallenna kuitit ja löydä ne asiakaskohtaisesti.' },
+  { icon: ReceiptText, title: 'Kuittivarasto', text: 'Tallenna kuitit ja löydä ne asiakaskohtaisesti.', status: 'Kehitteillä' },
   { icon: ChartColumn, title: 'Raportit', text: 'Muodosta yhteenvetoja ja vie tiedot eteenpäin.' },
 ];
 

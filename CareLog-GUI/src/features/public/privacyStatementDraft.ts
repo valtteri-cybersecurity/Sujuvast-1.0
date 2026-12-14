@@ -39,8 +39,11 @@ export const privacySections: PrivacySection[] = [
   {
     id: 'automaattinen-paatoksenteko',
     title: 'Automaattinen päätöksenteko ja profilointi',
-    // [VERIFY] A: no automated decision-making or profiling in the code.
-    paragraphs: ['Sujuvast ei tee henkilöä koskevia automaattisia päätöksiä eikä profiloi henkilöitä.'],
+    // Verified by A (GUI-PUBLIC-03A review): no decision under Article 22 and no profiling; the
+    // sign-in rate limits and lockouts are automatic and are named for transparency.
+    paragraphs: [
+      'Sujuvast ei tee henkilöä koskevia 22 artiklassa tarkoitettuja automaattisia päätöksiä eikä profiloi henkilöitä. Kirjautumisen tietoturvarajoitukset, kuten liian monien yritysten estäminen, toimivat automaattisesti.',
+    ],
   },
   { id: 'oikeudet', title: 'Rekisteröidyn oikeudet', paragraphs: [] },
   { id: 'oikeuksien-kayttaminen', title: 'Oikeuksien käyttäminen', paragraphs: [] },

@@ -30,11 +30,14 @@ describe('public introduction page', () => {
     expect(within(screen.getByRole('main')).getByRole('link', { name: 'Kirjaudu sisään' })).toHaveAttribute('href', '/kirjaudu');
   });
 
-  it('marks only the receipt storage as not in use yet', () => {
+  it('marks the receipt storage and the nickname model as not in use yet', () => {
     renderRoute('/esittely');
     const marks = screen.getAllByText('Kehitteillä');
-    expect(marks).toHaveLength(1);
-    expect(marks[0].closest('h3')).toHaveTextContent('Kuittivarasto');
+    expect(marks).toHaveLength(2);
+    expect(marks[0].closest('li')).toHaveTextContent('Asiakas tunnistetaan kutsumanimellä');
+    expect(marks[1].closest('h3')).toHaveTextContent('Kuittivarasto');
+    // The archive is in use and has no mark.
+    expect(screen.getByText('Arkistoitu asiakas säilyy historiassa').querySelector('.intro-feature__status')).toBeNull();
   });
 
   it('keeps the security section as a placeholder with its anchor', () => {

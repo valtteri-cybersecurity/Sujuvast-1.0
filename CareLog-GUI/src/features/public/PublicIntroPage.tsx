@@ -46,10 +46,17 @@ export function PublicIntroPage() {
     const Icon = feature.icon;
     const points = [];
     for (const point of feature.points) {
+      let pointStatus = null;
+      if (point.status) {
+        pointStatus = <span className="intro-feature__status">{point.status}</span>;
+      }
       points.push(
-        <li key={point}>
+        <li key={point.text}>
           <Check aria-hidden="true" />
-          {point}
+          <span>
+            {point.text}
+            {pointStatus}
+          </span>
         </li>,
       );
     }
