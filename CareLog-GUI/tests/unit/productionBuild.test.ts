@@ -4,91 +4,59 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+// APP-INT-01B: the production build now holds the pages after sign-in with the HTTP gateways.
+// Their labels, placeholders and the texts a page shows only for a preview gateway are part of
+// the components, so only demo data and preview-only controls stay in this list; every string of
+// the mock modules is also checked below.
 const demoMarkers = [
+  'Kehitysesikatselu: Siirry etusivulle',
   'Hilma Virtanen',
   'Esimerkkiasiakas',
   'Kauppa-asiointi',
   'Tavaroiden kotiinkanto',
   'Tiistai 21. tammikuuta',
-  'Tämän viikon yhteenveto',
-  'Suunnitellut käynnit',
   '6 h 45 min',
-  'Kehitysesikatselu',
   'dev-preview-button',
-  'Pikamerkintä',
-  'Alanavigaatio',
-  'luo-kaynti',
   'Asennustyö',
-  'Tallenna käynti',
   'Konsultointi',
-  'Laajanäkymä',
-  'Hilman lähikauppa',
   'Aamukierros',
   'Esimerkkiapteekki',
-  'Lisää uusi kohde',
-  'Oma nimi kohteelle',
-  'Lisää välikohde',
-  'Paluu lähtöpaikkaan',
-  'Esimerkkietäisyydet',
-  'Manuaalinen reitti',
-  'Kirjaa matka',
-  'Matka kirjattiin',
-  'Täytä manuaalisesti',
-  'Asiointikohde',
-  'Esikatselu: esimerkkitulokset',
-  'Google Maps ei ole vielä käytössä',
-  'Tallenna vakioreitiksi',
   // GUI-04: the visits calendar, the search and their preview data.
   'Pankkiasiointi',
-  'Viikolle suunnitellut',
-  'Hakutulokset',
-  'Lisäkuluja ei vielä tallenneta',
-  'Merkitse toteutuneeksi',
-  'Valitse käynti',
-  'Kuvaa kuitti',
-  'Kuittia ei vielä tallenneta',
-  'Lisää matkaosuus',
   // GUI-05/06: the client and service views and their preview data.
   'Ylläpitotyö',
   'Laitteiden ja tarvikkeiden asennus',
   'asiakas2@example.com',
   '040 000 0001',
-  'Uusi asiakas',
-  'Hae asiakasta',
   'Arkistoi asiakas',
-  'Uusi palvelu',
-  'Hae palvelua',
-  'Arkistoi palvelu',
   'Tallennetut reitit',
-  'Palauta aktiiviseksi',
   // The client views of both profiles and the alias preview data.
-  'Kutsumanimi',
   'Sukunimi',
   'Pikku Pihlaja',
   // GUI-07B: the route register and its preview routes and places.
-  'Reittien välilehdet',
-  'Uusi asiakasreitti',
-  'Uusi oma reitti',
-  'Uusi asiointikohde',
   'Hilman pankkiasiointi',
   'Tarvikkeiden hankinta',
   'Koti–Pankki',
   'Esimerkkipankki',
-  'Esimerkkihakutulos',
-  'Sisällytä paluumatka',
-  'Tallenna reitti',
   // GUI-08: the report view and its synthetic preview figures.
-  'Laskennallinen palvelutulo',
-  'Palvelutulo − kulut',
-  'Raportin jakso',
-  'Vie Exceliin',
-  'Esikatselu: luvut ovat synteettistä esimerkkidataa',
-  'Kuukausittain',
 ];
+
+// The pages after sign-in and their sign-in steps are in the production build.
+const productionPageMarkers = [
+  'Vahvistuskoodi',
+  'Valitse organisaatio',
+  'Tallenna käynti',
+  'Kutsumanimi',
+  'Hae palvelua',
+  'Tallenna reitti',
+  'Vie Exceliin',
+];
+
 
 const textExtensions = ['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt'];
 const maximumImageBytes = 600 * 1024;
-const maximumBundleBytes = 2400 * 1000;
+// APP-INT-01B: raised from 2400 kB, as the build now ships the pages after sign-in and their images.
+const maximumBundleBytes = 2800 * 1000;
 
 let outputDirectory = '';
 
@@ -147,6 +115,37 @@ describe('production build', () => {
     expect(content).toContain('Kirjaudu sisään');
     for (const marker of demoMarkers) {
       expect(content).not.toContain(marker);
+    }
+  });
+
+  it('contains the pages after sign-in', () => {
+    const content = readTextFiles(outputDirectory);
+    for (const marker of productionPageMarkers) {
+      expect(content).toContain(marker);
+    }
+  });
+
+  it('contains no string of the mock modules that only the mocks use', () => {
+    const mockDirectory = path.resolve('src/mocks');
+    let otherSource = '';
+    for (const file of listFiles(path.resolve('src'))) {
+      if (!file.startsWith(mockDirectory) && (file.endsWith('.ts') || file.endsWith('.tsx'))) {
+        otherSource += readFileSync(file, 'utf8');
+      }
+    }
+    const mockOnly: string[] = [];
+    for (const file of listFiles(mockDirectory)) {
+      const source = readFileSync(file, 'utf8');
+      for (const match of source.matchAll(/'([^'\\\n]{6,})'/g)) {
+        if (!otherSource.includes(match[1])) {
+          mockOnly.push(match[1]);
+        }
+      }
+    }
+    expect(mockOnly.length).toBeGreaterThan(100);
+    const content = readTextFiles(outputDirectory);
+    for (const literal of mockOnly) {
+      expect(content).not.toContain(literal);
     }
   });
 

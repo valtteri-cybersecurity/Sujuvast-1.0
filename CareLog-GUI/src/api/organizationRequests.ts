@@ -3,20 +3,10 @@
 import { VisitGatewayError } from '../features/visits/visitGateway';
 import type { VisitErrorKind } from '../features/visits/visitGateway';
 import { ApiError, apiClient, apiDownload } from './client';
+import { ensureCsrfToken } from './csrf';
 
-const CSRF_COOKIE_NAME = '__Host-carelog_csrf';
 // The largest id the backend accepts in a path.
 const MAXIMUM_ID = 2147483647;
-
-function readCookie(name: string): string {
-  for (const part of document.cookie.split(';')) {
-    const cookie = part.trim();
-    if (cookie.startsWith(`${name}=`)) {
-      return cookie.slice(name.length + 1);
-    }
-  }
-  return '';
-}
 
 export function errorKind(error: unknown, isWrite: boolean): VisitErrorKind {
   if (error instanceof ApiError) {
@@ -93,13 +83,6 @@ export function createOrganizationRequests(organizationId: number): Organization
     throw new Error('Virheellinen organisaatio.');
   }
   const headers = { 'X-Organization-Id': String(organizationId) };
-
-  async function ensureCsrfToken(): Promise<string> {
-    if (!readCookie(CSRF_COOKIE_NAME)) {
-      await apiClient<void>('/v1/auth/csrf');
-    }
-    return readCookie(CSRF_COOKIE_NAME);
-  }
 
   return {
     headers,

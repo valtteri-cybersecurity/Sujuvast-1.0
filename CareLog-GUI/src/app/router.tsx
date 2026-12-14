@@ -21,7 +21,17 @@ import { previewAliasClientGateway } from '../mocks/aliasFixtures';
 import { previewHomeGateway } from '../mocks/homeData';
 import { previewReportGateway } from '../mocks/reportPreview';
 import { isBusinessPreviewEnabled } from './clientProfile';
-import { isDevPreviewEnabled } from './env';
+import { isBackendMode, isDevPreviewEnabled } from './env';
+import {
+  CalendarRoute,
+  ClientsRoute,
+  HomeRoute,
+  ReportsRoute,
+  RoutesRoute,
+  ServicesRoute,
+  SessionLayout,
+  VisitRoute,
+} from './session/SessionPages';
 
 function HomeAccess() {
   if (!isDevPreviewEnabled()) {
@@ -34,6 +44,9 @@ function HomeAccess() {
 // The static check lets the production build drop the preview pages and their demo data.
 function renderPreviewRoutes() {
   if (import.meta.env.PROD) {
+    return null;
+  }
+  if (isBackendMode()) {
     return null;
   }
 
@@ -60,6 +73,25 @@ function renderPreviewRoutes() {
   );
 }
 
+// The pages of a signed-in session with the HTTP gateways: always in production, and in
+// development only when the real backend is asked for.
+function renderBusinessRoutes() {
+  if (!isBackendMode()) {
+    return null;
+  }
+  return (
+    <Route element={<SessionLayout />}>
+      <Route path="/etusivu" element={<HomeRoute />} />
+      <Route path="/luo-kaynti" element={<VisitRoute />} />
+      <Route path="/kaynnit" element={<CalendarRoute />} />
+      <Route path="/asiakkaat/*" element={<ClientsRoute />} />
+      <Route path="/palvelut/*" element={<ServicesRoute />} />
+      <Route path="/reitit/*" element={<RoutesRoute />} />
+      <Route path="/raportit" element={<ReportsRoute />} />
+    </Route>
+  );
+}
+
 export function AppRoutes() {
   return (
     <Routes>
@@ -68,6 +100,7 @@ export function AppRoutes() {
         <Route path="/kirjaudu" element={<LoginPage />} />
       </Route>
       {renderPreviewRoutes()}
+      {renderBusinessRoutes()}
       <Route path="*" element={<Navigate to="/kirjaudu" replace />} />
     </Routes>
   );

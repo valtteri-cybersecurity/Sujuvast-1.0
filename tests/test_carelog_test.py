@@ -660,3 +660,19 @@ def test_the_dsql_live_c_worktree_has_its_own_test_server():
         if name != "dsql-live-c":
             assert carelog_test.ENVIRONMENTS[name]["port"] != 5438
             assert carelog_test.ENVIRONMENTS[name]["worktree"] != "CareLog-DSQL-LIVE-C"
+
+
+def test_the_app_int_worktree_has_its_own_test_server(tmp_path):
+    # APP-INT-01B: the integration worktree runs its PostgreSQL tests on its
+    # own disposable server on 5439; no other worktree shares the port.
+    root = tmp_path / "CareLog-APP-INT"
+    root.mkdir()
+
+    assert carelog_test.worktree_environment(root) == "app-int"
+    environment = carelog_test.ENVIRONMENTS["app-int"]
+    assert environment["port"] == 5439
+    assert environment["container"] == "carelog-postgres-app-int"
+    for name in carelog_test.ENVIRONMENTS:
+        if name != "app-int":
+            assert carelog_test.ENVIRONMENTS[name]["port"] != 5439
+            assert carelog_test.ENVIRONMENTS[name]["worktree"] != "CareLog-APP-INT"

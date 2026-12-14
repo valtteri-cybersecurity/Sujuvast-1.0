@@ -7,6 +7,7 @@ lives in `devtools/carelog_test.py`, an operator tool outside the tests:
 |---|---|---|---|
 | alias | CareLog-ALIAS-01 | carelog-postgres-alias | 5434 |
 | security | CareLog-DSQL-A | carelog-postgres-security | 5435 |
+| app-int | CareLog-APP-INT | carelog-postgres-app-int | 5439 |
 
 Port 5433 is the real CareLog database and is never used by the tests.
 

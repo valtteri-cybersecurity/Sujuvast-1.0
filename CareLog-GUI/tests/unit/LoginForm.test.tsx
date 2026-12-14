@@ -1,7 +1,46 @@
-import { render, screen } from '@testing-library/react';
+import { render as renderLibrary, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import type { ReactElement } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import type { AuthApi } from '../../src/api/authApi';
 import { LoginForm } from '../../src/features/auth/LoginForm';
+import type { AuthServiceResult } from '../../src/types/auth';
+
+const unavailable: AuthServiceResult = {
+  status: 'unavailable',
+  message: 'Kirjautumispalvelu ei ole juuri nyt tavoitettavissa. Yritä myöhemmin uudelleen.',
+};
+const rejected: AuthServiceResult = {
+  status: 'rejected',
+  message: 'Kirjautuminen epäonnistui. Tarkista tiedot ja yritä uudelleen.',
+};
+
+function fakeApi(overrides: Partial<AuthApi> = {}): AuthApi {
+  return {
+    signIn: vi.fn(async () => unavailable),
+    verifyMfa: vi.fn(async () => unavailable),
+    hasSession: vi.fn(async () => false),
+    listOrganizations: vi.fn(async () => []),
+    signOut: vi.fn(async () => 'signed-out' as const),
+    ...overrides,
+  };
+}
+
+function render(element: ReactElement) {
+  return renderInRouter(element);
+}
+
+function renderInRouter(element: ReactElement) {
+  return renderLibrary(
+    <MemoryRouter initialEntries={['/kirjaudu']}>
+      <Routes>
+        <Route path="/kirjaudu" element={element} />
+        <Route path="/etusivu" element={<h1>Etusivu</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
 
 describe('LoginForm', () => {
   it('shows Finnish required validation messages', async () => {
@@ -33,13 +72,13 @@ describe('LoginForm', () => {
 
   it('reports the unavailable service without storing credentials', async () => {
     const user = userEvent.setup();
-    render(<LoginForm />);
+    render(<LoginForm api={fakeApi()} />);
 
     await user.type(screen.getByLabelText('Sähköposti tai käyttäjätunnus'), 'testaaja');
     await user.type(screen.getByLabelText('Salasana'), 'synteettinen-salasana');
     await user.click(screen.getByRole('button', { name: 'Kirjaudu sisään' }));
 
-    expect(await screen.findByText('Kirjautumispalvelu ei ole vielä yhdistetty taustajärjestelmään.')).toBeInTheDocument();
+    expect(await screen.findByText(unavailable.message)).toBeInTheDocument();
     expect(screen.getByLabelText('Salasana')).toHaveValue('');
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
@@ -54,5 +93,61 @@ describe('LoginForm', () => {
 
     await user.click(screen.getByRole('button', { name: 'Unohditko salasanan?' }));
     expect(screen.getByRole('status')).toHaveTextContent('Salasanan palautus otetaan käyttöön tulevassa vaiheessa.');
+  });
+
+  it('asks for the one-time code after the password and signs in with it', async () => {
+    const user = userEvent.setup();
+    const api = fakeApi({
+      signIn: vi.fn(async () => ({ status: 'mfa-required' as const, message: '' })),
+      verifyMfa: vi.fn(async () => ({ status: 'authenticated' as const, message: '' })),
+    });
+    render(<LoginForm api={api} />);
+
+    await user.type(screen.getByLabelText('Sähköposti tai käyttäjätunnus'), 'testaaja@example.com');
+    await user.type(screen.getByLabelText('Salasana'), 'synteettinen-salasana');
+    await user.click(screen.getByRole('button', { name: 'Kirjaudu sisään' }));
+
+    expect(api.signIn).toHaveBeenCalledWith({ identifier: 'testaaja@example.com', password: 'synteettinen-salasana' });
+    const code = await screen.findByLabelText('Vahvistuskoodi');
+    expect(screen.queryByLabelText('Salasana')).not.toBeInTheDocument();
+
+    await user.type(code, '12345');
+    await user.click(screen.getByRole('button', { name: 'Vahvista' }));
+    expect(screen.getByText('Syötä kuusinumeroinen koodi.')).toBeInTheDocument();
+    expect(api.verifyMfa).not.toHaveBeenCalled();
+
+    await user.type(code, '6');
+    await user.click(screen.getByRole('button', { name: 'Vahvista' }));
+    expect(api.verifyMfa).toHaveBeenCalledWith('123456');
+    expect(await screen.findByRole('heading', { name: 'Etusivu' })).toBeInTheDocument();
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it('shows one message for every refusal and keeps the code step', async () => {
+    const user = userEvent.setup();
+    const api = fakeApi({
+      signIn: vi.fn(async () => rejected),
+    });
+    render(<LoginForm api={api} />);
+
+    await user.type(screen.getByLabelText('Sähköposti tai käyttäjätunnus'), 'testaaja');
+    await user.type(screen.getByLabelText('Salasana'), 'väärä-salasana');
+    await user.click(screen.getByRole('button', { name: 'Kirjaudu sisään' }));
+    expect(await screen.findByText(rejected.message)).toBeInTheDocument();
+    expect(screen.getByLabelText('Salasana')).toHaveValue('');
+
+    api.signIn = vi.fn(async () => ({ status: 'mfa-required' as const, message: '' }));
+    api.verifyMfa = vi.fn(async () => rejected);
+    await user.type(screen.getByLabelText('Salasana'), 'oikea-salasana');
+    await user.click(screen.getByRole('button', { name: 'Kirjaudu sisään' }));
+    await user.type(await screen.findByLabelText('Vahvistuskoodi'), '000000');
+    await user.click(screen.getByRole('button', { name: 'Vahvista' }));
+
+    expect(await screen.findByText(rejected.message)).toBeInTheDocument();
+    expect(screen.getByLabelText('Vahvistuskoodi')).toHaveValue('');
+
+    await user.click(screen.getByRole('button', { name: 'Takaisin' }));
+    expect(screen.getByLabelText('Salasana')).toBeInTheDocument();
   });
 });

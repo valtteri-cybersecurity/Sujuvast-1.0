@@ -1,7 +1,10 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowRight, ChevronRight, KeyRound, LogIn, Mail, UserRound } from 'lucide-react';
-import { authApi } from '../../api/authApi';
+import { useNavigate } from 'react-router-dom';
+import { authApi as defaultAuthApi, isMfaCode } from '../../api/authApi';
+import type { AuthApi } from '../../api/authApi';
+import { useSession } from '../../app/session/sessionState';
 import { Button } from '../../components/Button';
 import { FormField } from '../../components/FormField';
 import { PasswordInput } from '../../components/PasswordInput';
@@ -10,13 +13,26 @@ import { TextInput } from '../../components/TextInput';
 import type { LoginValidationErrors } from '../../types/auth';
 import { validateLogin } from './validation';
 
-export function LoginForm() {
+const UNAVAILABLE = 'Kirjautumispalvelu ei ole juuri nyt tavoitettavissa. Yritä myöhemmin uudelleen.';
+const CODE_FORMAT = 'Syötä kuusinumeroinen koodi.';
+
+interface LoginFormProps {
+  api?: AuthApi;
+}
+
+export function LoginForm({ api = defaultAuthApi }: LoginFormProps) {
+  const navigate = useNavigate();
+  const session = useSession();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(false);
   const [errors, setErrors] = useState<LoginValidationErrors>({});
   const [notice, setNotice] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // The second step: the password was accepted and the server asks for the one-time code.
+  const [step, setStep] = useState<'password' | 'code'>('password');
+  const [code, setCode] = useState('');
+  const [codeError, setCodeError] = useState('');
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -29,14 +45,59 @@ export function LoginForm() {
 
     setIsSubmitting(true);
     try {
-      const result = await authApi.signIn({ identifier: identifier.trim(), password });
-      setNotice(result.message);
+      const result = await api.signIn({ identifier: identifier.trim(), password });
       setPassword('');
+      if (result.status === 'mfa-required') {
+        setStep('code');
+        setCode('');
+        setCodeError('');
+        return;
+      }
+      setNotice(result.message);
     } catch {
-      setNotice('Kirjautumispalvelu ei ole juuri nyt tavoitettavissa. Yritä myöhemmin uudelleen.');
+      setPassword('');
+      setNotice(UNAVAILABLE);
     } finally {
       setIsSubmitting(false);
     }
+  }
+
+  async function handleCodeSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setNotice('');
+    const trimmed = code.trim();
+    if (!isMfaCode(trimmed)) {
+      setCodeError(CODE_FORMAT);
+      return;
+    }
+    setCodeError('');
+
+    setIsSubmitting(true);
+    try {
+      const result = await api.verifyMfa(trimmed);
+      setCode('');
+      if (result.status !== 'authenticated') {
+        setNotice(result.message);
+        return;
+      }
+      // The pages read the session and its organizations from the server.
+      if (session) {
+        await session.refresh();
+      }
+      navigate('/etusivu', { replace: true });
+    } catch {
+      setCode('');
+      setNotice(UNAVAILABLE);
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  function restart() {
+    setStep('password');
+    setCode('');
+    setCodeError('');
+    setNotice('');
   }
 
   let identifierErrorId;
@@ -54,6 +115,52 @@ export function LoginForm() {
   let statusMessage = null;
   if (notice) {
     statusMessage = <StatusBanner message={notice} onDismiss={() => setNotice('')} />;
+  }
+
+  if (step === 'code') {
+    let codeErrorId;
+    if (codeError) {
+      codeErrorId = 'login-code-error';
+    }
+    let codeLabel = 'Vahvista';
+    if (isSubmitting) {
+      codeLabel = 'Tarkistetaan…';
+    }
+    return (
+      <form className="login-form" onSubmit={handleCodeSubmit} noValidate>
+        <FormField id="login-code" label="Vahvistuskoodi" error={codeError}>
+          <TextInput
+            id="login-code"
+            name="code"
+            icon={KeyRound}
+            value={code}
+            onChange={(event) => setCode(event.target.value)}
+            placeholder="123456"
+            autoComplete="one-time-code"
+            inputMode="numeric"
+            maxLength={6}
+            invalid={Boolean(codeError)}
+            describedBy={codeErrorId}
+          />
+        </FormField>
+
+        <Button
+          type="submit"
+          icon={LogIn}
+          trailingIcon={ArrowRight}
+          fullWidth
+          disabled={isSubmitting}
+          className="login-form__submit"
+        >
+          {codeLabel}
+        </Button>
+        <Button type="button" variant="utility" fullWidth disabled={isSubmitting} onClick={restart}>
+          Takaisin
+        </Button>
+
+        {statusMessage}
+      </form>
+    );
   }
 
   return (
