@@ -292,7 +292,7 @@
 
   .login-profile__title {
     margin-bottom: 6px;
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-md);
     line-height: 1.25;
   }
 
@@ -496,7 +496,13 @@
   }
 
   .login-card__mobile-heading-image {
-    width: min(46%, 180px);
+    width: min(40%, 160px);
+  }
+
+  /* The 18 px profile texts need height; the form gives a few pixels back. */
+  .login-form {
+    gap: 8px;
+    margin-top: 8px;
   }
 
   .login-profile {
@@ -508,7 +514,9 @@
   }
 
   .login-profile__option {
-    min-height: 44px;
+    min-height: 48px;
+    padding-top: 2px;
+    padding-bottom: 2px;
   }
 
   .auth-page__lily {

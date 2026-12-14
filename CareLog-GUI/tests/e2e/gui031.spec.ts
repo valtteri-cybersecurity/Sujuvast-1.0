@@ -80,6 +80,14 @@ test('login fields and button are visible without scrolling', async ({ page }) =
     }
     await expectNoHorizontalOverflow(page);
     await expectTouchTargets(page, '.login-form button:visible, .text-input-shell:visible');
+    // Senior friendly profile choice: texts at least 18 px, cards at least 48 px high.
+    for (const text of await page.locator('.login-profile__title, .login-profile__name, .login-profile__note').all()) {
+      const size = await text.evaluate((element) => parseFloat(window.getComputedStyle(element).fontSize));
+      expect(size, `${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(18);
+    }
+    for (const card of await page.locator('.login-profile__option').all()) {
+      expect((await box(card)).height, `${viewport.width}x${viewport.height}`).toBeGreaterThanOrEqual(48);
+    }
     await expect(page.getByRole('navigation', { name: 'Alanavigaatio' })).toHaveCount(0);
   }
 });
