@@ -135,6 +135,14 @@ test('unavailable actions provide visible Finnish feedback', async ({ page }) =>
   await expect(page.getByRole('status')).toContainText(
     "Toiminto 'Asetukset' otetaan käyttöön seuraavassa kehitysvaiheessa.",
   );
+  // The feedback is brought into view, also on a phone where the menu offers the action.
+  await expect(page.getByRole('status')).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/etusivu');
+  await page.getByRole('button', { name: 'Avaa valikko' }).click();
+  await page.getByRole('dialog', { name: 'Päävalikko' }).getByRole('button', { name: 'Asetukset' }).click();
+  await expect(page.getByRole('status')).toContainText("Toiminto 'Asetukset' otetaan käyttöön");
+  await expect(page.getByRole('status')).toBeInViewport();
 });
 
 test('capture approved desktop and mobile views', async ({ page }) => {
