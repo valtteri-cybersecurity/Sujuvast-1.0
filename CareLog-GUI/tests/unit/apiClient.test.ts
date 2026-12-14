@@ -71,6 +71,31 @@ describe('API client', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('refuses dot segments and backslashes, also percent-encoded (L-B3)', async () => {
+    const fetchMock = vi.fn(async () => new Response('[]', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const refused = [
+      '/v1/../admin',
+      '/v1/./services',
+      '/v1/services/..',
+      '/v1/%2e%2e/admin',
+      '/v1/%2E%2E/admin',
+      '/v1/.%2e/admin',
+      '/v1\\..\\admin',
+      '/v1/%5c..%5cadmin',
+      '/v1/%5Cadmin',
+    ];
+    for (const path of refused) {
+      await expect(apiClient(path)).rejects.toThrow();
+      await expect(apiDownload(path)).rejects.toThrow();
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // A dot inside a segment and any query stay allowed.
+    await apiClient('/v1/reports/export.xlsx?start_date=2026-12-01&q=..');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('reports an ended session on a 401 of a business request only', async () => {
     const listener = vi.fn();
     const stop = onUnauthorized(listener);

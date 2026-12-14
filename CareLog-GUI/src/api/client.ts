@@ -48,9 +48,29 @@ function notifyUnauthorized(path: string) {
   }
 }
 
+const PATH_ERROR = 'API-polun on alettava kauttaviivalla.';
+
+/**
+ * The path must stay under /api: it starts with one slash, and its path part has no dot segment,
+ * no backslash and no percent-encoded dot or backslash (L-B3). The query is not checked here.
+ */
 function checkPath(path: string) {
   if (!path.startsWith('/') || path.startsWith('//')) {
-    throw new Error('API-polun on alettava kauttaviivalla.');
+    throw new Error(PATH_ERROR);
+  }
+  let pathPart = path;
+  const queryStart = path.indexOf('?');
+  if (queryStart >= 0) {
+    pathPart = path.slice(0, queryStart);
+  }
+  const lowered = pathPart.toLowerCase();
+  if (lowered.includes('\\') || lowered.includes('%5c') || lowered.includes('%2e')) {
+    throw new Error(PATH_ERROR);
+  }
+  for (const segment of pathPart.split('/')) {
+    if (segment === '.' || segment === '..') {
+      throw new Error(PATH_ERROR);
+    }
   }
 }
 

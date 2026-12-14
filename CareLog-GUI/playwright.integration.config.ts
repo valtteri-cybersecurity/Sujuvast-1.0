@@ -13,13 +13,18 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4174',
     viewport: { width: 1440, height: 1024 },
-    trace: 'retain-on-failure',
+    // I-B4: a trace holds the sign-in details and the cookies of the run. Use only a synthetic
+    // account of the app-int test database, never a real one, and never attach run files to a
+    // report. Traces are off; turn one on locally only to debug a failure.
+    trace: 'off',
     screenshot: 'only-on-failure',
   },
   webServer: {
     command: 'npm run build && npx vite preview --host 127.0.0.1 --port 4174 --strictPort',
     url: 'http://127.0.0.1:4174/kirjaudu',
     reuseExistingServer: false,
+    // L-B2: vite preview forwards /api only for this run, and only to a loopback backend.
+    env: { CARELOG_INTEGRATION_PROXY: '1' },
     timeout: 180000,
   },
 });

@@ -101,10 +101,36 @@ describe('pages of a signed-in session', () => {
     }
   });
 
-  it('says so when the person has no organization', async () => {
+  it('says so when the person has no organization, and lets them sign out (I-B5)', async () => {
+    const user = userEvent.setup();
     stubBackend();
-    renderApp(fakeApi([]));
+    const api = fakeApi([]);
+    api.signOut = vi.fn().mockResolvedValueOnce('failed').mockResolvedValue('signed-out');
+    renderApp(api);
     expect(await screen.findByText('Tunnuksellasi ei ole käytössä olevaa organisaatiota.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Kirjaudu ulos' }));
+    expect(await screen.findByText('Uloskirjautuminen ei onnistunut. Yritä uudelleen.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Kirjaudu ulos' }));
+    expect(await screen.findByRole('heading', { name: 'Tervetuloa!' })).toBeInTheDocument();
+    expect(api.signOut).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets the person sign out when the session cannot be read or no organization is chosen (I-B5)', async () => {
+    const user = userEvent.setup();
+    stubBackend();
+    const api = fakeApi([first, second]);
+    renderApp(api);
+    await screen.findByRole('list', { name: 'Valitse organisaatio' });
+    expect(screen.getByRole('button', { name: 'Kirjaudu ulos' })).toBeInTheDocument();
+
+    const failing = fakeApi([first]);
+    failing.hasSession = vi.fn().mockRejectedValue(new Error('503'));
+    renderApp(failing);
+    await screen.findByRole('button', { name: 'Yritä uudelleen' });
+    await user.click(screen.getAllByRole('button', { name: 'Kirjaudu ulos' })[1]);
+    expect(failing.signOut).toHaveBeenCalledTimes(1);
   });
 
   it('offers a retry when the session cannot be read', async () => {

@@ -1,5 +1,6 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
+import { devServerProxy, previewProxy } from './apiProxy';
 
 // Newer Node.js versions define their own Web Storage globals, which hide the jsdom ones.
 // Older versions have no such global and may reject the flag, so add it only when needed.
@@ -8,31 +9,17 @@ if (Object.getOwnPropertyDescriptor(globalThis, 'localStorage')) {
   testWorkerArgs.push('--no-experimental-webstorage');
 }
 
-// The local backend for development and the integration tests. The app calls /api/v1/...; the
-// backend serves /v1/..., so the prefix is removed on the way. CARELOG_API_TARGET may name another
-// local backend; the default is the loopback address.
-const API_PREFIX = '/api';
-let apiTarget = 'http://127.0.0.1:8000';
-if (process.env.CARELOG_API_TARGET) {
-  apiTarget = process.env.CARELOG_API_TARGET;
-}
-const apiProxy = {
-  [API_PREFIX]: {
-    target: apiTarget,
-    rewrite: (path: string) => path.slice(API_PREFIX.length),
-  },
-};
-
 export default defineConfig({
   plugins: [react()],
   server: {
     host: '127.0.0.1',
     port: 5173,
-    proxy: apiProxy,
+    // The app calls /api/v1/...; the local backend serves /v1/... (see apiProxy.ts).
+    proxy: devServerProxy(process.env),
   },
   preview: {
     host: '127.0.0.1',
-    proxy: apiProxy,
+    proxy: previewProxy(process.env),
   },
   test: {
     environment: 'jsdom',
