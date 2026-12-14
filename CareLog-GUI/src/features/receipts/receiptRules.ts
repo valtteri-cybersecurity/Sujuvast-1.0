@@ -99,10 +99,10 @@ export function formatEuros(amount: string): string {
     grouped = whole[index] + grouped;
     count += 1;
     if (count % 3 === 0 && index > 0) {
-      grouped = ' ' + grouped;
+      grouped = '\u00a0' + grouped;
     }
   }
-  return `${grouped},${fraction.padEnd(2, '0').slice(0, 2)} €`;
+  return `${grouped},${fraction.padEnd(2, '0').slice(0, 2)}\u00a0€`;
 }
 
 /** "2026-12-01" -> "1.12.2026" */

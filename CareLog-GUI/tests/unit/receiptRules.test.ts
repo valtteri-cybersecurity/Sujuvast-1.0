@@ -26,8 +26,8 @@ describe('receipt amounts', () => {
   });
 
   it('formats euros and days the Finnish way', () => {
-    expect(formatEuros('12.50')).toBe('12,50 €');
-    expect(formatEuros('1234567.00')).toBe('1 234 567,00 €');
+    expect(formatEuros('12.50')).toBe('12,50\u00a0€');
+    expect(formatEuros('1234567.00')).toBe('1\u00a0234\u00a0567,00\u00a0€');
     expect(formatDay('2026-12-01')).toBe('1.12.2026');
   });
 });
