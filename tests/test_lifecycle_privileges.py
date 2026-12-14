@@ -54,6 +54,13 @@ APPEND_ONLY_TABLES = (
     "organization_provisioning_requests",
 )
 
+# F36: the one exception to the delete rule. The MFA purge removes the TOTP
+# steps of an authenticator that has ended, in bounded batches, before it
+# removes the authenticator. Update and truncate stay denied to every role.
+APPEND_ONLY_DELETE_ROLES = {
+    "mfa_totp_steps": ("mfa_maintenance",),
+}
+
 # (label, statement, the roles that may run it). PostgreSQL checks the
 # privilege before the constraints, so a statement that is not allowed fails
 # with 42501, and an allowed one fails later (or works).
@@ -191,7 +198,8 @@ def make_append_only_probes():
     probes = []
     for table in APPEND_ONLY_TABLES:
         probes.append((table + " update", "UPDATE " + table + " SET id = id", ()))
-        probes.append((table + " delete", "DELETE FROM " + table, ()))
+        delete_roles = APPEND_ONLY_DELETE_ROLES.get(table, ())
+        probes.append((table + " delete", "DELETE FROM " + table, delete_roles))
         probes.append((table + " truncate", "TRUNCATE " + table, ()))
     return probes
 

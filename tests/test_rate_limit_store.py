@@ -760,7 +760,11 @@ def test_rate_limit_role_can_run_its_statements(rl_env):
     connection.autocommit = True
     with connection, connection.cursor() as cursor:
         assert reserve_rate_limit_counter(cursor, b"p" * 32, END_OF_MINUTE, 2) == 1
-        assert acquire_capacity_slot(cursor, POOL, 4, b"q" * 16, NOW, NOW + timedelta(seconds=30)) == 1
+        # The slot order is random (F32), so one allowed slot gives a fixed
+        # answer. A second caller then finds the capacity full.
+        expires_at = NOW + timedelta(seconds=30)
+        assert acquire_capacity_slot(cursor, POOL, 1, b"q" * 16, NOW, expires_at) == 1
+        assert acquire_capacity_slot(cursor, POOL, 1, b"r" * 16, NOW, expires_at) is None
         assert release_capacity_slot(cursor, POOL, b"q" * 16) is True
 
 
