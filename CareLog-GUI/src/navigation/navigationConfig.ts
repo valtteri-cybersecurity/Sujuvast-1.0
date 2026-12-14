@@ -36,8 +36,8 @@ const reportsItem: NavigationItem = {
 };
 
 export const publicNavigationItems: NavigationItem[] = [
-  { id: 'home', label: 'Etusivu', icon: Home, implemented: true, path: '/kirjaudu' },
-  { id: 'introduction', label: 'Esittely', icon: Info, implemented: false },
+  { id: 'home', label: 'Etusivu', icon: Home, implemented: true, path: '/' },
+  { id: 'introduction', label: 'Esittely', icon: Info, implemented: true, path: '/esittely' },
   { id: 'instructions', label: 'Ohjeet', icon: CircleHelp, implemented: false },
   { id: 'security', label: 'Tietoturva', icon: ShieldCheck, implemented: false },
 ];

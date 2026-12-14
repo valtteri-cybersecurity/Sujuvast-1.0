@@ -43,6 +43,9 @@ const demoMarkers = [
 
 // The pages after sign-in and their sign-in steps are in the production build.
 const productionPageMarkers = [
+  // GUI-PUBLIC-01: the public home page is part of the production build.
+  'Mitä Sujuvast tarjoaa?',
+  'Tietoturva on suunniteltu mukaan alusta asti.',
   'Vahvistuskoodi',
   'Valitse organisaatio',
   'Tallenna käynti',

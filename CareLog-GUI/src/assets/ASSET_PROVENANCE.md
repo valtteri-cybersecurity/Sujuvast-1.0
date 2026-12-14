@@ -35,6 +35,10 @@ The two display-heading assets were derived from project-owned approved referenc
 
 Both were processed with smooth color-distance alpha matting and color decontamination against their local cream backgrounds. A small non-text artifact at the mobile crop's upper-right edge was excluded. The accessible HTML headings retain their Finnish text independently of these decorative images.
 
+## Public home page hero (GUI-PUBLIC-01)
+
+- `decorations/public-hero-laptop.webp`: the owner's approved mockup (omistajan hyväksymä mallikuva, synteettinen sisältö) `docs/Sujuvast-GUI/desktop/Sujuvast Hero_ Seamless Workday Management.png` (1448×1086), crop `(598, 84, 1448, 512)`, kept at 850×428. The edges were faded into transparency with a smoothstep alpha ramp (left 110 px, right 40 px, top 70 px, bottom 46 px) so the scene blends into the cream page. Encoded with Pillow 10.2.0 (WebP quality 86, alpha quality 90, method 6), 38 kB. Every name and figure on the laptop screen is synthetic.
+
 ## Locally hosted fonts
 
 The following fonts are redistributed under the **SIL Open Font License, Version 1.1**. The complete license texts are included beside the font files.

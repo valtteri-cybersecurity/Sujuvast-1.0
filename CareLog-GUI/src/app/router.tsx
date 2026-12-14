@@ -4,6 +4,9 @@ import { VisitsPage } from '../features/calendar/VisitsPage';
 import { AliasClientsPage } from '../features/clients/alias/AliasClientsPage';
 import { ClientsPage } from '../features/clients/ClientsPage';
 import { HomePage } from '../features/home/HomePage';
+import { PublicHomePage } from '../features/public/PublicHomePage';
+import { PublicInfoPage } from '../features/public/PublicInfoPage';
+import { PublicLayout } from '../features/public/PublicLayout';
 import { ReportsPage } from '../features/reports/ReportsPage';
 import { RoutesPage } from '../features/routes/RoutesPage';
 import { ServicesPage } from '../features/services/ServicesPage';
@@ -95,7 +98,12 @@ function renderBusinessRoutes() {
 export function AppRoutes() {
   return (
     <Routes>
-      <Route path="/" element={<Navigate to="/kirjaudu" replace />} />
+      {/* The public pages: open to everyone, also in production, with no request to the server. */}
+      <Route element={<PublicLayout />}>
+        <Route path="/" element={<PublicHomePage />} />
+        <Route path="/esittely" element={<PublicInfoPage title="Esittely" />} />
+        <Route path="/tietosuoja" element={<PublicInfoPage title="Tietosuoja" />} />
+      </Route>
       <Route element={<AuthLayout />}>
         <Route path="/kirjaudu" element={<LoginPage />} />
       </Route>
