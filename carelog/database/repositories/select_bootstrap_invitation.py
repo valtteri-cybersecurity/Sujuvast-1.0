@@ -21,7 +21,9 @@ def select_bootstrap_invitation(
         cursor,
         """
         SELECT i.id,
+               i.email,
                i.expires_at,
+               i.expires_at <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
                EXISTS (
                    SELECT 1
                    FROM invitation_revocations AS r
@@ -48,7 +50,9 @@ def select_bootstrap_invitation(
 
     return {
         "id": result[0],
-        "expires_at": result[1],
-        "is_revoked": result[2],
-        "is_completed": result[3],
+        "email": result[1],
+        "expires_at": result[2],
+        "is_expired": result[3],
+        "is_revoked": result[4],
+        "is_completed": result[5],
     }

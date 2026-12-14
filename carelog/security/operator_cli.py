@@ -54,6 +54,9 @@ OPERATOR_PASSWORD_VARIABLE = "CARELOG_OPERATOR_DB_PASSWORD"
 DEFAULT_PERMISSION = "organization-provisioning"
 
 COMMAND_BOOTSTRAP = "bootstrap-platform-user"
+COMMAND_INVITE_PLATFORM = "invite-platform-user"
+COMMAND_RESEND_PLATFORM_INVITATION = "resend-platform-invitation"
+COMMAND_STATUS_PLATFORM_INVITATION = "status-platform-invitation"
 COMMAND_GRANT = "grant-platform-permission"
 COMMAND_REVOKE_PERMISSION = "revoke-platform-permission"
 COMMAND_DEACTIVATE = "deactivate-account"
@@ -64,6 +67,9 @@ COMMAND_QUARANTINE = "quarantine-lifecycle-after-restore"
 
 COMMANDS = (
     COMMAND_BOOTSTRAP,
+    COMMAND_INVITE_PLATFORM,
+    COMMAND_RESEND_PLATFORM_INVITATION,
+    COMMAND_STATUS_PLATFORM_INVITATION,
     COMMAND_GRANT,
     COMMAND_REVOKE_PERMISSION,
     COMMAND_DEACTIVATE,
@@ -103,6 +109,12 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", parser_class=_QuietParser)
 
     _add_command(commands, COMMAND_BOOTSTRAP, email=True)
+    _add_command(commands, COMMAND_INVITE_PLATFORM, email=True)
+
+    resend_platform = _add_command(commands, COMMAND_RESEND_PLATFORM_INVITATION)
+    resend_platform.add_argument("--invitation-id", type=int, required=True)
+    status_platform = _add_command(commands, COMMAND_STATUS_PLATFORM_INVITATION)
+    status_platform.add_argument("--invitation-id", type=int, required=True)
     _add_command(commands, COMMAND_GRANT, email=True, permission=True)
     _add_command(commands, COMMAND_REVOKE_PERMISSION, email=True, permission=True)
     _add_command(commands, COMMAND_DEACTIVATE, email=True)
@@ -247,6 +259,12 @@ def _dispatch(commands: object, arguments: argparse.Namespace) -> object:
 
     if command == COMMAND_BOOTSTRAP:
         return commands.bootstrap_platform_user(reference, arguments.email)
+    if command == COMMAND_INVITE_PLATFORM:
+        return commands.invite_platform_user(reference, arguments.email)
+    if command == COMMAND_RESEND_PLATFORM_INVITATION:
+        return commands.resend_platform_invitation(reference, arguments.invitation_id)
+    if command == COMMAND_STATUS_PLATFORM_INVITATION:
+        return commands.status_platform_invitation(reference, arguments.invitation_id)
     if command == COMMAND_GRANT:
         return commands.grant_platform_permission(
             reference, arguments.email, arguments.permission

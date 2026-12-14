@@ -64,8 +64,12 @@ function readEnrollment(value: unknown): EnrollmentResponse {
   const row = readObject(value);
   if (
     typeof row.authenticator_id !== 'number' ||
+    !Number.isSafeInteger(row.authenticator_id) ||
+    row.authenticator_id < 1 ||
     typeof row.provisioning_uri !== 'string' ||
+    !row.provisioning_uri.startsWith('otpauth://') ||
     typeof row.seed_text !== 'string' ||
+    row.seed_text.length === 0 ||
     typeof row.expires_at !== 'string'
   ) {
     throw new Error('Invalid authenticator response');
@@ -119,5 +123,8 @@ export const invitationApi: InvitationApi = {
 };
 
 export function isInvitationFailure(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 401 || error.status === 422);
+  if (!(error instanceof ApiError)) {
+    return false;
+  }
+  return error.status === 400 || error.status === 401 || error.status === 404 || error.status === 409 || error.status === 410 || error.status === 422;
 }

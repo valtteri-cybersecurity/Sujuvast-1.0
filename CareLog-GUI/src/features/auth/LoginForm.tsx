@@ -4,6 +4,7 @@ import { ArrowRight, ChevronRight, KeyRound, LogIn, Mail, UserRound } from 'luci
 import { useNavigate } from 'react-router-dom';
 import { authApi as defaultAuthApi, isMfaCode } from '../../api/authApi';
 import type { AuthApi } from '../../api/authApi';
+import { clearInvitationToken } from '../../app/invitationSecret';
 import { useSession } from '../../app/session/sessionState';
 import { Button } from '../../components/Button';
 import { FormField } from '../../components/FormField';
@@ -82,13 +83,20 @@ export function LoginForm({ api = defaultAuthApi, invitationToken = '' }: LoginF
         setNotice(result.message);
         return;
       }
-      if (invitationToken && api.acceptInvitation) {
-        try {
-          await api.acceptInvitation(invitationToken);
-        } catch {
+      if (invitationToken) {
+        if (!api.acceptInvitation) {
+          clearInvitationToken();
           setNotice(UNAVAILABLE);
           return;
         }
+        try {
+          await api.acceptInvitation(invitationToken);
+        } catch {
+          clearInvitationToken();
+          setNotice(UNAVAILABLE);
+          return;
+        }
+        clearInvitationToken();
       }
       // The pages read the session and its organizations from the server.
       if (session) {
@@ -104,6 +112,7 @@ export function LoginForm({ api = defaultAuthApi, invitationToken = '' }: LoginF
   }
 
   function restart() {
+    clearInvitationToken();
     setStep('password');
     setCode('');
     setCodeError('');

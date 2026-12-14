@@ -1,5 +1,7 @@
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { isDevPreviewEnabled } from '../../app/env';
+import { cancelScheduledInvitationClear, getInvitationToken, scheduleInvitationClear } from '../../app/invitationSecret';
 import mobileLoginHeadingUrl from '../../assets/decorations/mobile-kirjaudu-heading.webp';
 import { BrandLogo } from '../../components/BrandLogo';
 import { Button } from '../../components/Button';
@@ -8,14 +10,14 @@ import { LoginForm } from './LoginForm';
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const location = useLocation();
-  let invitationToken = '';
-  if (typeof location.state === 'object' && location.state !== null) {
-    const state = location.state as { invitationToken?: unknown };
-    if (typeof state.invitationToken === 'string') {
-      invitationToken = state.invitationToken;
-    }
-  }
+  const invitationToken = getInvitationToken();
+
+  useEffect(() => {
+    cancelScheduledInvitationClear();
+    return () => {
+      scheduleInvitationClear();
+    };
+  }, []);
   let previewButton = null;
   if (!import.meta.env.PROD && isDevPreviewEnabled()) {
     previewButton = (

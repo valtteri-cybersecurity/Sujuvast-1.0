@@ -48,6 +48,23 @@
   font-family: monospace;
 }
 
+.invitation-qr-panel {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: #ffffff;
+  text-align: center;
+}
+
+.invitation-qr {
+  width: min(15rem, 100%);
+  height: auto;
+  image-rendering: pixelated;
+}
+
 .recovery-codes {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

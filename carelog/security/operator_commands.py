@@ -11,6 +11,12 @@ are:
   provisioning permission). A bootstrap is in progress while its invitation
   waits, or was redeemed and its activation is not completed, expired or
   ended. The link goes to the notification provider, never to the output.
+- invite_platform_user, resend_platform_invitation and
+  status_platform_invitation manage later independent users. They use the
+  same bootstrap lifecycle evidence, but do not reopen the first-bootstrap
+  gate. Each completed activation receives only the existing provisioning
+  permission and must create its own organization through the protected
+  provisioning route.
 - grant_platform_permission and revoke_platform_permission.
 - deactivate_account and reactivate_account. Reactivation never touches a
   factor: it succeeds only if the identity still has an Argon2id password
@@ -70,6 +76,9 @@ from carelog.config.runtime_mode import is_production_mode
 from carelog.database.repositories.bump_account_fence import bump_account_fence
 from carelog.database.repositories.count_open_bootstrap_invitations import (
     count_open_bootstrap_invitations,
+)
+from carelog.database.repositories.count_open_bootstrap_invitations_of_email import (
+    count_open_bootstrap_invitations_of_email,
 )
 from carelog.database.repositories.count_unrevoked_platform_permissions import (
     count_unrevoked_platform_permissions,
@@ -148,6 +157,7 @@ CODE_UNAVAILABLE = "unavailable"
 CODE_COMMIT_UNKNOWN = "commit-unknown"
 CODE_PLATFORM_USER_EXISTS = "platform-user-exists"
 CODE_BOOTSTRAP_OPEN = "bootstrap-invitation-open"
+CODE_PLATFORM_INVITATION_OPEN = "platform-invitation-open"
 CODE_NOTIFICATION_FAILED = "notification-failed"
 CODE_ACCOUNT_NOT_ACTIVE = "account-not-active"
 CODE_PERMISSION_HELD = "permission-already-granted"
@@ -360,6 +370,88 @@ class OperatorCommands:
             # again, or sends nothing and lets it expire.
             return OperatorResult(CODE_NOTIFICATION_FAILED, EXIT_UNAVAILABLE, result.ids)
         return result
+
+    def invite_platform_user(
+        self, operator_reference: object, email: object
+    ) -> OperatorResult:
+        """Invite a later independent user without reopening bootstrap."""
+        reference = validate_operator_reference(operator_reference)
+        address = _validate_email(email)
+        if reference is None or address is None:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+        if not callable(getattr(self._notifier, "send_invitation", None)):
+            return OperatorResult(CODE_NOTIFIER_MISSING, EXIT_UNAVAILABLE)
+
+        require_lifecycle_policy(self._policy)
+        lifetime_seconds = int(self._policy.invitation_lifetime.total_seconds())
+        token, digest = new_invitation_token()
+
+        def work(cursor):
+            return _platform_invitation_in_transaction(
+                cursor, reference, address, digest, lifetime_seconds
+            )
+
+        value, failure = self._execute(work)
+        if failure is not None:
+            return failure
+        result, expires_at = value
+        if result.exit_code != EXIT_DONE:
+            return result
+
+        delivered = self._notifier.send_invitation(
+            KIND_INVITATION_BOOTSTRAP, address, token, None, expires_at
+        )
+        token = None
+        if delivered is not True:
+            return OperatorResult(CODE_NOTIFICATION_FAILED, EXIT_UNAVAILABLE, result.ids)
+        return result
+
+    def resend_platform_invitation(
+        self, operator_reference: object, invitation_id: object
+    ) -> OperatorResult:
+        """Replace an independent invitation with a new one and send it."""
+        reference = validate_operator_reference(operator_reference)
+        if reference is None or type(invitation_id) is not int or invitation_id < 1:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+        if not callable(getattr(self._notifier, "send_invitation", None)):
+            return OperatorResult(CODE_NOTIFIER_MISSING, EXIT_UNAVAILABLE)
+
+        require_lifecycle_policy(self._policy)
+        lifetime_seconds = int(self._policy.invitation_lifetime.total_seconds())
+        token, digest = new_invitation_token()
+
+        def work(cursor):
+            return _resend_platform_invitation_in_transaction(
+                cursor, reference, invitation_id, digest, lifetime_seconds
+            )
+
+        value, failure = self._execute(work)
+        if failure is not None:
+            return failure
+        result, address, expires_at = value
+        if result.exit_code != EXIT_DONE:
+            return result
+
+        delivered = self._notifier.send_invitation(
+            KIND_INVITATION_BOOTSTRAP, address, token, None, expires_at
+        )
+        token = None
+        if delivered is not True:
+            return OperatorResult(CODE_NOTIFICATION_FAILED, EXIT_UNAVAILABLE, result.ids)
+        return result
+
+    def status_platform_invitation(
+        self, operator_reference: object, invitation_id: object
+    ) -> OperatorResult:
+        """Return a fixed-code status for an independent invitation."""
+        reference = validate_operator_reference(operator_reference)
+        if reference is None or type(invitation_id) is not int or invitation_id < 1:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+
+        def work(cursor):
+            return _status_platform_invitation_in_transaction(cursor, invitation_id)
+
+        return self._run_result(work)
 
     # ------------------------------------------------------------------
     # grant-platform-permission, revoke-platform-permission
@@ -655,6 +747,77 @@ def _bootstrap_in_transaction(
     ids = (("invitation_id", invitation_id),)
     result = OperatorResult(CODE_DONE, EXIT_DONE, ids)
     return ((result, stored["expires_at"]), True)
+
+
+def _platform_invitation_in_transaction(
+    cursor: object,
+    reference: str,
+    address: str,
+    digest: bytes,
+    lifetime_seconds: int,
+) -> tuple:
+    if not _lock_guard(cursor):
+        return ((_unavailable()[0], None), False)
+
+    account = select_user_by_email_key(cursor, address.lower())
+    if account is not None:
+        return ((_refused(CODE_PLATFORM_USER_EXISTS)[0], None), False)
+    if count_open_bootstrap_invitations_of_email(cursor, address.lower()) > 0:
+        return ((_refused(CODE_PLATFORM_INVITATION_OPEN)[0], None), False)
+
+    invitation_id = insert_bootstrap_invitation(
+        cursor, address, reference, digest, lifetime_seconds
+    )
+    stored = select_bootstrap_invitation(cursor, invitation_id)
+    if stored is None:
+        return ((_unavailable()[0], None), False)
+    result = OperatorResult(CODE_DONE, EXIT_DONE, (("invitation_id", invitation_id),))
+    return ((result, stored["expires_at"]), True)
+
+
+def _resend_platform_invitation_in_transaction(
+    cursor: object,
+    reference: str,
+    invitation_id: int,
+    digest: bytes,
+    lifetime_seconds: int,
+) -> tuple:
+    if not _lock_guard(cursor):
+        return ((_unavailable()[0], None, None), False)
+    stored = select_bootstrap_invitation(cursor, invitation_id)
+    if stored is None:
+        return ((_not_found()[0], None, None), False)
+    if stored["is_completed"]:
+        return ((_refused(CODE_INVITATION_COMPLETED)[0], None, None), False)
+    if stored["is_revoked"]:
+        return ((_not_found()[0], None, None), False)
+    if not revoke_bootstrap_invitation(cursor, invitation_id, reference):
+        return ((_refused(CODE_INVITATION_COMPLETED)[0], None, None), False)
+
+    new_id = insert_bootstrap_invitation(
+        cursor, stored["email"], reference, digest, lifetime_seconds
+    )
+    replacement = select_bootstrap_invitation(cursor, new_id)
+    if replacement is None:
+        return ((_unavailable()[0], None, None), False)
+    result = OperatorResult(CODE_DONE, EXIT_DONE, (("invitation_id", new_id),))
+    return ((result, stored["email"], replacement["expires_at"]), True)
+
+
+def _status_platform_invitation_in_transaction(
+    cursor: object, invitation_id: int
+) -> tuple:
+    stored = select_bootstrap_invitation(cursor, invitation_id)
+    if stored is None:
+        return _not_found()
+    ids = (("invitation_id", invitation_id),)
+    if stored["is_revoked"]:
+        return (OperatorResult("invitation-revoked", EXIT_DONE, ids), False)
+    if stored["is_completed"]:
+        return (OperatorResult("invitation-completed", EXIT_DONE, ids), False)
+    if stored["is_expired"]:
+        return (OperatorResult("invitation-expired", EXIT_DONE, ids), False)
+    return (OperatorResult("invitation-open", EXIT_DONE, ids), False)
 
 
 def _grant_in_transaction(

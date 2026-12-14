@@ -24,6 +24,9 @@ OPERATOR_MODULES = (
 
 EXPECTED_COMMANDS = (
     "bootstrap-platform-user",
+    "invite-platform-user",
+    "resend-platform-invitation",
+    "status-platform-invitation",
     "grant-platform-permission",
     "revoke-platform-permission",
     "deactivate-account",

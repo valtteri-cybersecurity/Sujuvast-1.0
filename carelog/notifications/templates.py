@@ -103,11 +103,11 @@ def render_message(notification: LifecycleNotification) -> RenderedMessage:
 def _render_new_account(
     organization: str, link: str, expires_at: datetime | None
 ) -> RenderedMessage:
-    subject = "Kutsu CareLog-palveluun: " + organization
+    subject = "Kutsu Sujuvast-palveluun: " + organization
     text = (
         "Hei,\n\n"
         "Sinut on kutsuttu organisaation " + organization + " jäseneksi "
-        "CareLog-palveluun.\n\n"
+        "Sujuvast-palveluun.\n\n"
         "Luo tunnuksesi ja ota kaksivaiheinen tunnistautuminen käyttöön "
         "tästä linkistä:\n\n"
         + link + "\n\n"
@@ -125,8 +125,8 @@ def _render_existing_account(
     text = (
         "Hei,\n\n"
         "Sinut on kutsuttu organisaation " + organization + " jäseneksi "
-        "CareLog-palvelussa.\n\n"
-        "Kirjaudu sisään CareLogiin ja hyväksy kutsu tästä linkistä:\n\n"
+        "Sujuvast-palvelussa.\n\n"
+        "Kirjaudu sisään Sujuvastiin ja hyväksy kutsu tästä linkistä:\n\n"
         + link + "\n\n"
         + _validity_sentence("Kutsu", expires_at) +
         "Linkki on henkilökohtainen, älä välitä sitä eteenpäin.\n\n"
@@ -136,10 +136,10 @@ def _render_existing_account(
 
 
 def _render_bootstrap(link: str, expires_at: datetime | None) -> RenderedMessage:
-    subject = "CareLog: alustuskutsu"
+    subject = "Sujuvast: alustuskutsu"
     text = (
         "Hei,\n\n"
-        "Sinut on kutsuttu CareLog-palvelun ensimmäiseksi ylläpitäjäksi, "
+        "Sinut on kutsuttu Sujuvast-palvelun ensimmäiseksi ylläpitäjäksi, "
         "joka voi perustaa organisaatioita.\n\n"
         "Luo tunnuksesi ja ota kaksivaiheinen tunnistautuminen käyttöön "
         "tästä linkistä:\n\n"
@@ -152,7 +152,7 @@ def _render_bootstrap(link: str, expires_at: datetime | None) -> RenderedMessage
 
 
 def _render_password_reset(link: str, expires_at: datetime | None) -> RenderedMessage:
-    subject = "CareLog: salasanan palautus"
+    subject = "Sujuvast: salasanan palautus"
     text = (
         "Hei,\n\n"
         "Salasanan palautusta pyydettiin tälle sähköpostiosoitteelle.\n\n"
@@ -169,10 +169,10 @@ def _render_password_reset(link: str, expires_at: datetime | None) -> RenderedMe
 
 
 def _render_password_changed() -> RenderedMessage:
-    subject = "CareLog: salasanasi on vaihdettu"
+    subject = "Sujuvast: salasanasi on vaihdettu"
     text = (
         "Hei,\n\n"
-        "CareLog-tilisi salasana on vaihdettu ja kaikki istuntosi on "
+        "Sujuvast-tilisi salasana on vaihdettu ja kaikki istuntosi on "
         "päätetty. Kirjaudu uudelleen uudella salasanalla.\n\n"
         "Jos et tehnyt vaihtoa itse, ota heti yhteys organisaatiosi "
         "ylläpitäjään tai palvelun ylläpitoon.\n"
@@ -181,10 +181,10 @@ def _render_password_changed() -> RenderedMessage:
 
 
 def _render_mfa_changed() -> RenderedMessage:
-    subject = "CareLog: todennussovelluksesi on vaihdettu"
+    subject = "Sujuvast: todennussovelluksesi on vaihdettu"
     text = (
         "Hei,\n\n"
-        "CareLog-tilisi todennussovellus on vaihdettu ja kaikki istuntosi on "
+        "Sujuvast-tilisi todennussovellus on vaihdettu ja kaikki istuntosi on "
         "päätetty. Kirjaudu uudelleen uudella todennussovelluksella.\n\n"
         "Jos et tehnyt vaihtoa itse, ota heti yhteys organisaatiosi "
         "ylläpitäjään tai palvelun ylläpitoon.\n"
@@ -193,10 +193,10 @@ def _render_mfa_changed() -> RenderedMessage:
 
 
 def _render_recovery_code_used() -> RenderedMessage:
-    subject = "CareLog: palautuskoodia on käytetty"
+    subject = "Sujuvast: palautuskoodia on käytetty"
     text = (
         "Hei,\n\n"
-        "CareLog-tilisi palautuskoodia on käytetty.\n\n"
+        "Sujuvast-tilisi palautuskoodia on käytetty.\n\n"
         "Jos et käyttänyt koodia itse, ota heti yhteys organisaatiosi "
         "ylläpitäjään tai palvelun ylläpitoon.\n"
     )

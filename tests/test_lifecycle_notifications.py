@@ -118,9 +118,9 @@ def test_messages_are_in_finnish():
     invitation = render_message(make_notification(KIND_INVITATION_NEW_ACCOUNT))
     reset = render_message(make_notification(KIND_PASSWORD_RESET))
 
-    assert invitation.subject == "Kutsu CareLog-palveluun: " + ORGANIZATION
+    assert invitation.subject == "Kutsu Sujuvast-palveluun: " + ORGANIZATION
     assert "Luo tunnuksesi" in invitation.text
-    assert reset.subject == "CareLog: salasanan palautus"
+    assert reset.subject == "Sujuvast: salasanan palautus"
     assert "Jos et pyytänyt palautusta" in reset.text
 
 
@@ -137,7 +137,7 @@ def test_security_notices_have_no_link_and_no_token(kind):
 
     assert "http" not in rendered.text
     assert "#t=" not in rendered.text
-    assert rendered.subject.startswith("CareLog:")
+    assert rendered.subject.startswith("Sujuvast:")
 
 
 def test_every_kind_has_a_template():
