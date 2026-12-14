@@ -68,6 +68,7 @@ test('login fields and button are visible without scrolling', async ({ page }) =
     await page.setViewportSize(viewport);
     await page.goto('/kirjaudu');
     const controls = [
+      page.getByRole('radio', { name: 'Alias' }),
       page.getByLabel('Sähköposti tai käyttäjätunnus'),
       page.getByLabel('Salasana', { exact: true }),
       page.getByRole('button', { name: 'Näytä salasana' }),

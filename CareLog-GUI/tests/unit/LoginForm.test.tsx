@@ -1,4 +1,4 @@
-import { render as renderLibrary, screen } from '@testing-library/react';
+import { render as renderLibrary, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -149,5 +149,39 @@ describe('LoginForm', () => {
 
     await user.click(screen.getByRole('button', { name: 'Takaisin' }));
     expect(screen.getByLabelText('Salasana')).toBeInTheDocument();
+  });
+
+  it('offers the alias profile by default and keeps the business profile locked', () => {
+    render(<LoginForm api={fakeApi()} />);
+
+    const group = screen.getByRole('group', { name: 'Valitse käyttäjäprofiili' });
+    const alias = within(group).getByRole('radio', { name: 'Alias' });
+    const business = within(group).getByRole('radio', { name: /Business/ });
+    expect(alias).toBeChecked();
+    expect(alias).toBeEnabled();
+    expect(business).not.toBeChecked();
+    expect(business).toBeDisabled();
+    expect(within(group).getByText('Julkaistaan 2.0-versiossa')).toBeInTheDocument();
+  });
+
+  it('never sends the profile choice to the server', async () => {
+    const user = userEvent.setup();
+    const api = fakeApi({
+      signIn: vi.fn(async () => ({ status: 'mfa-required' as const, message: '' })),
+    });
+    render(<LoginForm api={api} />);
+
+    const alias = screen.getByRole('radio', { name: 'Alias' });
+    expect(alias.closest('form')).toBeNull();
+    await user.type(screen.getByLabelText('Sähköposti tai käyttäjätunnus'), 'testaaja@example.com');
+    await user.type(screen.getByLabelText('Salasana'), 'synteettinen-salasana');
+    await user.click(screen.getByRole('button', { name: 'Kirjaudu sisään' }));
+
+    expect(api.signIn).toHaveBeenCalledTimes(1);
+    expect(api.signIn).toHaveBeenCalledWith({ identifier: 'testaaja@example.com', password: 'synteettinen-salasana' });
+    await screen.findByLabelText('Vahvistuskoodi');
+    expect(screen.queryByRole('group', { name: 'Valitse käyttäjäprofiili' })).not.toBeInTheDocument();
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
   });
 });
