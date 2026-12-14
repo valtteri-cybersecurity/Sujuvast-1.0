@@ -26,7 +26,7 @@ import { ManualVisitFields } from './components/ManualVisitFields';
 import { MomentFields } from './components/MomentFields';
 import { NoteField } from './components/NoteField';
 import { PlannedVisitPicker } from './components/PlannedVisitPicker';
-import { ReceiptField } from './components/ReceiptField';
+import { VisitReceiptsSection } from '../receipts/VisitReceiptsSection';
 import { TimeField } from './components/TimeField';
 import { TripFields } from './components/TripFields';
 import { VisitSummary } from './components/VisitSummary';
@@ -58,6 +58,7 @@ import { usePlannedVisits } from './usePlannedVisits';
 import { useRouteOptions } from './useRouteOptions';
 import { getVisitErrorMessage } from './visitGateway';
 import type { VisitErrorKind, VisitGateway } from './visitGateway';
+import type { VisitReceipt } from '../../types/receipt';
 import { createEmptyRouteSelection, formatPriceInput, hasUserRoute } from './visitRules';
 import { dateInVisitZone } from './visitTime';
 
@@ -66,7 +67,10 @@ const MANUAL_TOGGLE_ID = 'complete-manual';
 
 /** What the confirmation must say about the trip and the parts that were not saved. */
 export interface CompletionInfo {
-  receiptChosen: boolean;
+  /** The receipts of the visit, saved after the visit. */
+  receipts: VisitReceipt[];
+  /** What happened to them, for the confirmation; set when they were saved. */
+  receiptNotice: string;
   costsEntered: boolean;
   /** recorded: a trip is sent; off: Kirjaa matka was turned off; no-route: no route was chosen. */
   tripState: 'recorded' | 'off' | 'no-route';
@@ -74,6 +78,14 @@ export interface CompletionInfo {
   tripSummary: string;
   /** routeId|date of an own route whose trip is sent, or empty. */
   ownRouteKey: string;
+}
+
+/** kuitti for one receipt, kuitit for more. */
+function receiptsWord(receipts: VisitReceipt[]): string {
+  if (receipts.length > 1) {
+    return 'kuitit';
+  }
+  return 'kuitti';
 }
 
 /** For example: Edellisen käynnin muistiinpano ja kuitti tyhjennettiin. */
@@ -118,6 +130,11 @@ function isTripField(id: string): boolean {
 
 interface CompleteVisitFormProps {
   gateway: VisitGateway;
+  /**
+   * Whether receipts can be added (a receipt gateway exists), and whether their merchant,
+   * notes and files can be saved (the server's protection is on).
+   */
+  receipts?: { protectedFieldsEnabled: boolean } | null;
   options: VisitOptions;
   draft: CompletionDraft;
   saveError: VisitErrorKind | null;
@@ -143,6 +160,7 @@ interface CompleteVisitFormProps {
 
 export function CompleteVisitForm({
   gateway,
+  receipts = null,
   options,
   draft,
   saveError,
@@ -265,14 +283,14 @@ export function CompleteVisitForm({
       if (draft.note.trim()) {
         cleared.push('muistiinpano');
       }
-      if (draft.receiptName) {
-        cleared.push('kuitti');
+      if (draft.receipts.length > 0) {
+        cleared.push(receiptsWord(draft.receipts));
       }
       if (hasUserRoute(route)) {
         cleared.push('ajettu matka');
       }
       changes.note = '';
-      changes.receiptName = '';
+      changes.receipts = [];
       editedIds.push(completionFieldIds.note);
     }
     // No travel data is carried from one visit to another.
@@ -299,7 +317,7 @@ export function CompleteVisitForm({
       manual: checked,
       route: createEmptyRouteSelection(),
       tripConfirmed: true,
-      receiptName: '',
+      receipts: [],
     };
     // Nor is the note: a note written for the chosen planned visit, or for the visit filled
     // by hand, is emptied. A note written before any visit was chosen stays, as when a visit
@@ -311,8 +329,8 @@ export function CompleteVisitForm({
         cleared.push('muistiinpano');
       }
     }
-    if (draft.receiptName) {
-      cleared.push('kuitti');
+    if (draft.receipts.length > 0) {
+      cleared.push(receiptsWord(draft.receipts));
     }
     if (hasUserRoute(route)) {
       cleared.push('ajettu matka');
@@ -348,14 +366,14 @@ export function CompleteVisitForm({
         if (draft.note.trim()) {
           cleared.push('muistiinpano');
         }
-        if (draft.receiptName) {
-          cleared.push('kuitti');
+        if (draft.receipts.length > 0) {
+          cleared.push(receiptsWord(draft.receipts));
         }
         if (hasUserRoute(route)) {
           cleared.push('ajettu matka');
         }
         draftChanges.note = '';
-        draftChanges.receiptName = '';
+        draftChanges.receipts = [];
         ids.push(manualFieldIds.note);
       }
       setClearedNotice(describeCleared(cleared));
@@ -510,7 +528,8 @@ export function CompleteVisitForm({
       ownRouteKey = `${ownRoute.id}|${visitDate}`;
     }
     const info: CompletionInfo = {
-      receiptChosen: Boolean(draft.receiptName),
+      receipts: draft.receipts,
+      receiptNotice: '',
       costsEntered: manual && countFilledCosts(manualDraft.costs) > 0,
       tripState,
       tripSummary,
@@ -834,11 +853,15 @@ export function CompleteVisitForm({
                 onToggle={toggleOptions}
               />
               <div id="complete-options-panel" className="visit-options" hidden={!optionsExpanded}>
-                <ReceiptField
-                  key={`${String(manual)}-${draft.visitId}`}
-                  name={draft.receiptName}
-                  onChange={(receiptName) => changeField({ receiptName }, [])}
-                />
+                {receipts ? (
+                  <VisitReceiptsSection
+                    key={`${String(manual)}-${draft.visitId}`}
+                    protectedFieldsEnabled={receipts.protectedFieldsEnabled}
+                    receipts={draft.receipts}
+                    disabled={isSaving}
+                    onChange={(changedReceipts) => changeField({ receipts: changedReceipts }, [])}
+                  />
+                ) : null}
                 {costs}
               </div>
             </div>

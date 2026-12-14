@@ -67,3 +67,13 @@ export interface ReceiptUpload {
   blob: Blob;
   contentType: 'image/jpeg' | 'image/png' | 'application/pdf';
 }
+
+/**
+ * A receipt added in the visit completion. It is saved, linked to the visit, only after the
+ * visit itself was saved; its key keeps a repeated save from making a second receipt.
+ */
+export interface VisitReceipt {
+  key: string;
+  request: ReceiptCreateRequest;
+  file: File | null;
+}

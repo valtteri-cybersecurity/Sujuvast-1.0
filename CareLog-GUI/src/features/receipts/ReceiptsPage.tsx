@@ -13,11 +13,10 @@ import type {
   ReceiptRecord,
 } from '../../types/receipt';
 import { PREVIEW_SAVE_NOTICE } from '../directory/directoryRules';
-import { VisitGatewayError } from '../visits/visitGateway';
 import { ReceiptForm } from './ReceiptForm';
 import type { ReceiptGateway } from './receiptGateway';
-import { prepareReceiptUpload } from './receiptImage';
 import { formatDay, formatEuros, newIdempotencyKey } from './receiptRules';
+import { saveReceipt } from './receiptSaving';
 
 const ALL_CLIENTS = 'all';
 const NO_CLIENT = 'none';
@@ -29,11 +28,6 @@ export const RECEIPT_LOAD_ERROR_MESSAGE = 'Kuitteja ei voitu ladata. Yritä uude
 
 interface ReceiptsPageProps {
   gateway: ReceiptGateway;
-}
-
-/** A save whose outcome is unknown may have happened: it is repeated once with the same key. */
-function isUnknownOutcome(error: unknown): boolean {
-  return error instanceof VisitGatewayError && error.kind === 'unknown-outcome';
 }
 
 function rowText(receipt: ReceiptRecord): string {
@@ -121,32 +115,6 @@ export function ReceiptsPage({ gateway }: ReceiptsPageProps) {
     }
   }
 
-  async function createOnceRetried(key: string, request: ReceiptCreateRequest): Promise<number> {
-    try {
-      return (await gateway.createReceipt(key, request)).id;
-    } catch (error) {
-      if (!isUnknownOutcome(error)) {
-        throw error;
-      }
-      // The same key never makes a second receipt.
-      return (await gateway.createReceipt(key, request)).id;
-    }
-  }
-
-  async function uploadOnceRetried(receiptId: number, file: File): Promise<boolean> {
-    try {
-      const upload = await prepareReceiptUpload(file);
-      try {
-        await gateway.uploadFile(receiptId, upload);
-      } catch {
-        await gateway.uploadFile(receiptId, upload);
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   async function save(request: ReceiptCreateRequest, file: File | null) {
     if (isSaving) {
       return;
@@ -155,13 +123,10 @@ export function ReceiptsPage({ gateway }: ReceiptsPageProps) {
     setSaveError(null);
     const key = newIdempotencyKey();
     try {
-      const receiptId = await createOnceRetried(key, request);
+      const outcome = await saveReceipt(gateway, key, request, file);
       let text = RECEIPT_SAVED_MESSAGE;
-      if (file) {
-        const uploaded = await uploadOnceRetried(receiptId, file);
-        if (!uploaded) {
-          text = RECEIPT_FILE_LATER_MESSAGE;
-        }
+      if (outcome === 'file-later') {
+        text = RECEIPT_FILE_LATER_MESSAGE;
       }
       if (gateway.isPreview) {
         text = `${text} ${PREVIEW_SAVE_NOTICE}`;

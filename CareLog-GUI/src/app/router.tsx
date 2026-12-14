@@ -51,7 +51,13 @@ function renderPreviewRoutes() {
       <Route path="/etusivu" element={<HomePage gateway={previewHomeGateway} />} />
       <Route
         path="/luo-kaynti"
-        element={<VisitPage gateway={previewVisitGateway} calendarGateway={previewVisitCalendarGateway} />}
+        element={
+          <VisitPage
+            gateway={previewVisitGateway}
+            calendarGateway={previewVisitCalendarGateway}
+            receiptGateway={previewReceiptGateway}
+          />
+        }
       />
       <Route path="/kaynnit" element={<VisitsPage gateway={previewVisitCalendarGateway} />} />
       <Route path="/asiakkaat/*" element={clientsElement} />

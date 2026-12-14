@@ -1,3 +1,5 @@
+import type { VisitReceipt } from './receipt';
+
 export interface ClientOption {
   id: number;
   name: string;
@@ -270,8 +272,8 @@ export interface CompletionDraft {
   /** True once the user has changed the end; a default end never replaces it then. */
   endEdited: boolean;
   note: string;
-  /** Only the name of a chosen receipt. Its content is never read or kept. */
-  receiptName: string;
+  /** Receipts added for this visit; saved, linked to the visit, after the visit was saved. */
+  receipts: VisitReceipt[];
   route: RouteSelection;
   /** Kirjaa matka: on by default; the shown route is saved only when the visit is confirmed. */
   tripConfirmed: boolean;

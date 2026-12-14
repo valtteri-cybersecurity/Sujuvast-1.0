@@ -42,12 +42,17 @@ export function todayText(now: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
-export function emptyDraft(now: Date = new Date()): ReceiptDraft {
+export function emptyDraft(now: Date = new Date(), linkedToVisit = false): ReceiptDraft {
+  // A receipt of a visit is most often a purchase for the client of the visit.
+  let category: ReceiptCategory = 'company';
+  if (linkedToVisit) {
+    category = 'customer';
+  }
   return {
     merchant: '',
     amount: '',
     expenseDate: todayText(now),
-    category: 'company',
+    category,
     clientId: null,
     visitId: null,
     costClass: null,
@@ -152,11 +157,14 @@ function hasNullCharacter(value: string): boolean {
 
 /**
  * Checks the draft and builds the request. Merchant and notes are sent only when the
- * protected fields are enabled; otherwise they are never part of the request.
+ * protected fields are enabled; otherwise they are never part of the request. A receipt linked
+ * to a visit names no client: the client comes from the visit, whose id is added when the
+ * visit has been saved.
  */
 export function buildReceiptRequest(
   draft: ReceiptDraft,
   protectedFieldsEnabled: boolean,
+  linkedToVisit = false,
 ): { errors: ReceiptDraftErrors; request: ReceiptCreateRequest | null } {
   const errors: ReceiptDraftErrors = {};
 
@@ -167,7 +175,7 @@ export function buildReceiptRequest(
   if (!isIsoDate(draft.expenseDate)) {
     errors.expenseDate = 'Valitse päivä.';
   }
-  if (draft.category === 'customer' && draft.clientId === null && draft.visitId === null) {
+  if (!linkedToVisit && draft.category === 'customer' && draft.clientId === null && draft.visitId === null) {
     errors.clientId = 'Valitse asiakas.';
   }
 
@@ -196,7 +204,7 @@ export function buildReceiptRequest(
   }
   if (draft.visitId !== null) {
     request.visit_id = draft.visitId;
-  } else if (draft.clientId !== null) {
+  } else if (draft.clientId !== null && !linkedToVisit) {
     request.client_id = draft.clientId;
   }
   if (protectedFieldsEnabled) {

@@ -184,3 +184,10 @@
   flex-direction: column;
   gap: var(--space-3);
 }
+
+.visit-receipts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  font-size: 1.125rem;
+}

@@ -21,7 +21,14 @@ interface ReceiptFormProps {
   protectedFieldsEnabled: boolean;
   clientOptions: ReceiptClientOption[];
   /** A receipt of a visit: the client comes from the visit, so no client is asked. */
-  visitId?: number | null;
+  linkedToVisit?: boolean;
+  /**
+   * Inside another form (the visit completion) the receipt form is a group, not a form of
+   * its own: nested forms are not allowed.
+   */
+  embedded?: boolean;
+  /** The text of the save button; the default depends on the chosen file. */
+  submitLabel?: string;
   isSaving: boolean;
   saveError: string | null;
   onSave: (request: ReceiptCreateRequest, file: File | null) => void;
@@ -35,13 +42,15 @@ interface ReceiptFormProps {
 export function ReceiptForm({
   protectedFieldsEnabled,
   clientOptions,
-  visitId = null,
+  linkedToVisit = false,
+  embedded = false,
+  submitLabel,
   isSaving,
   saveError,
   onSave,
   onCancel,
 }: ReceiptFormProps) {
-  const [draft, setDraft] = useState<ReceiptDraft>(() => ({ ...emptyDraft(), visitId }));
+  const [draft, setDraft] = useState<ReceiptDraft>(() => emptyDraft(new Date(), linkedToVisit));
   const [errors, setErrors] = useState<ReceiptDraftErrors>({});
   const [file, setFile] = useState<File | null>(null);
   const [fileError, setFileError] = useState('');
@@ -69,10 +78,14 @@ export function ReceiptForm({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    save();
+  }
+
+  function save() {
     if (isSaving) {
       return;
     }
-    const built = buildReceiptRequest(draft, protectedFieldsEnabled);
+    const built = buildReceiptRequest(draft, protectedFieldsEnabled, linkedToVisit);
     setErrors(built.errors);
     if (built.request) {
       onSave(built.request, file);
@@ -151,7 +164,7 @@ export function ReceiptForm({
   }
 
   let clientField = null;
-  if (visitId === null && draft.category === 'customer') {
+  if (!linkedToVisit && draft.category === 'customer') {
     clientField = (
       <FormField id="receipt-client" label="Asiakas" error={errors.clientId}>
         <select
@@ -230,9 +243,12 @@ export function ReceiptForm({
   if (protectedFieldsEnabled && file === null) {
     saveLabel = 'Tallenna ilman liitettä';
   }
+  if (submitLabel) {
+    saveLabel = submitLabel;
+  }
 
-  return (
-    <form className="receipt-form" onSubmit={submit} noValidate>
+  const fields = (
+    <>
       {fileActions}
       {merchantField}
       <FormField id="receipt-amount" label="Summa (€)" error={errors.amount}>
@@ -282,6 +298,28 @@ export function ReceiptForm({
       </button>
       {more}
       {saveErrorText}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="receipt-form" role="group" aria-label="Kuitti">
+        {fields}
+        <div className="receipt-form__actions">
+          <Button type="button" variant="primary" icon={Save} disabled={isSaving} fullWidth onClick={save}>
+            {saveLabel}
+          </Button>
+          <Button type="button" variant="secondary" onClick={onCancel} disabled={isSaving} fullWidth>
+            Peruuta
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form className="receipt-form" onSubmit={submit} noValidate>
+      {fields}
       <div className="receipt-form__actions">
         <Button type="submit" variant="primary" icon={Save} disabled={isSaving} fullWidth>
           {saveLabel}
