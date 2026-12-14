@@ -715,3 +715,105 @@
     height: 56px;
   }
 }
+
+/* GUI-PUBLIC-03A: the privacy page, plain readable text */
+
+.public-privacy {
+  width: min(100%, 60rem);
+  margin: 0 auto;
+  padding: clamp(1.5rem, 3vw, 2.5rem) clamp(1rem, 3vw, 3.5rem) var(--space-10);
+}
+
+.public-privacy .public-hero__lead {
+  max-width: none;
+}
+
+.privacy-block {
+  margin-top: var(--space-8);
+}
+
+.privacy-block__title {
+  margin: 0 0 var(--space-4);
+  color: var(--color-burgundy-800);
+  font-family: var(--font-heading);
+  font-size: clamp(1.85rem, 3vw, 2.5rem);
+}
+
+.privacy-block__text,
+.privacy-section p,
+.privacy-security-link {
+  margin: 0 0 var(--space-3);
+  color: #2b1a1d;
+  font-size: clamp(1.125rem, 1.3vw, 1.25rem);
+  line-height: 1.55;
+}
+
+.privacy-draft-notice {
+  margin: 0 0 var(--space-6);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-info-border);
+  border-radius: var(--radius-md);
+  background: var(--color-info-surface);
+  color: var(--color-text-primary);
+  font-size: 1.125rem;
+  font-weight: var(--font-weight-semibold);
+}
+
+.privacy-contents {
+  margin-bottom: var(--space-8);
+  padding: clamp(1rem, 2vw, 1.5rem) clamp(1.25rem, 2.5vw, 2rem);
+  border: var(--border-width) solid rgb(148 91 80 / 12%);
+  border-radius: var(--radius-lg);
+  background: rgb(255 253 249 / 82%);
+}
+
+.privacy-contents ol {
+  display: grid;
+  margin: var(--space-3) 0 0;
+  padding-left: 1.5rem;
+  gap: var(--space-1);
+}
+
+.privacy-contents li {
+  font-size: 1.125rem;
+  line-height: 1.5;
+}
+
+.privacy-contents a,
+.privacy-security-link a {
+  color: var(--color-burgundy-800);
+  font-weight: var(--font-weight-semibold);
+  text-underline-offset: 3px;
+}
+
+.privacy-contents a:focus-visible,
+.privacy-security-link a:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.privacy-section {
+  margin-bottom: var(--space-6);
+  scroll-margin-top: var(--space-6);
+}
+
+.privacy-section__title {
+  margin: 0 0 var(--space-2);
+  color: var(--color-burgundy-800);
+  font-family: var(--font-heading);
+  font-size: clamp(1.35rem, 2vw, 1.65rem);
+  line-height: 1.25;
+}
+
+.privacy-section p.privacy-section__draft,
+.privacy-block > .privacy-section__draft {
+  color: var(--color-text-secondary);
+  font-size: 1.125rem;
+  font-style: italic;
+}
+
+.privacy-security-link {
+  margin-top: var(--space-8);
+  padding-top: var(--space-6);
+  border-top: 2px solid var(--color-gold-400);
+}

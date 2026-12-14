@@ -47,6 +47,9 @@ const productionPageMarkers = [
   'Mitä Sujuvast tarjoaa?',
   // GUI-PUBLIC-02A: the introduction page.
   'Näin Sujuvast helpottaa arkea',
+  // GUI-PUBLIC-03A: the privacy page without the statement draft.
+  'Yksityisyytesi on tärkeä.',
+  'Tietosuojaseloste julkaistaan ennen palvelun käyttöönottoa.',
   'Vahva tietoturva on ollut Sujuvastin suunnittelun lähtökohtana alusta asti.',
   'Vahvistuskoodi',
   'Valitse organisaatio',
@@ -57,6 +60,17 @@ const productionPageMarkers = [
   'Vie Exceliin',
 ];
 
+
+// GUI-PUBLIC-03A: the draft of the privacy statement stays in development until the
+// GUI-PUBLIC-03B gate.
+const privacyDraftMarkers = [
+  'Täydennetään ennen julkaisua.',
+  'Luonnos. Seloste täydennetään',
+  'Sisällysluettelo',
+  'Kutsumanimimalli',
+  'Valvontaviranomainen',
+  'välttämättömiä evästeitä',
+];
 
 const textExtensions = ['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt'];
 const maximumImageBytes = 600 * 1024;
@@ -119,6 +133,13 @@ describe('production build', () => {
     const content = readTextFiles(outputDirectory);
     expect(content).toContain('Kirjaudu sisään');
     for (const marker of demoMarkers) {
+      expect(content).not.toContain(marker);
+    }
+  });
+
+  it('leaves the privacy statement draft out', () => {
+    const content = readTextFiles(outputDirectory);
+    for (const marker of privacyDraftMarkers) {
       expect(content).not.toContain(marker);
     }
   });

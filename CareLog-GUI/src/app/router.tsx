@@ -5,8 +5,8 @@ import { AliasClientsPage } from '../features/clients/alias/AliasClientsPage';
 import { ClientsPage } from '../features/clients/ClientsPage';
 import { HomePage } from '../features/home/HomePage';
 import { PublicHomePage } from '../features/public/PublicHomePage';
-import { PublicInfoPage } from '../features/public/PublicInfoPage';
 import { PublicIntroPage } from '../features/public/PublicIntroPage';
+import { PublicPrivacyPage } from '../features/public/PublicPrivacyPage';
 import { PublicLayout } from '../features/public/PublicLayout';
 import { ReportsPage } from '../features/reports/ReportsPage';
 import { RoutesPage } from '../features/routes/RoutesPage';
@@ -103,7 +103,7 @@ export function AppRoutes() {
       <Route element={<PublicLayout />}>
         <Route path="/" element={<PublicHomePage />} />
         <Route path="/esittely" element={<PublicIntroPage />} />
-        <Route path="/tietosuoja" element={<PublicInfoPage title="Tietosuoja" />} />
+        <Route path="/tietosuoja" element={<PublicPrivacyPage />} />
       </Route>
       <Route element={<AuthLayout />}>
         <Route path="/kirjaudu" element={<LoginPage />} />

@@ -75,7 +75,7 @@ describe('public home page', () => {
     expect(within(navigation).getByRole('img', { name: 'Suomeksi' })).toBeInTheDocument();
 
     await user.click(within(navigation).getByRole('link', { name: 'Tietosuoja' }));
-    expect(screen.getByRole('heading', { level: 1, name: 'Tietosuoja' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Yksityisyytesi on tärkeä.' })).toBeInTheDocument();
     expect(within(navigation).getByRole('link', { name: 'Tietosuoja' })).toHaveAttribute('aria-current', 'page');
 
     await user.click(within(navigation).getByRole('link', { name: 'Esittely' }));

@@ -62,7 +62,7 @@ test.describe('GUI-PUBLIC-01 public home page', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Näin Sujuvast helpottaa arkea' })).toBeVisible();
 
     await navigation.getByRole('link', { name: 'Tietosuoja' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Tietosuoja' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Yksityisyytesi on tärkeä.' })).toBeVisible();
 
     await navigation.getByRole('link', { name: 'Etusivu' }).click();
     await page.getByRole('main').getByRole('link', { name: 'Kirjaudu sisään' }).click();
