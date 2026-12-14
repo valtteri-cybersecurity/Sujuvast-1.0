@@ -13,7 +13,8 @@ Rules of this module:
     - The AWS credentials are read from the three environment variables of
       temporary credentials and are passed to botocore directly, so botocore
       never searches for other credentials (shared files or a metadata
-      service). A long-lived access key is refused.
+      service). A long-lived access key is refused. A long-running process
+      can give a renewable source instead (aws_credential_source.py).
     - A new token is signed for every connection attempt. A token is never
       kept.
     - A token holds the access key id and the session token in clear text, so
@@ -26,6 +27,7 @@ Rules of this module:
 import hashlib
 import logging
 import os
+import threading
 from collections.abc import Mapping
 from datetime import datetime
 from datetime import timedelta
@@ -34,6 +36,7 @@ from typing import NoReturn
 import botocore.session
 
 from carelog.config.errors import CredentialError
+from carelog.database.aws_credential_source import RefreshingAwsCredentialSource
 from carelog.database.database_settings import get_dsql_endpoint_region
 from carelog.database.workload_credentials import DSQL_MAX_CREDENTIAL_LIFETIME
 from carelog.database.workload_credentials import WorkloadCredential
@@ -72,17 +75,37 @@ class DsqlCredentialProvider:
 
     # A plain class with __slots__, like the other secret holders, so that
     # vars() cannot collect the signing client from it.
-    __slots__ = ("_hostname", "_region", "_environ", "_client", "_fingerprint")
+    __slots__ = (
+        "_hostname",
+        "_region",
+        "_environ",
+        "_source",
+        "_lock",
+        "_client",
+        "_fingerprint",
+    )
 
-    def __init__(self, *, hostname: str, environ: Mapping | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        hostname: str,
+        environ: Mapping | None = None,
+        source: RefreshingAwsCredentialSource | None = None,
+    ) -> None:
         # The region comes from the checked host name, so a token is never
         # signed for a host or a region that the settings would refuse.
         region = get_dsql_endpoint_region(hostname)
-        if environ is None:
+        # Exactly one place of the credentials, never a fallback between two.
+        if source is not None:
+            if type(source) is not RefreshingAwsCredentialSource or environ is not None:
+                raise CredentialError(PROVIDER_UNAVAILABLE_ERROR)
+        elif environ is None:
             environ = os.environ
         object.__setattr__(self, "_hostname", hostname)
         object.__setattr__(self, "_region", region)
         object.__setattr__(self, "_environ", environ)
+        object.__setattr__(self, "_source", source)
+        object.__setattr__(self, "_lock", threading.Lock())
         object.__setattr__(self, "_client", None)
         object.__setattr__(self, "_fingerprint", None)
 
@@ -99,20 +122,36 @@ class DsqlCredentialProvider:
         raise TypeError(SECRET_COPY_ERROR)
 
     def get_credential(self, now: datetime) -> WorkloadCredential:
-        """Return a new token that is valid for TOKEN_LIFETIME after "now"."""
-        access_key_id, secret_key, session_token = _read_temporary_credentials(
-            self._environ
-        )
+        """Return a new token that is valid for TOKEN_LIFETIME after "now".
+
+        With a source the token is reported to end no later than the
+        credentials that sign it.
+        """
+        expires_at = now + TOKEN_LIFETIME
+        if self._source is None:
+            access_key_id, secret_key, session_token = _read_temporary_credentials(
+                self._environ
+            )
+        else:
+            credentials = self._source.get_credentials(now)
+            access_key_id = credentials.access_key_id
+            secret_key = credentials.secret_access_key
+            session_token = credentials.session_token
+            if credentials.expires_at < expires_at:
+                expires_at = credentials.expires_at
 
         # Only a digest of the credentials is kept, to see when they change.
         fingerprint = _fingerprint_credentials(access_key_id, secret_key, session_token)
-        client = self._client
-        if client is None or fingerprint != self._fingerprint:
-            client = _create_signing_client(
-                self._region, access_key_id, secret_key, session_token
-            )
-            object.__setattr__(self, "_client", client)
-            object.__setattr__(self, "_fingerprint", fingerprint)
+        # The client and its fingerprint change together, so that parallel
+        # callers never get the client of other credentials.
+        with self._lock:
+            client = self._client
+            if client is None or fingerprint != self._fingerprint:
+                client = _create_signing_client(
+                    self._region, access_key_id, secret_key, session_token
+                )
+                object.__setattr__(self, "_client", client)
+                object.__setattr__(self, "_fingerprint", fingerprint)
 
         # Checked before every signing, because the logging settings of the
         # process can change after the client was built.
@@ -135,7 +174,7 @@ class DsqlCredentialProvider:
 
         # botocore signs with its own clock, which is not earlier than "now",
         # so the token is valid at least until this moment.
-        return WorkloadCredential(token=token, expires_at=now + TOKEN_LIFETIME)
+        return WorkloadCredential(token=token, expires_at=expires_at)
 
 
 def create_dsql_credential_provider(
