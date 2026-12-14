@@ -263,6 +263,19 @@ def public_receipt(receipt, details):
 # Receipts
 
 
+def is_same_receipt(receipt, expense_date, amount, category, cost_class, visit_id, client_id):
+    """Tell whether a stored receipt has the plain values of a create request."""
+    if receipt["expense_date"] != expense_date:
+        return False
+    if receipt["amount"] != amount:
+        return False
+    if receipt["category"] != category or receipt["cost_class"] != cost_class:
+        return False
+    if receipt["visit_id"] != visit_id:
+        return False
+    return receipt["own_client_id"] == client_id
+
+
 def write_details(access, protection, actor, expense_id, expected_revision, merchant, notes):
     # The details are sealed between two transactions, never inside a unit
     # of work that a retry would run again (KMS budget rule). The write
@@ -344,12 +357,17 @@ def create_receipt(
             if existing is None:
                 raise ReceiptConflictError(CONFLICT_ERROR)
 
-        # The details of an existing receipt are completed only when it
-        # never got any (revision 1)
+        # A replay must be the same request (A's L4): another receipt under a
+        # used key, or a key of a deleted receipt, is a conflict and changes
+        # nothing.
         receipt = receipt_records.select_receipt(cursor, organization_id, actor["id"], existing)
-        incomplete = receipt is not None and receipt["revision"] == 1
-        if incomplete and receipt["details_envelope"] is not None:
-            incomplete = False
+        if receipt is None or not is_same_receipt(receipt, expense_date, amount, category,
+                                                  cost_class, visit_id, client_id):
+            raise ReceiptConflictError(CONFLICT_ERROR)
+
+        # The details of the same receipt are completed only when it never
+        # got any (revision 1)
+        incomplete = receipt["revision"] == 1 and receipt["details_envelope"] is None
         return actor, existing, False, incomplete
 
     actor, expense_id, created, needs_details = run_protected_transaction(

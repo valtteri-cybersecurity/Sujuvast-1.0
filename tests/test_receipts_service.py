@@ -641,3 +641,63 @@ def test_orphan_sweep_goes_page_by_page(tmp_path, monkeypatch):
     assert receipts.sweep_orphan_objects(storage, after=keys[2], limit=2) == {
         "removed": 0, "next_after": None,
     }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"amount": Decimal("12.51")},
+        {"expense_date": TODAY.replace(day=2)},
+        {"category": "customer", "client_id": None},
+        {"cost_class": "fuel"},
+    ],
+)
+def test_replay_with_other_values_is_a_conflict(world, changes):
+    # A's L4: a used key never returns or changes another receipt
+    values = create_values()
+    first = receipts.create_receipt(world.worker, world.protection, **values)
+    changed = dict(values)
+    for name in changes:
+        changed[name] = changes[name]
+    if changed.get("category") == "customer":
+        client_id = insert_client(world.cursor, world.users["worker"])
+        changed["client_id"] = client_id
+    with pytest.raises(ReceiptConflictError):
+        receipts.create_receipt(world.worker, world.protection, **changed)
+    assert count_expenses(world.cursor) == 1
+    world.cursor.execute("SELECT amount, revision FROM expenses WHERE id = %s", (first["id"],))
+    assert world.cursor.fetchone() == (Decimal("12.50"), 1)
+
+
+def test_replay_never_adds_details_to_another_receipt(world, open_gate):
+    values = create_values()
+    receipts.create_receipt(world.worker, world.protection, **values)
+    changed = dict(values)
+    changed["amount"] = Decimal("99.00")
+    changed["merchant"] = "Apteekki"
+    with pytest.raises(ReceiptConflictError):
+        receipts.create_receipt(world.worker, world.protection, **changed)
+    world.cursor.execute("SELECT details_payload, revision FROM expenses")
+    assert world.cursor.fetchall() == [(None, 1)]
+    assert world.provider.create_contexts == []
+
+
+def test_replay_of_a_deleted_receipt_is_a_conflict(world):
+    values = create_values()
+    first = receipts.create_receipt(world.worker, world.protection, **values)
+    receipts.delete_receipt(world.worker, first["id"])
+    with pytest.raises(ReceiptConflictError):
+        receipts.create_receipt(world.worker, world.protection, **values)
+    assert count_expenses(world.cursor) == 1
+
+
+def test_same_replay_completes_missing_details(world, open_gate):
+    values = create_values(merchant="K-Market")
+    # The first call stopped after the receipt and before its details
+    plain = dict(values)
+    del plain["merchant"]
+    first = receipts.create_receipt(world.worker, world.protection, **plain)
+    again = receipts.create_receipt(world.worker, world.protection, **values)
+    assert again == {"id": first["id"], "created": False}
+    receipt = receipts.get_receipt(world.worker, world.protection, first["id"])
+    assert receipt["merchant"] == "K-Market"
