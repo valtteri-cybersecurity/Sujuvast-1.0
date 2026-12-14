@@ -1,17 +1,13 @@
 import { useCallback } from 'react';
-import { useOutletContext } from 'react-router-dom';
 import { Button } from '../../components/Button';
 import { LilyDecoration } from '../../components/LilyDecoration';
 import { PageContainer } from '../../components/PageContainer';
 import { StatusBanner } from '../../components/StatusBanner';
-import { SummaryCard } from '../../components/SummaryCard';
-import { useCompactLayout } from '../../hooks/useCompactLayout';
-import type { LayoutOutletContext } from '../../types/navigation';
 import { LOAD_ERROR_MESSAGE } from '../directory/directoryRules';
 import { useLoadedData } from '../directory/useLoadedData';
 import type { HomeGateway } from './homeGateway';
-import { PrimaryActionButtons } from './PrimaryActionButtons';
 import { SummarySection } from './SummarySection';
+import { TodayTiles } from './TodayTiles';
 import { UpcomingVisitsSection } from './UpcomingVisitsSection';
 import { WelcomeSection } from './WelcomeSection';
 
@@ -20,26 +16,22 @@ interface HomePageProps {
 }
 
 export function HomePage({ gateway }: HomePageProps) {
-  const { notify } = useOutletContext<LayoutOutletContext>();
-  const isCompact = useCompactLayout();
   const load = useCallback(() => gateway.load(), [gateway]);
   const { data, failed, refresh } = useLoadedData(load);
-  // The compact layout offers these actions in the bottom navigation instead.
-  let primaryActions = null;
-  if (!isCompact) {
-    primaryActions = <PrimaryActionButtons onNotify={notify} />;
-  }
+  // Luo käynti is in the sidebar right under Etusivu and in the bottom bar, not in the content.
 
   // A failed load shows an error and never example figures.
   let content = <StatusBanner variant="loading" message="Ladataan tietoja…" />;
   if (data) {
+    // The compact layout hides the tiles and shows the welcome card and the upcoming visits at once.
+    let todayTiles = null;
+    const today = data.summaryCards.find((summary) => summary.id === 'today');
+    if (today) {
+      todayTiles = <TodayTiles today={today} />;
+    }
     content = (
       <>
-        <div className="home-page__daily-summaries">
-          {data.summaryCards.map((summary) => (
-            <SummaryCard data={summary} key={summary.id} />
-          ))}
-        </div>
+        {todayTiles}
         <div className="home-page__details">
           <UpcomingVisitsSection upcomingVisits={data.upcomingVisits} />
           <SummarySection weeklyMetrics={data.weeklyMetrics} />
@@ -61,7 +53,6 @@ export function HomePage({ gateway }: HomePageProps) {
     <PageContainer>
       <div className="home-page">
         <WelcomeSection />
-        {primaryActions}
         {content}
         <div className="home-page__bottom-decorations" aria-hidden="true">
           <LilyDecoration variant="mobile-bottom-left" className="home-page__bottom-lily home-page__bottom-lily--left" />

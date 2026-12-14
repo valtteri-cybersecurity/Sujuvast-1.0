@@ -38,6 +38,7 @@ Both were processed with smooth color-distance alpha matting and color decontami
 ## Public home page hero (GUI-PUBLIC-01)
 
 - `decorations/public-hero-laptop.webp`: the owner's approved mockup (omistajan hyväksymä mallikuva, synteettinen sisältö) `docs/Sujuvast-GUI/desktop/Sujuvast Hero_ Seamless Workday Management.png` (1448×1086), crop `(598, 84, 1448, 512)`, kept at 850×428. The edges were faded into transparency with a smoothstep alpha ramp (left 110 px, right 40 px, top 70 px, bottom 46 px) so the scene blends into the cream page. Encoded with Pillow 10.2.0 (WebP quality 86, alpha quality 90, method 6), 38 kB. Every name and figure on the laptop screen is synthetic.
+- Update (signed-in home alignment): the laptop screen area of the mockup, `(752, 121)–(1288, 434)`, was replaced before the crop with a real screenshot of the finished signed-in home page (development preview, synthetic data, 1440×841, Chromium via Playwright), resized to 536×313 with Lanczos. The rest of the mockup scene is unchanged. Same crop, alpha ramp and encoding; 36 kB. The marketing image now shows the actual interface, including Luo käynti in the sidebar.
 
 ## Locally hosted fonts
 

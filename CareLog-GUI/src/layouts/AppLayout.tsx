@@ -29,7 +29,7 @@ export function AppLayout({ onSignOut }: AppLayoutProps = {}) {
   const isVisitView = pathname === '/luo-kaynti';
   let activeItemId = 'home';
   if (isVisitView) {
-    activeItemId = '';
+    activeItemId = 'visit';
   } else if (pathname.startsWith('/asiakkaat')) {
     activeItemId = 'customers';
   } else if (pathname.startsWith('/palvelut')) {

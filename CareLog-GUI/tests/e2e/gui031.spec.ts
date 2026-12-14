@@ -92,8 +92,9 @@ test('bottom navigation is fixed, equal, readable and never covers content', asy
     const barBox = await box(bar);
     expect(barBox.y + barBox.height, label).toBeCloseTo(viewport.height, 0);
 
+    // Luo käynti, Käynnit and Raportit; Luo matka was removed by the owner.
     const items = await bar.getByRole('button').all();
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(3);
     const widths: number[] = [];
     for (const item of items) {
       widths.push(Math.round((await box(item)).width));
@@ -388,18 +389,20 @@ test('desktop visit creation uses the same two steps inside the form', async ({ 
   await expect(toggle).toBeFocused();
 });
 
-test('the bar shows visible focus and brings its feedback into view', async ({ page }) => {
+test('the bar shows visible focus and opens its destination from the keyboard', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/etusivu');
-  // Luo matka is not implemented yet, so Enter gives the feedback this test is about.
-  const trip = page.locator('.bottom-nav').getByRole('button', { name: 'Luo matka' });
-  await trip.focus();
+  // Every action of the bar is implemented since Luo matka was removed.
+  const bar = page.locator('.bottom-nav');
+  await expect(bar.getByRole('button')).toHaveText(['Luo käynti', 'Käynnit', 'Raportit']);
+  const visits = bar.getByRole('button', { name: 'Käynnit' });
+  await visits.focus();
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
-  const outline = await trip.evaluate((element) => window.getComputedStyle(element).outlineStyle);
+  const outline = await visits.evaluate((element) => window.getComputedStyle(element).outlineStyle);
   expect(outline).toBe('solid');
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('status')).toBeInViewport();
+  await expect(page).toHaveURL(/\/kaynnit$/);
 });
 
 test('the desktop layout has no bottom navigation and keeps its controls', async ({ page }) => {
@@ -407,7 +410,8 @@ test('the desktop layout has no bottom navigation and keeps its controls', async
     await page.setViewportSize({ width, height: 1024 });
     await page.goto('/etusivu');
     await expect(page.locator('.bottom-nav')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Luo matka' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Luo matka' })).toHaveCount(0);
+    await expect(page.getByLabel('Päänavigaatio').getByRole('button', { name: 'Luo käynti' })).toBeVisible();
     await page.goto('/luo-kaynti');
     await expect(page.getByRole('button', { name: /Alkamisaika/ })).toHaveAttribute('aria-expanded', 'true');
     await expect(page.getByRole('textbox', { name: 'Muistiinpanot' })).toBeVisible();

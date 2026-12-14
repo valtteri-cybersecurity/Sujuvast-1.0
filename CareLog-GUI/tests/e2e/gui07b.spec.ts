@@ -219,7 +219,7 @@ test('a client route is added with a reordered stop and typed kilometres, then e
 
   // The visit view offers the new route at once, without a reload.
   await sidebar(page).getByRole('button', { name: 'Etusivu' }).click();
-  await page.locator('.primary-actions__visit').click();
+  await sidebar(page).getByRole('button', { name: 'Luo käynti' }).click();
   await page.locator('.visit-modes').getByRole('button', { name: 'Laajanäkymä' }).click();
   const plan = page.getByRole('form', { name: 'Laajanäkymä' });
   await plan.getByLabel('Asiakas', { exact: true }).selectOption('3');
@@ -297,7 +297,7 @@ test('an own route is added from places and offered in Merkitse toteutuneeksi', 
   );
 
   await sidebar(page).getByRole('button', { name: 'Etusivu' }).click();
-  await page.locator('.primary-actions__visit').click();
+  await sidebar(page).getByRole('button', { name: 'Luo käynti' }).click();
   await page.locator('.visit-modes').getByRole('button', { name: 'Merkitse toteutuneeksi' }).click();
   const completion = page.getByRole('form', { name: 'Merkitse toteutuneeksi' });
   await completion.locator('.visit-pick', { hasText: 'Asiakaskäynti' }).click();

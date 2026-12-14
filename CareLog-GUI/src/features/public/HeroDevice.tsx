@@ -1,8 +1,8 @@
 import heroLaptopUrl from '../../assets/decorations/public-hero-laptop.webp';
 
 /**
- * The laptop scene of the hero, cropped from the owner's approved mockup. Every name and figure
- * on its screen is synthetic.
+ * The laptop scene of the hero, cropped from the owner's approved mockup. Its screen shows a real
+ * screenshot of the signed-in home page with synthetic data.
  */
 export function HeroDevice() {
   return (

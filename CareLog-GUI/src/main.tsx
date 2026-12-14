@@ -12,6 +12,7 @@ import './styles/calendar.css';
 import './styles/routes.css';
 import './styles/reports.css';
 import './styles/public.css';
+import './styles/home.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

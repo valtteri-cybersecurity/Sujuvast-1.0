@@ -1,7 +1,6 @@
-import { CalendarPlus, CarFront, ChevronRight } from 'lucide-react';
+import { CalendarPlus, ChevronRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '../../components/Button';
-import { getUnavailableMessage } from '../../navigation/navigationConfig';
 
 interface PrimaryActionButtonsProps {
   onNotify: (message: string) => void;
@@ -22,14 +21,6 @@ export function PrimaryActionButtons({ onNotify }: PrimaryActionButtonsProps) {
         }}
       >
         Luo käynti
-      </Button>
-      <Button
-        icon={CarFront}
-        trailingIcon={ChevronRight}
-        className="primary-actions__action primary-actions__trip"
-        onClick={() => onNotify(getUnavailableMessage('Luo matka'))}
-      >
-        Luo matka
       </Button>
     </div>
   );
