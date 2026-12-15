@@ -112,16 +112,20 @@ def receipt_users(receipt_cursor):
     return insert_test_users(receipt_cursor)
 
 
-def test_migration_is_not_registered():
-    # Temporary guard: v026 and v027 come first. Remove or rewrite this test
-    # when v028 is registered in postgres_migrate.py.
-    versions = []
-    upgrades = []
-    for version, table, upgrade in postgres_migrate.MIGRATIONS:
-        versions.append(version)
-        upgrades.append(upgrade)
+def test_receipt_migration_is_not_registered():
+    # Version 28 belongs to documented invitations in the registered
+    # migration sequence. Receipt migration remains an unregistered
+    # candidate until its final version and rollout are approved.
+    from carelog.database.postgres_migrations import v028_documented_invitations
 
-    assert 28 not in versions
+    migrations = postgres_migrate.MIGRATIONS
+    versions = [version for version, _, _ in migrations]
+    upgrades = [upgrade for _, _, upgrade in migrations]
+
+    assert len(versions) == len(set(versions))
+    assert versions.count(28) == 1
+    assert (28, v028_documented_invitations.TABLES,
+            v028_documented_invitations.upgrade) in migrations
     assert v028_receipts.upgrade not in upgrades
 
 
@@ -555,13 +559,13 @@ def test_full_details_without_one_column_is_refused(receipt_cursor, receipt_user
     [
         ("details_aad_version", 1),
         ("details_aad_version", 3),
-        ("details_dek_id", token_bytes(15)),
-        ("details_dek_id", token_bytes(17)),
+        ("details_dek_id", b"\x01" * 15),
+        ("details_dek_id", b"\x01" * 17),
         ("details_provider_id", ""),
         ("details_kek_id", ""),
         ("details_kek_version", 0),
         ("details_wrapped_key", b""),
-        ("details_wrapped_key", token_bytes(4097)),
+        ("details_wrapped_key", b"\x01" * 4097),
         ("details_payload", b""),
     ],
 )
