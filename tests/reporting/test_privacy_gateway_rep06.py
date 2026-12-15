@@ -177,7 +177,7 @@ def test_allowed_payload_is_minimized_and_has_cryptographic_approval():
     assert result.payload.metrics == (SafeMetric(METRIC, Decimal("10.00"), "visits"),)
     assert result.payload.period_kind == "month"
     assert result.payload.period_length == "28_31"
-    assert gateway.verify("business_summary", result.payload, result.approval)
+    assert gateway.verify("business_summary", result.payload, result.approval, CONTEXT, 7)
     assert source.calls == 1
     assert guard.calls == 1
     assert len(audit.events) == 1
@@ -323,9 +323,9 @@ def test_modification_forgery_and_purpose_reuse_invalidate_approval():
     gateway, source, guard, audit, request = configured_gateway()
     decision = gateway.prepare(CONTEXT, request, "business_summary", (METRIC,))
     changed = replace(decision.payload, metrics=(SafeMetric(METRIC, Decimal("11.00"), "visits"),))
-    assert not gateway.verify("business_summary", changed, decision.approval)
-    assert not gateway.verify("business_summary", decision.payload, "0" * 64)
-    assert not gateway.verify("operational_planning", decision.payload, decision.approval)
+    assert not gateway.verify("business_summary", changed, decision.approval, CONTEXT, 7)
+    assert not gateway.verify("business_summary", decision.payload, "0" * 64, CONTEXT, 7)
+    assert not gateway.verify("operational_planning", decision.payload, decision.approval, CONTEXT, 7)
 
 
 def test_comparison_uses_authorized_history_and_has_no_raw_baseline():
@@ -340,7 +340,7 @@ def test_comparison_uses_authorized_history_and_has_no_raw_baseline():
     assert guard.history_calls == 1
     assert set(asdict(result.payload.comparisons[0])) == {"metric_id", "percentage_change"}
     changed = replace(result.payload, comparisons=(SafeComparison(METRIC, Decimal("99.00")),))
-    assert not gateway.verify("business_summary", changed, result.approval)
+    assert not gateway.verify("business_summary", changed, result.approval, CONTEXT, 7)
 
 
 @pytest.mark.parametrize("problem", ("small_group", "unknown_group", "unknown_coverage", "old_version", "rare"))
@@ -429,7 +429,7 @@ def test_fake_provider_accepts_only_verified_request_without_network(monkeypatch
     monkeypatch.setattr("socket.socket", fail_socket)
     gateway, source, guard, audit, request = configured_gateway()
     decision = gateway.prepare(CONTEXT, request, "business_summary", (METRIC,))
-    provider = FakeAIProvider(gateway, provider_allowed)
+    provider = FakeAIProvider(gateway, provider_allowed, CONTEXT, 7)
     approved = AIAnalysisRequest("business_summary", decision.payload, decision.approval)
     assert provider.analyze(approved) == AIAnalysisResponse(())
     forged = replace(approved, approval="0" * 64)
@@ -439,9 +439,9 @@ def test_fake_provider_accepts_only_verified_request_without_network(monkeypatch
     with pytest.raises(ValueError, match="not authorized"):
         provider.analyze(changed)
     with pytest.raises(ValueError, match="not authorized"):
-        FakeAIProvider(gateway, provider_denied).analyze(approved)
+        FakeAIProvider(gateway, provider_denied, CONTEXT, 7).analyze(approved)
     with pytest.raises(ValueError, match="Provider unavailable") as error:
-        FakeAIProvider(gateway, provider_error).analyze(approved)
+        FakeAIProvider(gateway, provider_error, CONTEXT, 7).analyze(approved)
     assert "credential or private data" not in str(error.value)
 
 
@@ -463,4 +463,14 @@ def test_ai_output_is_restricted_to_explicit_allowed_enums(interpretations):
 def test_fake_provider_rejects_invalid_timeout(timeout):
     gateway, source, guard, audit, request = configured_gateway()
     with pytest.raises(ValueError):
-        FakeAIProvider(gateway, provider_allowed, timeout_seconds=timeout)
+        FakeAIProvider(gateway, provider_allowed, CONTEXT, 7, timeout_seconds=timeout)
+
+
+def test_fake_provider_binds_approval_to_trusted_actor_and_context():
+    gateway, source, guard, audit, request = configured_gateway()
+    decision = gateway.prepare(CONTEXT, request, "business_summary", (METRIC,))
+    approved = AIAnalysisRequest("business_summary", decision.payload, decision.approval)
+    with pytest.raises(ValueError, match="not authorized"):
+        FakeAIProvider(gateway, provider_allowed, CONTEXT, 8).analyze(approved)
+    with pytest.raises(ValueError, match="not authorized"):
+        FakeAIProvider(gateway, provider_allowed, object(), 7).analyze(approved)

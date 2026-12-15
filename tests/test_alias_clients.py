@@ -118,6 +118,26 @@ def test_runtime_refuses_every_operation(monkeypatch, database, policy):
     assert "commit" not in database["log"]
 
 
+def test_add_refuses_dsql_before_preparation_or_protection(monkeypatch):
+    calls = []
+
+    class Components:
+        def __getattribute__(self, name):
+            calls.append(name)
+            raise AssertionError("components must not be used")
+
+    def injected_engine():
+        calls.append("engine")
+        return alias_clients.ENGINE_DSQL
+
+    monkeypatch.setattr(alias_clients, "get_database_engine", injected_engine)
+
+    with pytest.raises(AliasStorageUnavailableError):
+        alias_clients.add_alias_client(access(), {"nickname": CANARY}, Components())
+
+    assert calls == ["engine"]
+
+
 def test_runtime_resolver_refuses_even_with_a_working_protector_and_store(database):
     store = FakeStore()
     components = build_test_components(

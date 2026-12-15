@@ -12,6 +12,14 @@ def reserve_client_id(cursor: Cursor) -> int:
     cursor.execute("SELECT nextval('public.clients_id_seq'::regclass)")
 
     row = cursor.fetchone()
-    if row is None or type(row[0]) is not int or row[0] < 1:
+    # Customer API paths and service checks use the signed 32-bit ID range.
+    # DSQL's identity sequence is BIGINT, so refuse exhaustion past the range
+    # the application can safely address instead of creating an unusable row.
+    if (
+        row is None
+        or type(row[0]) is not int
+        or row[0] < 1
+        or row[0] > 2147483647
+    ):
         raise RuntimeError("Invalid reserved client identity")
     return row[0]

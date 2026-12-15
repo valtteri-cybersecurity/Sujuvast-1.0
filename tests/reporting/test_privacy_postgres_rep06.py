@@ -52,8 +52,17 @@ def test_postgres_gateway_preserves_ownership_and_blocks_unproven_coverage(repor
     insert_report_visit(report_database, worker, service, "completed", completed_date=date(2026, 3, 5))
     insert_report_visit(report_database, other, service, "completed", completed_date=date(2026, 3, 6))
     period = ReportPeriod(date(2026, 3, 1), date(2026, 3, 31), False, "month")
-    engine = ReportEngine(reporting_source.PostgresReportDataSource())
-    source = ObservedSource(ReportingGatewaySource(engine))
+    engines = {}
+    for role in ("worker", "other_worker", "admin"):
+        engines[user_ids[role]] = ReportEngine(
+            reporting_source.PostgresReportDataSource(user_ids.access(role))
+        )
+
+    class ActorSource:
+        def generate(self, request):
+            return engines[request.actor_user_id].generate(request)
+
+    source = ObservedSource(ReportingGatewaySource(ActorSource()))
     gateway = PrivacyGateway(source, policy(), authorize, Guard(), Audit(), b"a" * 32,
                              verify_origin, clock)
     for actor in (worker, other, admin):

@@ -161,8 +161,8 @@ def test_client_sequence_has_a_pinned_name_and_reservation_fails_closed():
 
     columns, statement = application.client_definition()
     assert "SEQUENCE NAME public.clients_id_seq" in statement
-    assert reserve_client_id(Cursor((2147483648,))) == 2147483648
-    for row in (None, (0,), (-1,), (True,), ("1",)):
+    assert reserve_client_id(Cursor((2147483647,))) == 2147483647
+    for row in (None, (0,), (-1,), (2147483648,), (True,), ("1",)):
         with pytest.raises(RuntimeError, match="Invalid reserved client identity"):
             reserve_client_id(Cursor(row))
 

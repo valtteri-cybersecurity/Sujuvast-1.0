@@ -4,6 +4,9 @@ import sys
 
 import psycopg
 
+from carelog.config.errors import DatabaseConnectionError
+from carelog.database.database_settings import ENGINE_DSQL
+from carelog.database.postgres_connection import get_database_engine
 from carelog.database.repositories.auth_statement import AuthStatementError
 
 
@@ -13,6 +16,13 @@ class CommitOutcomeUnknown(Exception):
 
 def run_transaction(connect, authorize, work):
     """Both callbacks must use only this cursor, with no external side effects."""
+    try:
+        engine = get_database_engine()
+    except (ValueError, OSError):
+        raise DatabaseConnectionError("Database is unavailable") from None
+    if engine != ENGINE_DSQL:
+        raise DatabaseConnectionError("Database is unavailable")
+
     for attempt in range(3):
         connection = connect()
         try:
@@ -23,17 +33,17 @@ def run_transaction(connect, authorize, work):
                     context = authorize(cursor)
                     result = work(cursor, context)
             except (psycopg.Error, AuthStatementError) as error:
-                connection.rollback()
+                _rollback_quietly(connection)
                 if error.sqlstate != "40001" or attempt == 2:
                     raise
                 continue
             except Exception:
-                connection.rollback()
+                _rollback_quietly(connection)
                 raise
             try:
                 connection.commit()
             except psycopg.errors.SerializationFailure:
-                connection.rollback()
+                _rollback_quietly(connection)
                 if attempt == 2:
                     raise
                 continue
@@ -53,3 +63,11 @@ def run_transaction(connect, authorize, work):
                     # A close failure after a confirmed commit must not
                     # become an invitation to replay successful work.
                     raise CommitOutcomeUnknown("DSQL connection cleanup failed") from None
+
+
+def _rollback_quietly(connection):
+    """Keep the original outcome when rollback cannot reach the server."""
+    try:
+        connection.rollback()
+    except psycopg.Error:
+        return

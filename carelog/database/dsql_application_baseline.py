@@ -200,15 +200,25 @@ def missing_tables():
     return tuple(sorted(missing))
 
 
-def validate_for_activation(cursor):
-    """Never record a final version from schema coverage or column checks.
-
-    P1 column ACLs, definer equivalence and OCC evidence are not replaceable
-    by successful DDL. C-15 and AAD v2 are separate, still closed gates.
-    """
+def validate_for_activation(cursor, deployment=None, *, engine=None, ddl_digest=None):
+    """Require pinned DDL, catalog permissions and live approval to activate."""
     if missing_tables():
         raise DsqlBaselineError("Incomplete DSQL security/lifecycle baseline")
-    raise DsqlBaselineError("DSQL constraint, ownership and capability validation required")
+    if deployment is None or engine is None or ddl_digest is None:
+        raise DsqlBaselineError("DSQL activation evidence missing")
+    try:
+        from carelog.database import dsql_acl_validator
+        from carelog.database import dsql_security_matrix
+        from devtools import dsql_release_probe
+
+        validate_implemented_columns(cursor)
+        dsql_release_probe.validate_ddl(cursor, ddl_digest)
+        if dsql_security_matrix.validate_security_acl(cursor, deployment, engine=engine) is not True:
+            raise DsqlBaselineError("DSQL security validation did not pass")
+        dsql_acl_validator.require_dsql_activation()
+    except Exception:
+        raise DsqlBaselineError("DSQL activation validation did not pass") from None
+    raise DsqlBaselineError("DSQL activation approval missing")
 
 
 def validate_implemented_columns(cursor):

@@ -5,18 +5,25 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, StrictInt
 
 MAX_INT_VALUE = 2147483647
+
+
+def format_money(value: Decimal) -> str:
+    return format(value.quantize(Decimal("0.01")), "f")
+
+
+Money = Annotated[Decimal, PlainSerializer(format_money, return_type=str)]
 
 
 class ReceiptCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expense_date: date
-    amount: Decimal
+    amount: Money
     category: str
     cost_class: str | None = None
     # A visit or a client, never both; with a visit the client comes from it
@@ -76,9 +83,9 @@ class ReceiptPageKey(BaseModel):
 
 class ReceiptTotals(BaseModel):
     count: int
-    sum: Decimal
-    customer_sum: Decimal
-    company_sum: Decimal
+    sum: Money
+    customer_sum: Money
+    company_sum: Money
 
 
 class ReceiptListResponse(BaseModel):

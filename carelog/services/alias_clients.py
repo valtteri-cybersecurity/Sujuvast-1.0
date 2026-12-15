@@ -23,6 +23,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from carelog.database.postgres_connection import get_postgres_connection
+from carelog.database.database_settings import ENGINE_DSQL
+from carelog.database.postgres_connection import get_database_engine
 from carelog.security.alias_nickname_protection import EnvelopeNicknameProtector
 from carelog.profiles.alias.alias_rules import uniqueness_key
 from carelog.profiles.definitions import ProfileDefinition
@@ -67,6 +69,10 @@ MAX_CLIENT_ID = 2147483647
 REVISION_CONFLICT_ERROR = "Transaction rolled back"
 
 
+def _postgres_engine() -> str:
+    return get_database_engine()
+
+
 @dataclass(frozen=True, kw_only=True)
 class AliasComponents:
     """What the service is built from. Trusted server code creates it."""
@@ -75,6 +81,7 @@ class AliasComponents:
     organization_policy: Callable[[int], OrganizationProfilePolicy]
     protector: NicknameProtector
     store: AliasClientStore
+    database_engine: Callable[[], str] = get_database_engine
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -133,12 +140,14 @@ def build_alias_components(
                 configuration.load_stored_key,
             ),
             store=PostgresAliasClientStore(),
+            database_engine=get_database_engine,
         )
     return AliasComponents(
         resolver=build_profile_resolver(),
         organization_policy=load_organization_profile_policy,
         protector=UnavailableNicknameProtector(),
         store=UnavailableAliasClientStore(),
+        database_engine=_postgres_engine,
     )
 
 
@@ -338,8 +347,19 @@ def add_alias_client(
 
     validate_access(access)
 
+    # Keep DSQL disabled before ID reservation, protection or any DB work.
+    if components is None:
+        engine = _postgres_engine()
+    else:
+        engine = components.database_engine()
+    if engine == ENGINE_DSQL:
+        raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
+
     if components is None:
         components = build_alias_components()
+
+    if type(components.store) is UnavailableAliasClientStore:
+        raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
 
     prepared = _prepare(access, components, CustomerOperation.CREATE, fields, None)
 

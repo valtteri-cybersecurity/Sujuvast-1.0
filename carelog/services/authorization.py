@@ -103,6 +103,7 @@ from carelog.config.operation_budget import remove_budget
 from carelog.config.runtime_mode import MODE_DEVELOPMENT
 from carelog.config.runtime_mode import get_runtime_mode
 from carelog.database.database_settings import ENGINE_POSTGRES
+from carelog.database.database_settings import ENGINE_DSQL
 from carelog.database.postgres_connection import get_database_engine
 from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.database.repositories.lock_membership_fence import lock_membership_fence
@@ -280,6 +281,9 @@ def run_protected_transaction(
     attempts: int = DEFAULT_ATTEMPTS,
     sleep: object = time.sleep,
     random_fraction: object = random.random,
+    *,
+    authorize: object = None,
+    dsql_safe: bool = False,
 ) -> object:
     """Run work(cursor) in a new transaction, with bounded retries.
 
@@ -321,8 +325,26 @@ def run_protected_transaction(
     raises DatabaseConnectionError(ENGINE_UNAVAILABLE_ERROR) before any
     connection (C6).
     """
-    if not _is_postgres_engine():
+    try:
+        engine = get_database_engine()
+    except (ValueError, OSError):
+        engine = None
+    if engine == ENGINE_DSQL:
+        from carelog.database.dsql_transaction import run_transaction
+
+        if not dsql_safe or authorize is None:
+            raise DatabaseConnectionError(ENGINE_UNAVAILABLE_ERROR)
+        return run_transaction(connect, authorize, work)
+    if engine != ENGINE_POSTGRES:
         raise DatabaseConnectionError(ENGINE_UNAVAILABLE_ERROR)
+    if authorize is not None:
+        original_work = work
+
+        def postgres_work(cursor):
+            context = authorize(cursor)
+            return original_work(cursor, context)
+
+        work = postgres_work
 
     budget_token = None
     if get_current_budget() is None:

@@ -1,10 +1,14 @@
 """Offline composition and fail-closed checks, not live DSQL evidence."""
 
 import pytest
+from unittest.mock import Mock
 
 from carelog.database import dsql_application_baseline as application
 from carelog.database import dsql_business_baseline as business
+from carelog.database import dsql_acl_validator as acl
 from carelog.database import dsql_profile_alias_candidate as profile
+from carelog.database import dsql_security_matrix as matrix
+from devtools import dsql_release_probe as probe
 from carelog.database.dsql_baseline import DsqlBaselineError
 from carelog.database.dsql_baseline import check_steps
 
@@ -43,8 +47,47 @@ def test_profile_foreign_keys_and_identity_match_business_key_width():
 
 def test_schema_coverage_is_not_runtime_activation_evidence():
     assert application.missing_tables() == ()
-    with pytest.raises(DsqlBaselineError, match="capability validation required"):
+    with pytest.raises(DsqlBaselineError, match="evidence missing"):
         application.validate_for_activation(None)
+
+
+@pytest.mark.parametrize("failed_check", ("columns", "ddl", "acl", "approval"))
+def test_activation_requires_every_validation(monkeypatch, failed_check):
+    checks = []
+
+    def columns(cursor):
+        checks.append("columns")
+        if failed_check == "columns":
+            raise ValueError("private catalog detail")
+
+    def ddl(cursor, digest):
+        checks.append("ddl")
+        assert digest == "approved"
+        if failed_check == "ddl":
+            raise ValueError("private catalog detail")
+
+    def security(cursor, deployment, *, engine):
+        checks.append("acl")
+        assert deployment == "deployment" and engine == "engine"
+        if failed_check == "acl":
+            return False
+        return True
+
+    def approval():
+        checks.append("approval")
+        raise ValueError("private catalog detail")
+
+    monkeypatch.setattr(application, "validate_implemented_columns", columns)
+    monkeypatch.setattr(probe, "validate_ddl", ddl)
+    monkeypatch.setattr(matrix, "validate_security_acl", security)
+    monkeypatch.setattr(acl, "require_dsql_activation", approval)
+    with pytest.raises(DsqlBaselineError, match="activation validation did not pass") as caught:
+        application.validate_for_activation(
+            Mock(), "deployment", engine="engine", ddl_digest="approved"
+        )
+    assert caught.value.__suppress_context__ is True
+    stages = ("columns", "ddl", "acl", "approval")
+    assert checks == list(stages[:stages.index(failed_check) + 1])
 
 
 def test_no_grants_or_iam_mapping_are_activated_by_composition():

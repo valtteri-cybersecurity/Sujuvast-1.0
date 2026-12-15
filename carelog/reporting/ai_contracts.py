@@ -105,15 +105,18 @@ def validate_ai_response(response, request):
 class FakeAIProvider:
     """Test adapter: no networking, tools, free text, or side effects."""
 
-    def __init__(self, gateway, provider_allowed, timeout_seconds=5):
+    def __init__(self, gateway, provider_allowed, context, actor_user_id, timeout_seconds=5):
         from carelog.reporting.ai_gateway import PrivacyGateway
 
-        if type(gateway) is not PrivacyGateway or not callable(provider_allowed):
+        if (type(gateway) is not PrivacyGateway or not callable(provider_allowed)
+                or type(actor_user_id) is not int or actor_user_id <= 0):
             raise ValueError("Invalid provider configuration")
         if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 30:
             raise ValueError("Invalid timeout")
         self._gateway = gateway
         self._provider_allowed = provider_allowed
+        self._context = context
+        self._actor_user_id = actor_user_id
 
     def analyze(self, request):
         if type(request) is not AIAnalysisRequest:
@@ -122,6 +125,9 @@ class FakeAIProvider:
             allowed = self._provider_allowed("fake")
         except Exception:
             raise ValueError("Provider unavailable") from None
-        if allowed is not True or not self._gateway.verify(request.purpose, request.payload, request.approval):
+        # The provider request carries only minimized data; authorization context
+        # and actor must come from trusted server wiring, not from that request.
+        if allowed is not True or not self._gateway.verify(
+                request.purpose, request.payload, request.approval, self._context, self._actor_user_id):
             raise ValueError("AI request not authorized")
         return validate_ai_response(AIAnalysisResponse(()), request)

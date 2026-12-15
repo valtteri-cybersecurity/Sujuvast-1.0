@@ -24,6 +24,7 @@ from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.security import password_authentication as authentication
 from carelog.security import session_policy
 from carelog.security import session_service as service
+from carelog.database.database_settings import ENGINE_DSQL
 from carelog.security.password_authentication import PasswordAuthenticationResult
 from carelog.security.session_policy import ASSURANCE_AAL1
 from carelog.security.session_policy import ASSURANCE_AAL2
@@ -1450,6 +1451,18 @@ def test_client_cannot_choose_lifetime_or_assurance_in_the_signatures():
     assert revoke_names == ["token", "auth_connect", "policy", "clock"]
     for name in issue_names:
         assert name not in ("lifetime", "expires_at", "assurance_level", "generation", "user_id")
+
+
+def test_dsql_engine_does_not_activate_postgres_session_transactions(monkeypatch):
+    def dsql_engine():
+        return ENGINE_DSQL
+
+    monkeypatch.setattr(service, "get_database_engine", dsql_engine)
+    assert service._is_postgres_engine() is False
+    factory = ConnectionFactory()
+    with pytest.raises(service.SessionUnavailableError):
+        service._run_with_retries(factory, lambda cursor: (None, True), 1)
+    assert factory.attempts == 0
 
 
 # J. STATELESS, NO SECRETS, STRUCTURE

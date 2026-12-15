@@ -134,6 +134,7 @@ class DsqlCredentialProvider:
             access_key_id, secret_key, session_token = _read_temporary_credentials(
                 self._environ
             )
+            expires_at = _read_environment_expiry(self._environ, now, expires_at)
         else:
             credentials = self._source.get_credentials(now)
             access_key_id = credentials.access_key_id
@@ -220,6 +221,22 @@ def _read_aws_value(environ: Mapping, name: str) -> str:
     if len(value) == 0 or len(value) > MAX_AWS_VALUE_LENGTH:
         raise CredentialError(AWS_CREDENTIALS_ERROR)
     return value
+
+
+def _read_environment_expiry(environ: Mapping, now: datetime, fallback: datetime) -> datetime:
+    """Honor the AWS SDK credential expiry when credentials came from env."""
+    raw_expiry = environ.get("AWS_CREDENTIAL_EXPIRATION")
+    if raw_expiry is None:
+        return fallback
+    if type(raw_expiry) is not str:
+        raise CredentialError(AWS_CREDENTIALS_ERROR)
+    try:
+        expiry = datetime.fromisoformat(raw_expiry.replace("Z", "+00:00"))
+    except ValueError:
+        raise CredentialError(AWS_CREDENTIALS_ERROR) from None
+    if expiry.tzinfo is None or expiry.utcoffset() != timedelta(0) or expiry <= now:
+        raise CredentialError(AWS_CREDENTIALS_ERROR)
+    return min(fallback, expiry)
 
 
 def _fingerprint_credentials(

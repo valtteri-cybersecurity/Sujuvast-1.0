@@ -34,6 +34,28 @@ def connection():
     return item
 
 
+@pytest.fixture(autouse=True)
+def dsql_transaction_engine(monkeypatch):
+    monkeypatch.setattr(tx, "get_database_engine", Mock(return_value=tx.ENGINE_DSQL))
+
+
+@pytest.mark.parametrize("engine", ("postgres", None))
+def test_transaction_refuses_wrong_or_missing_engine_before_connect(monkeypatch, engine):
+    monkeypatch.setattr(tx, "get_database_engine", Mock(return_value=engine))
+    connect = Mock()
+    with pytest.raises(db.DatabaseConnectionError, match="Database is unavailable"):
+        tx.run_transaction(connect, Mock(), Mock())
+    connect.assert_not_called()
+
+
+def test_transaction_refuses_unreadable_engine_before_connect(monkeypatch):
+    monkeypatch.setattr(tx, "get_database_engine", Mock(side_effect=ValueError()))
+    connect = Mock()
+    with pytest.raises(db.DatabaseConnectionError, match="Database is unavailable"):
+        tx.run_transaction(connect, Mock(), Mock())
+    connect.assert_not_called()
+
+
 @pytest.mark.parametrize("outcome", ("ok", "residual", "lost", "read_error"))
 def test_cleanup_needs_an_independent_postcondition(outcome):
     first, second = connection(), connection()
@@ -150,6 +172,16 @@ def test_whole_transaction_retries_require_new_authorization(phase):
     second.close.assert_called_once()
     assert authorize.call_count == 2
     assert work.call_args.args[1] == "new"
+
+
+def test_occ_retry_survives_failed_rollback():
+    first, second = connection(), connection()
+    first.rollback.side_effect = psycopg.OperationalError()
+    authorize = Mock(side_effect=["old", "new"])
+    work = Mock(side_effect=[psycopg.errors.SerializationFailure(), "done"])
+    assert tx.run_transaction(Mock(side_effect=[first, second]), authorize, work) == "done"
+    assert authorize.call_count == 2
+    second.commit.assert_called_once()
 
 
 def test_revoked_context_stops_retry_before_work():

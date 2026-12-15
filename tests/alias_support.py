@@ -22,6 +22,7 @@ from carelog.security.aead import decrypt_bytes
 from carelog.security.aead import encrypt_bytes
 from carelog.security.alias_nickname_protection import AliasLookupDigester
 from carelog.services.alias_clients import AliasComponents
+from carelog.services.alias_clients import _postgres_engine
 from carelog.services.alias_protection import ProtectedNickname
 from carelog.services.exceptions import AliasNicknameTakenError
 
@@ -198,4 +199,5 @@ def build_test_components(protector=None, store=None, resolver=None, grant=None)
         organization_policy=grant,
         protector=protector,
         store=store,
+        database_engine=_postgres_engine,
     )
