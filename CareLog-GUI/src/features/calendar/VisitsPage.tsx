@@ -24,6 +24,7 @@ import {
   weekStartOf,
 } from './calendarDates';
 import type { VisitCalendarGateway } from './calendarGateway';
+import { loadRangeOf } from './calendarRange';
 import { YearView } from './YearView';
 import {
   calculateTotals,
@@ -95,9 +96,15 @@ function ViewToggle({ view, onSelect }: ViewToggleProps) {
   );
 }
 
+/** How many past years a source that loads by period offers, as its visits are not all known. */
+const PAST_YEAR_CHOICES = 10;
+
 /** The years a year menu offers: from the oldest visit to the newest, today's year included. */
-function yearChoices(visits: VisitRecord[], today: string, anchor: string): number[] {
+function yearChoices(visits: VisitRecord[], today: string, anchor: string, loadsEveryVisit: boolean): number[] {
   let lowest = Math.min(Number(today.slice(0, 4)), Number(anchor.slice(0, 4)));
+  if (!loadsEveryVisit) {
+    lowest = Math.min(lowest, Number(today.slice(0, 4)) - PAST_YEAR_CHOICES);
+  }
   let highest = Math.max(Number(today.slice(0, 4)), Number(anchor.slice(0, 4))) + 1;
   for (const visit of visits) {
     const day = visitDay(visit);
@@ -133,13 +140,18 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
   const navigate = useNavigate();
   const isCompact = useCompactLayout();
   const [params, setParams] = useSearchParams();
-  const { visits, options, errorKind, reload } = useCalendarData(gateway);
   const [pending, setPending] = useState<PendingChange | null>(null);
   const [pendingError, setPendingError] = useState('');
   const [isChanging, setIsChanging] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const today = dateInVisitZone(new Date());
   const state = readCalendarState(params, today);
+  // Only the days of the shown view are loaded from a source that loads by period.
+  const loadRange = loadRangeOf(state, today);
+  const { visits: loadedVisits, options, errorKind, reload } = useCalendarData(gateway, {
+    from: loadRange.from,
+    to: loadRange.to,
+  });
   const title = visitsSectionLabel();
 
   // The router commits an address change in a transition, so a second change can come before
@@ -181,21 +193,28 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
 
   const actions: VisitActions = {
     open: (visit) => update({ visitId: visit.id }),
-    edit: (visit) => {
+    edit: null,
+    copy: (visit) => openForm({ tila: 'laaja', kopioi: String(visit.id) }),
+    complete: (visit) => openForm({ tila: 'toteutunut', kaynti: String(visit.id) }),
+    cancel: null,
+    remove: null,
+  };
+  // Editing and cancelling are offered only when the data source can save them.
+  if (gateway.updateVisit) {
+    actions.edit = (visit) => {
       if (visit.status === 'completed') {
         openForm({ tila: 'toteutunut', muokkaa: String(visit.id) });
       } else {
         openForm({ tila: 'laaja', muokkaa: String(visit.id) });
       }
-    },
-    copy: (visit) => openForm({ tila: 'laaja', kopioi: String(visit.id) }),
-    complete: (visit) => openForm({ tila: 'toteutunut', kaynti: String(visit.id) }),
-    cancel: (visit) => {
+    };
+  }
+  if (gateway.cancelVisit) {
+    actions.cancel = (visit) => {
       setPendingError('');
       setPending({ kind: 'cancel', visit });
-    },
-    remove: null,
-  };
+    };
+  }
   if (gateway.deleteVisit) {
     actions.remove = (visit) => {
       setPendingError('');
@@ -210,10 +229,10 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
     setIsChanging(true);
     setPendingError('');
     try {
-      if (pending.kind === 'cancel') {
+      if (pending.kind === 'cancel' && gateway.cancelVisit) {
         await gateway.cancelVisit(pending.visit.id);
         notify('Käynti peruttu.');
-      } else if (gateway.deleteVisit) {
+      } else if (pending.kind === 'delete' && gateway.deleteVisit) {
         await gateway.deleteVisit(pending.visit.id);
         notify('Käynti poistettu esikatselusta.');
         if (state.visitId === pending.visit.id) {
@@ -311,7 +330,7 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
       </PageContainer>
     );
   }
-  if (!visits || !options) {
+  if (!options) {
     return (
       <PageContainer width="wide" header={header}>
         <StatusBanner variant="loading" message="Ladataan käyntejä…" />
@@ -319,7 +338,13 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
     );
   }
 
-  const years = yearChoices(visits, today, state.anchor);
+  // While a new period loads, the filters and the period navigation stay; only the calendar waits.
+  let visits: VisitRecord[] = [];
+  if (loadedVisits) {
+    visits = loadedVisits;
+  }
+  const loadingBanner = <StatusBanner variant="loading" message="Ladataan käyntejä…" />;
+  const years = yearChoices(visits, today, state.anchor, gateway.loadsEveryVisit);
   const criteriaCount = countCriteria(state.criteria);
   const isSearch = criteriaCount > 0;
 
@@ -367,31 +392,47 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
     );
   }
 
+  // A source that loads by period searches only the days it loaded; the view says which.
+  let searchNote = null;
+  if (loadRange.isLimited && !gateway.loadsEveryVisit) {
+    searchNote = <StatusBanner message={`Haku kattaa päivät ${formatDateRange(loadRange.from, loadRange.to)}.`} />;
+  }
+
   let main;
-  if (isSearch) {
+  if (isSearch && !loadedVisits) {
     main = (
-      <SearchResults
-        visits={searchVisits(visits, state.criteria, today)}
-        options={options}
-        actions={actions}
-        groupBy={state.groupBy}
-        openGroups={state.openGroups}
-        onGroupByChange={(groupBy: GroupBy) => update({ groupBy, openGroups: [] })}
-        onToggleGroup={(id: number) => {
-          const opened = currentState().openGroups;
-          let openGroups = [...opened, id];
-          if (opened.includes(id)) {
-            openGroups = [];
-            for (const openId of opened) {
-              if (openId !== id) {
-                openGroups.push(openId);
+      <>
+        {searchNote}
+        {loadingBanner}
+      </>
+    );
+  } else if (isSearch) {
+    main = (
+      <>
+        {searchNote}
+        <SearchResults
+          visits={searchVisits(visits, state.criteria, today)}
+          options={options}
+          actions={actions}
+          groupBy={state.groupBy}
+          openGroups={state.openGroups}
+          onGroupByChange={(groupBy: GroupBy) => update({ groupBy, openGroups: [] })}
+          onToggleGroup={(id: number) => {
+            const opened = currentState().openGroups;
+            let openGroups = [...opened, id];
+            if (opened.includes(id)) {
+              openGroups = [];
+              for (const openId of opened) {
+                if (openId !== id) {
+                  openGroups.push(openId);
+                }
               }
             }
-          }
-          update({ openGroups });
-        }}
-        onClear={clearCriteria}
-      />
+            update({ openGroups });
+          }}
+          onClear={clearCriteria}
+        />
+      </>
     );
   } else {
     let calendar = (
@@ -406,7 +447,9 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
         onSelectDay={(day) => update({ day })}
       />
     );
-    if (state.view === 'month') {
+    if (!loadedVisits) {
+      calendar = loadingBanner;
+    } else if (state.view === 'month') {
       calendar = (
         <MonthView
           month={month}
@@ -428,6 +471,10 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
         />
       );
     }
+    let summary = null;
+    if (loadedVisits) {
+      summary = <PeriodSummary title={summaryTitle} totals={calculateTotals(visitsInPeriod(visits, periodFrom, periodTo))} />;
+    }
     main = (
       <>
         <PeriodNavigation
@@ -443,7 +490,7 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
           onAdd={addVisit}
         />
         {calendar}
-        <PeriodSummary title={summaryTitle} totals={calculateTotals(visitsInPeriod(visits, periodFrom, periodTo))} />
+        {summary}
       </>
     );
   }
@@ -474,7 +521,7 @@ export function VisitsPage({ gateway }: VisitsPageProps) {
         <VisitDetail visit={openVisit} options={options} actions={actions} today={today} />
       </CalendarDialog>
     );
-  } else if (state.view === 'month' && state.day && !isSearch) {
+  } else if (state.view === 'month' && state.day && !isSearch && loadedVisits) {
     const day = state.day;
     const dayVisits = visitsOnDay(visits, day);
     let list = <p className="calendar-day__empty">Ei sovittuja käyntejä.</p>;

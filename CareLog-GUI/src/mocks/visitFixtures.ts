@@ -24,7 +24,7 @@ import type {
   SavedRouteLeg,
   ServiceOption,
 } from '../types/visit';
-import type { CalendarName, VisitRecord, VisitStatus } from '../types/visitRecord';
+import type { CalendarName, VisitRange, VisitRecord, VisitRecordChanges, VisitStatus } from '../types/visitRecord';
 import { addDays, dateInVisitZone, toInstant } from '../features/visits/visitTime';
 
 // Synthetic clients and services. Changes made in the preview are kept in memory only, for as
@@ -1443,19 +1443,38 @@ function copyVisit(record: VisitRecord): VisitRecord {
   return { ...record };
 }
 
+/** The preview calendar always loads every visit, so a range is not needed, and it can change them. */
+export interface PreviewVisitCalendarGateway extends VisitCalendarGateway {
+  loadVisits(range?: VisitRange): Promise<VisitRecord[]>;
+  readonly updateVisit: (visitId: number, changes: VisitRecordChanges) => Promise<void>;
+  readonly cancelVisit: (visitId: number) => Promise<void>;
+  readonly deleteVisit: (visitId: number) => Promise<void>;
+}
+
 /**
  * The preview calendar data: the same visit store as the visit forms, with the names of the
  * same client and service records, so a renamed client shows everywhere.
  */
-export const previewVisitCalendarGateway: VisitCalendarGateway = {
+export const previewVisitCalendarGateway: PreviewVisitCalendarGateway = {
   isPreview: true,
+  loadsEveryVisit: true,
 
+  // The preview data is small, so every visit is given whatever the range.
   async loadVisits() {
     const visits: VisitRecord[] = [];
     for (const record of visitStore()) {
       visits.push(copyVisit(record));
     }
     return visits;
+  },
+
+  async loadVisit(visitId: number) {
+    for (const record of visitStore()) {
+      if (record.id === visitId) {
+        return copyVisit(record);
+      }
+    }
+    return null;
   },
 
   async loadOptions() {

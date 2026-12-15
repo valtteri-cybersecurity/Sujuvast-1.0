@@ -193,10 +193,8 @@ function VisitPageContent({ gateway, calendarGateway, receiptGateway }: VisitPag
       }
       let found = null;
       try {
-        for (const visit of await source.loadVisits()) {
-          if (visit.id === wantedId) {
-            found = visit;
-          }
+        if (wantedId !== null) {
+          found = await source.loadVisit(wantedId);
         }
       } catch {
         found = null;
@@ -207,6 +205,9 @@ function VisitPageContent({ gateway, calendarGateway, receiptGateway }: VisitPag
       const now = new Date();
       if (!found) {
         notify('Valittua käyntiä ei löytynyt.');
+      } else if (request.editId !== null && !source.updateVisit) {
+        // The data source cannot save the change, so the form is not opened for editing.
+        notify('Käyntiä ei voi vielä muokata.');
       } else if (request.editId !== null && found.status === 'completed') {
         // Kirjaa matka starts off, so that the recorded kilometres stay unless a route is chosen.
         setCompletion({
@@ -315,8 +316,9 @@ function VisitPageContent({ gateway, calendarGateway, receiptGateway }: VisitPag
     setPlanError(null);
     try {
       let visitId = 0;
-      if (editTarget && editTarget.kind === 'planned' && calendarGateway) {
-        await calendarGateway.updateVisit(editTarget.id, plannedChanges(request));
+      const updateVisit = calendarGateway?.updateVisit;
+      if (editTarget && editTarget.kind === 'planned' && updateVisit) {
+        await updateVisit(editTarget.id, plannedChanges(request));
         visitId = editTarget.id;
       } else {
         const created = await gateway.createPlannedVisit(request);
@@ -466,8 +468,9 @@ function VisitPageContent({ gateway, calendarGateway, receiptGateway }: VisitPag
   ): Promise<VisitErrorKind | null> {
     return submitCompletion(
       async () => {
-        if (editTarget && editTarget.kind === 'completed' && calendarGateway) {
-          await calendarGateway.updateVisit(editTarget.id, completedChanges(request));
+        const updateVisit = calendarGateway?.updateVisit;
+        if (editTarget && editTarget.kind === 'completed' && updateVisit) {
+          await updateVisit(editTarget.id, completedChanges(request));
           return editTarget.id;
         }
         const created = await gateway.createCompletedVisit(request);

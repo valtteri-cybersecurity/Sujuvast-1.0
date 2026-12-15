@@ -1,30 +1,65 @@
-// HTTP implementation of the calendar gateway. The backend has no list of every visit, so the
-// calendar reads the visit search (GET /v1/visits) one year back and one year ahead, and the
-// open plans (GET /v1/visits/planned) for the fields that the search leaves out.
+// HTTP implementation of the calendar gateway. It reads visits only; the backend cannot yet
+// change every field the calendar edits. It is connected once authentication provides a
+// session and the selected organization.
 import type { VisitCalendarGateway } from '../features/calendar/calendarGateway';
+import { decimalInCents } from '../features/visits/visitRules';
 import { VisitGatewayError } from '../features/visits/visitGateway';
-import { NORMAL_PRIORITY, decimalInCents } from '../features/visits/visitRules';
-import { addDays, dateInVisitZone } from '../features/visits/visitTime';
-import type { CalendarName, VisitRecord, VisitRecordChanges, VisitStatus } from '../types/visitRecord';
-import { asRow, asRows, createOrganizationRequests, isValidId, textOrNull } from './organizationRequests';
+import { addDays, daysBetween, isCalendarDate } from '../features/visits/visitTime';
+import type { CalendarName, VisitRange, VisitRecord, VisitRecordChanges, VisitStatus } from '../types/visitRecord';
+import { asRow, asRows, createOrganizationRequests, isValidId } from './organizationRequests';
 import type { OrganizationRequests } from './organizationRequests';
 
-// The limits of the visit search: at most 100 rows a page, an offset of at most 10 000 and a
-// range of at most 366 days.
-const PAGE_SIZE = 100;
+/** The most visits the backend gives in one page. */
+export const PAGE_SIZE = 100;
+/** The largest offset the backend accepts. */
 const MAXIMUM_OFFSET = 10000;
-const RANGE_DAYS = 365;
+/** The longest period of one search: 366 days, both ends included. */
+const WINDOW_DAYS = 366;
+/** The most periods one load may ask for: the calendar never needs more than about three years. */
+export const MAXIMUM_WINDOWS = 3;
 
-const statuses: VisitStatus[] = ['planned', 'completed', 'cancelled'];
+const STATUSES: VisitStatus[] = ['planned', 'completed', 'cancelled'];
 
-function integerOrNull(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isInteger(value)) {
-    return value;
+function optionalDate(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null;
   }
-  return null;
+  if (typeof value !== 'string' || !isCalendarDate(value)) {
+    throw new VisitGatewayError('unavailable');
+  }
+  return value;
 }
 
-// A price that is not a plain decimal is not shown, so no result is counted from it.
+function optionalInstant(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'string' || Number.isNaN(new Date(value).getTime())) {
+    throw new VisitGatewayError('unavailable');
+  }
+  return value;
+}
+
+function optionalText(value: unknown): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new VisitGatewayError('unavailable');
+  }
+  return value;
+}
+
+function optionalMinutes(value: unknown): number | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new VisitGatewayError('unavailable');
+  }
+  return value;
+}
+
 function priceOrNull(value: unknown): string | null {
   if (typeof value === 'string' && decimalInCents(value) !== null) {
     return value;
@@ -33,7 +68,7 @@ function priceOrNull(value: unknown): string | null {
 }
 
 function statusOf(value: unknown): VisitStatus {
-  for (const status of statuses) {
+  for (const status of STATUSES) {
     if (value === status) {
       return status;
     }
@@ -41,74 +76,121 @@ function statusOf(value: unknown): VisitStatus {
   throw new VisitGatewayError('unavailable');
 }
 
-/** A row of the visit search. The search has no priority, description or note. */
-function toVisitRecord(row: Record<string, unknown>): VisitRecord {
+/** The fields every visit response has, read and checked. */
+function baseRecord(row: Record<string, unknown>, day: unknown): VisitRecord {
   if (!isValidId(row.id) || !isValidId(row.client_id) || !isValidId(row.service_id)) {
     throw new VisitGatewayError('unavailable');
   }
   const status = statusOf(row.status);
-  // The search day of a completed visit is the day it was done; the calendar reads that from
-  // the start time, so only a plan keeps the day as its planned day.
+  const visitDate = optionalDate(day);
+  // The backend gives one day: the completed day of a completed visit, otherwise the planned day.
   let plannedDate: string | null = null;
-  if (status !== 'completed') {
-    plannedDate = textOrNull(row.visit_date);
-  }
-  let distance: string | null = null;
-  if (typeof row.distance_km === 'string') {
-    distance = row.distance_km;
+  let completedDate: string | null = null;
+  if (status === 'completed') {
+    completedDate = visitDate;
+  } else {
+    plannedDate = visitDate;
   }
   return {
     id: row.id,
     clientId: row.client_id,
     serviceId: row.service_id,
     status,
-    plannedWeek: textOrNull(row.planned_week),
+    plannedWeek: optionalDate(row.planned_week),
     plannedDate,
-    plannedAt: textOrNull(row.planned_at),
-    plannedDurationMinutes: integerOrNull(row.planned_duration_minutes),
-    startedAt: textOrNull(row.started_at),
-    endedAt: textOrNull(row.ended_at),
+    plannedAt: optionalInstant(row.planned_at),
+    plannedDurationMinutes: optionalMinutes(row.planned_duration_minutes),
+    startedAt: optionalInstant(row.started_at),
+    endedAt: optionalInstant(row.ended_at),
+    completedDate,
     price: priceOrNull(row.price),
-    distanceKm: distance,
+    distanceKm: optionalText(row.distance_km),
+    // Expenses are records of their own and are not summed per visit by the backend.
     expensesCents: null,
-    priority: NORMAL_PRIORITY,
+    priority: null,
     description: null,
     note: null,
   };
 }
 
-/** One visit as GET /v1/visits/{id} returns it. */
-function toSingleVisitRecord(row: Record<string, unknown>): VisitRecord {
-  const record = toVisitRecord({ ...row, visit_date: row.planned_date });
-  const priority = integerOrNull(row.priority);
-  if (priority !== null) {
-    record.priority = priority;
-  }
-  record.description = textOrNull(row.description);
+/**
+ * A row of GET /v1/visits. The search gives no priority, work description or notes, so they are
+ * marked unavailable, never shown as empty.
+ */
+function toSearchRecord(row: Record<string, unknown>): VisitRecord {
+  const record = baseRecord(row, row.visit_date);
+  record.unavailableFields = ['priority', 'description', 'note'];
   return record;
 }
 
-async function searchRange(requests: OrganizationRequests, startDate: string, endDate: string) {
-  const rows: Record<string, unknown>[] = [];
+/** GET /v1/visits/{id}: the priority and the work description are known; notes are a resource of their own. */
+function toDetailRecord(row: Record<string, unknown>): VisitRecord {
+  let day = row.planned_date;
+  if (row.status === 'completed') {
+    day = row.completed_date;
+  }
+  const record = baseRecord(row, day);
+  if (typeof row.priority !== 'number' || !Number.isInteger(row.priority)) {
+    throw new VisitGatewayError('unavailable');
+  }
+  record.priority = row.priority;
+  record.description = optionalText(row.description);
+  record.unavailableFields = ['note'];
+  return record;
+}
+
+/** Splits a range into periods the backend accepts, in order. */
+export function searchWindows(range: VisitRange): VisitRange[] {
+  const windows: VisitRange[] = [];
+  let from = range.from;
+  while (from <= range.to) {
+    let to = addDays(from, WINDOW_DAYS - 1);
+    // Past the year 9999 the day is no calendar date; the range then ends the window.
+    if (!isCalendarDate(to) || to > range.to) {
+      to = range.to;
+    }
+    windows.push({ from, to });
+    if (to === range.to) {
+      break;
+    }
+    from = addDays(to, 1);
+  }
+  return windows;
+}
+
+/** Every visit of one period, page by page. A period that cannot be read whole fails. */
+async function loadWindow(
+  requests: OrganizationRequests,
+  window: VisitRange,
+  found: Map<number, VisitRecord>,
+  signal: AbortSignal | undefined,
+): Promise<void> {
   let offset = 0;
   while (true) {
-    const query = new URLSearchParams({
-      start_date: startDate,
-      end_date: endDate,
-      sort: 'oldest',
-      limit: String(PAGE_SIZE),
-      offset: String(offset),
-    });
-    const page = asRows(await requests.read<unknown>(`/v1/visits?${query.toString()}`));
-    for (const row of page) {
-      rows.push(row);
+    if (signal && signal.aborted) {
+      throw new VisitGatewayError('unavailable');
     }
-    if (page.length < PAGE_SIZE) {
-      return rows;
+    const search = new URLSearchParams();
+    search.set('start_date', window.from);
+    search.set('end_date', window.to);
+    search.set('sort', 'oldest');
+    search.set('limit', String(PAGE_SIZE));
+    search.set('offset', String(offset));
+    const rows = asRows(await requests.read<unknown>(`/v1/visits?${search.toString()}`));
+    if (signal?.aborted) {
+      throw new VisitGatewayError('unavailable');
+    }
+    for (const row of rows) {
+      const record = toSearchRecord(row);
+      // A visit can come twice: a week-only plan matches two periods, or a page moved meanwhile.
+      found.set(record.id, record);
+    }
+    if (rows.length < PAGE_SIZE) {
+      return;
     }
     offset += PAGE_SIZE;
-    // A calendar that silently misses visits would mislead; the whole load fails instead.
     if (offset > MAXIMUM_OFFSET) {
+      // Never show part of a period as if it were all of it.
       throw new VisitGatewayError('unavailable');
     }
   }
@@ -202,53 +284,48 @@ function patchBody(changes: VisitRecordChanges, current: VisitRecord): Record<st
  * organizationId only selects the organization. It must come from the signed-in
  * session context, never from user input; the backend checks the membership.
  */
-export function createHttpCalendarGateway(
-  organizationId: number,
-  now: () => Date = () => new Date(),
-): VisitCalendarGateway {
+export function createHttpVisitCalendarGateway(organizationId: number): VisitCalendarGateway {
   const requests = createOrganizationRequests(organizationId);
-  // The visits of the last load. An edit is checked against them.
-  let known = new Map<number, VisitRecord>();
-
-  async function currentVisit(visitId: number): Promise<VisitRecord> {
-    const loaded = known.get(visitId);
-    if (loaded) {
-      return loaded;
-    }
-    return toSingleVisitRecord(asRow(await requests.read<unknown>(`/v1/visits/${visitId}`)));
-  }
 
   return {
     isPreview: false,
+    loadsEveryVisit: false,
 
-    async loadVisits() {
-      const today = dateInVisitZone(now());
-      const past = await searchRange(requests, addDays(today, -RANGE_DAYS), today);
-      const coming = await searchRange(requests, addDays(today, 1), addDays(today, RANGE_DAYS + 1));
-      const plans = asRows(await requests.read<unknown>('/v1/visits/planned'));
+    async loadVisits(range: VisitRange, signal?: AbortSignal) {
+      if (!isCalendarDate(range.from) || !isCalendarDate(range.to) || range.from > range.to) {
+        throw new VisitGatewayError('invalid');
+      }
+      // A range from an edited address can be centuries long; it is refused before any request.
+      if (daysBetween(range.from, range.to) >= MAXIMUM_WINDOWS * WINDOW_DAYS) {
+        throw new VisitGatewayError('invalid');
+      }
+      const windows = searchWindows(range);
+      const found = new Map<number, VisitRecord>();
+      for (const window of windows) {
+        await loadWindow(requests, window, found, signal);
+      }
+      const visits: VisitRecord[] = [];
+      for (const record of found.values()) {
+        visits.push(record);
+      }
+      return visits;
+    },
 
-      // A plan of a week can match both ranges; it is listed once.
-      const visits = new Map<number, VisitRecord>();
-      for (const row of [...past, ...coming]) {
-        const record = toVisitRecord(row);
-        visits.set(record.id, record);
+    async loadVisit(visitId: number) {
+      // The id is checked before it becomes part of an address.
+      if (!isValidId(visitId)) {
+        return null;
       }
-      for (const row of plans) {
-        if (!isValidId(row.id)) {
-          throw new VisitGatewayError('unavailable');
+      let row: unknown;
+      try {
+        row = await requests.read<unknown>(`/v1/visits/${visitId}`);
+      } catch (error) {
+        if (error instanceof VisitGatewayError && error.kind === 'not-found') {
+          return null;
         }
-        const record = visits.get(row.id);
-        if (!record) {
-          continue;
-        }
-        const priority = integerOrNull(row.priority);
-        if (priority !== null) {
-          record.priority = priority;
-        }
-        record.description = textOrNull(row.description);
+        throw error;
       }
-      known = visits;
-      return [...visits.values()];
+      return toDetailRecord(asRow(row));
     },
 
     async loadOptions() {
@@ -273,18 +350,18 @@ export function createHttpCalendarGateway(
     },
 
     async updateVisit(visitId: number, changes: VisitRecordChanges) {
-      // The id is checked before it becomes part of an address.
       if (!isValidId(visitId)) {
         throw new VisitGatewayError('invalid');
       }
-      const current = await currentVisit(visitId);
+      const current = toDetailRecord(
+        asRow(await requests.read<unknown>(`/v1/visits/${visitId}`))
+      );
       checkUnsupportedChanges(changes, current);
       const body = patchBody(changes, current);
       if (Object.keys(body).length === 0) {
         return;
       }
       await requests.write<unknown>(`/v1/visits/${visitId}`, 'PATCH', body);
-      known.delete(visitId);
     },
 
     async cancelVisit(visitId: number) {
@@ -292,10 +369,10 @@ export function createHttpCalendarGateway(
         throw new VisitGatewayError('invalid');
       }
       await requests.write<unknown>(`/v1/visits/${visitId}/cancel`, 'POST', undefined);
-      known.delete(visitId);
     },
 
-    // The backend keeps every visit; a cancelled one stays as cancelled.
     deleteVisit: null,
   };
 }
+
+export const createHttpCalendarGateway = createHttpVisitCalendarGateway;
