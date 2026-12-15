@@ -222,16 +222,7 @@ def get_client(access, client_id: int) -> dict | None:
         connection = get_postgres_connection()
         cursor = connection.cursor()
 
-        # Authorization, with the same cursor as the read below
-
-        actor = authorize_read(cursor, access)
-        require_business_profile(actor["organization_id"], CustomerOperation.READ)
-
-        # Database operation
-
-        client = select_client(cursor, actor["organization_id"], client_id)
-
-        return client
+        return _read_authorized_client(cursor, access, client_id)
 
     finally:
         if cursor is not None:
@@ -239,6 +230,12 @@ def get_client(access, client_id: int) -> dict | None:
 
         if connection is not None:
             connection.close()
+
+
+def _read_authorized_client(cursor, access, client_id):
+    actor = authorize_read(cursor, access)
+    require_business_profile(actor["organization_id"], CustomerOperation.READ)
+    return select_client(cursor, actor["organization_id"], client_id)
 
 
 # The largest page of the client list, the same bound as the alias list.
@@ -408,25 +405,19 @@ def update_client(access, client_id: int, changes: dict) -> bool:
     # work. No value of a failed attempt is used by the next one, and an
     # unknown commit result is never retried.
     def work(cursor):
-        actor = authorize_write(cursor, access)
-
-        if not is_admin(actor):
-            raise AdminRequiredError("Only an admin can update clients")
-
-        require_business_profile(actor["organization_id"], CustomerOperation.UPDATE)
-
-        updated = update_client_record(
-            cursor,
-            actor["organization_id"],
-            actor["id"],
-            client_id,
-            validated_changes
-        )
-
-        return updated
+        return _update_authorized_client(cursor, access, client_id, validated_changes)
 
     return run_protected_transaction(get_postgres_connection, work)
 
+
+def _update_authorized_client(cursor, access, client_id, validated_changes):
+    actor = authorize_write(cursor, access)
+    if not is_admin(actor):
+        raise AdminRequiredError("Only an admin can update clients")
+    require_business_profile(actor["organization_id"], CustomerOperation.UPDATE)
+    return update_client_record(
+        cursor, actor["organization_id"], actor["id"], client_id, validated_changes
+    )
 
 
 def archive_client(access, client_id: int) -> bool:

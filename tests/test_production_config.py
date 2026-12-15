@@ -4,6 +4,7 @@ All values are synthetic. No test connects to a real database: psycopg.connect
 is replaced by a recorder in every test that reaches a connection call.
 """
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 import psycopg
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -1786,7 +1788,12 @@ def test_production_request_without_startup_check_gets_503(monkeypatch, reset_ga
     monkeypatch.setenv("CARELOG_ENV", "production")
     record_startup_check(app, False)
 
-    response = TestClient(app).get("/health")
+    async def request():
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.get("/health")
+
+    response = asyncio.run(request())
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}

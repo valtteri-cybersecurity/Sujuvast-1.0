@@ -38,8 +38,7 @@ from tests.postgres_helpers import (
 
 
 # The newest migration version
-LATEST_VERSION = postgres_migrate.MIGRATIONS[-1][0]
-ALL_VERSIONS = set(range(1, LATEST_VERSION + 1))
+ALL_VERSIONS = set(range(1, 26)) | {28}
 
 
 # The service modules that are run with the application account
@@ -1630,8 +1629,8 @@ def test_the_activation_verifier_validator_is_used_by_no_production_module():
             registered.append(version)
 
     assert registered == []
-    # The list is the real one: it ends with the verifier objects of v025
-    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.ACTIVATION_VERIFIER_VERSION
+    # The list is the real one: it ends with the documented invitation boundary
+    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
 
 
 def test_the_definer_checks_default_to_the_one_production_role():

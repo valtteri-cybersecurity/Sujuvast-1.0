@@ -63,6 +63,9 @@ COMMAND_DEACTIVATE = "deactivate-account"
 COMMAND_REACTIVATE = "reactivate-account"
 COMMAND_REVOKE_INVITATION = "revoke-invitation"
 COMMAND_PROVISION_KEY = "provision-recovery-digest-key"
+COMMAND_PROVISION_ALIAS_KEY = "provision-alias-lookup-key"
+COMMAND_GRANT_ALIAS = "grant-alias-profile"
+COMMAND_REVOKE_ALIAS = "revoke-alias-profile"
 COMMAND_QUARANTINE = "quarantine-lifecycle-after-restore"
 
 COMMANDS = (
@@ -76,6 +79,9 @@ COMMANDS = (
     COMMAND_REACTIVATE,
     COMMAND_REVOKE_INVITATION,
     COMMAND_PROVISION_KEY,
+    COMMAND_PROVISION_ALIAS_KEY,
+    COMMAND_GRANT_ALIAS,
+    COMMAND_REVOKE_ALIAS,
     COMMAND_QUARANTINE,
 )
 
@@ -125,6 +131,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     provision_key = _add_command(commands, COMMAND_PROVISION_KEY)
     provision_key.add_argument("--new-material", action="store_true")
+
+    for name in (COMMAND_PROVISION_ALIAS_KEY, COMMAND_GRANT_ALIAS, COMMAND_REVOKE_ALIAS):
+        profile_command = _add_command(commands, name)
+        profile_command.add_argument("--organization-id", type=int, required=True)
 
     _add_command(commands, COMMAND_QUARANTINE)
     return parser
@@ -281,6 +291,12 @@ def _dispatch(commands: object, arguments: argparse.Namespace) -> object:
         return commands.revoke_invitation(reference, arguments.invitation_id)
     if command == COMMAND_PROVISION_KEY:
         return commands.provision_recovery_digest_key(reference, arguments.new_material)
+    if command == COMMAND_PROVISION_ALIAS_KEY:
+        return commands.provision_alias_lookup_key(reference, arguments.organization_id)
+    if command == COMMAND_GRANT_ALIAS:
+        return commands.grant_alias_profile(reference, arguments.organization_id)
+    if command == COMMAND_REVOKE_ALIAS:
+        return commands.revoke_alias_profile(reference, arguments.organization_id)
     if command == COMMAND_QUARANTINE:
         return commands.quarantine_lifecycle_after_restore(reference)
     return None

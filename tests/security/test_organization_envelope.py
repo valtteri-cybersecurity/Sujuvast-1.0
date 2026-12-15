@@ -886,22 +886,27 @@ def test_an_invalid_organization_id_is_refused_by_the_key_context(value, error):
         km.KeyContext(scope_id=SCOPE_ID, key_purpose=km.KEY_PURPOSE_BUSINESS_FIELD, organization_id=value)
 
 
-@pytest.mark.parametrize("organization_id", [None, ORGANIZATION_A], ids=["without", "with"])
-def test_the_alias_lookup_digest_purpose_is_prepared_but_still_refused(organization_id):
+def test_the_alias_lookup_digest_purpose_requires_an_organization():
     assert km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST == "alias-lookup-digest"
-    assert km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST not in km.APPROVED_KEY_PURPOSES
+    assert km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST in km.APPROVED_KEY_PURPOSES
     assert km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST in km.ORGANIZATION_KEY_PURPOSES
     for grant in kr.RUNTIME_GRANTS:
-        assert km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST not in grant
+        if km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST in grant:
+            assert grant == ("alias-runtime", "Decrypt", km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
 
     with pytest.raises(ValueError) as raised:
         km.KeyContext(
             scope_id=SCOPE_ID,
             key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
-            organization_id=organization_id,
         )
 
-    assert str(raised.value) == km.KEY_PURPOSE_VALUE_ERROR
+    assert str(raised.value) == km.ORGANIZATION_ID_VALUE_ERROR
+    context = km.KeyContext(
+        scope_id=SCOPE_ID,
+        key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+        organization_id=ORGANIZATION_A,
+    )
+    assert context.organization_id == ORGANIZATION_A
 
 
 def test_the_kms_context_has_the_organization_only_when_it_is_set():
@@ -1343,7 +1348,10 @@ def test_only_the_known_modules_use_seal_field():
 
 # The modules that may call seal_organization_field (version 2). Every new
 # caller is a new way to write version 2 data and needs a review.
-SEAL_ORGANIZATION_FIELD_CALLERS = ("carelog/security/envelope_reseal.py",)
+SEAL_ORGANIZATION_FIELD_CALLERS = (
+    "carelog/security/alias_nickname_protection.py",
+    "carelog/security/envelope_reseal.py",
+)
 
 
 def name_users(path, wanted):

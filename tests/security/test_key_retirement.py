@@ -67,9 +67,14 @@ def registry_with_target(target_state):
     recovery_entry = make_entry(
         kek_id=RECOVERY_KEK_ID, key_purpose=RECOVERY, key_state=KEY_STATE_ACTIVE
     )
+    alias_entry = make_entry(
+        kek_id="retire-alias-kek",
+        key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+        key_state=KEY_STATE_ACTIVE,
+    )
     if target_state == KEY_STATE_ACTIVE:
         target = make_entry(kek_version=ACTIVE_VERSION, key_state=KEY_STATE_ACTIVE)
-        entries = [target, mfa_entry, recovery_entry]
+        entries = [target, mfa_entry, recovery_entry, alias_entry]
     else:
         target = make_entry(key_state=target_state)
         entries = [
@@ -77,6 +82,7 @@ def registry_with_target(target_state):
             target,
             mfa_entry,
             recovery_entry,
+            alias_entry,
         ]
     return kr.KeyRegistry(environment="production", entries=entries), target
 

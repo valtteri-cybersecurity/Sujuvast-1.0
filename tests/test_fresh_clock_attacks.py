@@ -86,7 +86,7 @@ from carelog.database.repositories.call_accept_invitation import call_accept_inv
 from carelog.database.repositories.call_complete_account_activation import (
     call_complete_account_activation,
 )
-from carelog.database.repositories.call_redeem_invitation import call_redeem_invitation
+from tests.legacy_activation_matrix import call_legacy_redemption
 from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.lifecycle_attack_support import OUTCOME_NULL
 from tests.lifecycle_attack_support import OUTCOME_VALUE
@@ -392,7 +392,7 @@ def build_scenario(lab, kind):
         arguments = tuple(redeem_arguments(setup, new_token("activation")[2]))
         return {
             "kind": kind,
-            "function": call_redeem_invitation,
+            "function": call_legacy_redemption,
             "arguments": arguments,
             "table": "invitations",
             "column": "expires_at",
@@ -1022,10 +1022,9 @@ def test_the_bodies_read_the_clock_once_and_compare_every_expiry_with_it():
 
 def test_the_live_functions_have_the_pinned_clock_bodies(migrated_cursor):
     # The database holds exactly the definer functions of the registered head
-    # (v024 and v025), and the v024 bodies are the pinned ones with the
-    # statement clock (see also tests/test_postgres_migrate.py)
+    # including the private v024 functions and the v028 replacements.
     expected = postgres_migrate.EXPECTED_DEFINER_FUNCTIONS[
-        postgres_migrate.ACTIVATION_VERIFIER_VERSION
+        postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
     ]
     migrated_cursor.execute(
         "SELECT p.proname, p.prosrc FROM pg_proc AS p "
@@ -1037,6 +1036,8 @@ def test_the_live_functions_have_the_pinned_clock_bodies(migrated_cursor):
         live[row[0]] = row[1]
 
     assert sorted(live.keys()) == sorted(expected.keys())
+    for name, body in live.items():
+        assert hashlib.sha256(body.encode("utf-8")).hexdigest() == expected[name][2], name
     for name, parameters, argument_types, return_type, body in (
         v024_activation_functions.DEFINER_FUNCTIONS
     ):
@@ -1424,7 +1425,7 @@ def test_a_redemption_and_a_completion_in_one_old_transaction_succeed(
 
     session, started_at = open_old_transaction(lab, isolation)
     try:
-        redeemed = call_outcome(call_redeem_invitation, session.cursor, redeem_call)
+        redeemed = call_outcome(call_legacy_redemption, session.cursor, redeem_call)
         completed = call_outcome(
             call_complete_account_activation,
             session.cursor,

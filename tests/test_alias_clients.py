@@ -984,3 +984,48 @@ def test_invisible_and_control_characters_are_refused(database, value):
             access(), {"nickname": value}, build_test_components(store=store)
         )
     assert store.written == []
+
+
+@pytest.mark.parametrize("stage", ("statement", "commit", "unknown"))
+def test_guarded_read_never_returns_a_losing_snapshot(monkeypatch, database, stage):
+    from dataclasses import replace
+
+    components = replace(
+        build_test_components(),
+        organization_policy=alias_clients.load_database_organization_profile_policy,
+    )
+    sessions = []
+    decisions = []
+
+    class Session(FakeConnection):
+        def commit(self):
+            if stage == "unknown":
+                raise psycopg.OperationalError("lost reply")
+            if stage == "commit":
+                raise psycopg.errors.SerializationFailure()
+            super().commit()
+
+    def connect():
+        session = Session(database["log"])
+        sessions.append(session)
+        return session
+
+    def resolve(cursor, parts, organization_id, operation):
+        decisions.append(organization_id)
+        if len(decisions) > 1:
+            raise CustomerProfileRefusedError("revoked")
+        if stage == "statement":
+            raise psycopg.errors.SerializationFailure()
+
+    monkeypatch.setattr(alias_clients, "get_postgres_connection", connect)
+    monkeypatch.setattr(alias_clients, "_resolve", resolve)
+    if stage == "unknown":
+        with pytest.raises(CommitUnknownError):
+            alias_clients.get_alias_clients(access(), components)
+        assert len(sessions) == 1
+    else:
+        with pytest.raises(CustomerProfileRefusedError):
+            alias_clients.get_alias_clients(access(), components)
+        assert decisions == [ORGANIZATION_ID, ORGANIZATION_ID]
+        assert len(sessions) == 2
+        assert sessions[0] is not sessions[1]

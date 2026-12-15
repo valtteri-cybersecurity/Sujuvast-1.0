@@ -12,22 +12,25 @@ import psycopg
 import pytest
 
 from carelog.database import postgres_migrate
+from carelog.database import profile_alias_permissions_candidate
 from carelog.database.postgres_migrations import alias_storage_candidate
+from carelog.database.postgres_migrations import profile_grants_candidate
 from carelog.database.postgres_migrations import v026_customer_profile_type
 from carelog.database.repositories.insert_client import (
     insert_client as repository_insert_client,
 )
+from carelog.database.repositories.profile_grants import grant_alias_profile
 from carelog.database.repositories.update_client import update_client_record
 from carelog.services import alias_clients
 from carelog.services.alias_store import PostgresAliasClientStore
 from carelog.services.exceptions import AliasNicknameTakenError
-from tests.alias_support import FakeProtector
 from tests.alias_support import build_protected_nickname
 from tests.alias_support import build_test_components
 from tests.postgres_helpers import insert_membership
 from tests.postgres_helpers import insert_organization
 from tests.postgres_helpers import insert_test_users
 from tests.postgres_helpers import make_access
+from tests.test_auth_runtime_roles import runtime_roles
 
 
 class AliasDatabase:
@@ -51,15 +54,26 @@ class AliasDatabase:
 
 
 @pytest.fixture
-def alias_database(migrated_cursor, connect_to_test_postgres, monkeypatch):
+def alias_database(migrated_cursor, connect_to_test_postgres, monkeypatch, runtime_roles):
     cursor = migrated_cursor
     v026_customer_profile_type.upgrade(cursor)
     alias_storage_candidate.upgrade(cursor)
     alias_storage_candidate.validate(cursor)
+    profile_grants_candidate.upgrade(cursor)
+    profile_grants_candidate.validate(cursor)
 
     users = insert_test_users(cursor)
     other_organization_id = insert_organization(cursor, "Other test organization")
     insert_membership(cursor, other_organization_id, users["admin"], "admin")
+
+    _, create_role = runtime_roles
+    operator_role, operator_connect = create_role("operator")
+    app_role, _ = create_role("auth")
+    profile_alias_permissions_candidate.apply(cursor, app_role, operator_role)
+    with operator_connect() as connection:
+        with connection.cursor() as operator:
+            for organization_id in (users.organization_id, other_organization_id):
+                assert grant_alias_profile(operator, organization_id, "ALIAS-TEST") is not None
 
     database = cursor.connection.info.dbname
 
@@ -71,7 +85,10 @@ def alias_database(migrated_cursor, connect_to_test_postgres, monkeypatch):
 
 
 def components():
-    return build_test_components(store=PostgresAliasClientStore())
+    return build_test_components(
+        store=PostgresAliasClientStore(),
+        grant=alias_clients.load_database_organization_profile_policy,
+    )
 
 
 def count_alias_rows(cursor):
@@ -309,8 +326,7 @@ def test_another_organization_cannot_read_change_or_archive(alias_database):
 
 
 def test_a_ciphertext_moved_to_another_client_does_not_open(alias_database):
-    protector = FakeProtector()
-    shared = build_test_components(protector=protector, store=PostgresAliasClientStore())
+    shared = components()
     first = alias_clients.add_alias_client(alias_database.access(), {"nickname": "Eka"}, shared)
     second = alias_clients.add_alias_client(alias_database.access(), {"nickname": "Toka"}, shared)
     alias_database.cursor.execute(
@@ -622,19 +638,19 @@ def test_two_concurrent_renames_to_the_same_nickname(alias_database):
     assert alias_database.cursor.fetchone()[0] == 2
 
 
-class FailingAfterInsertStore(PostgresAliasClientStore):
-    """Fails in the same transaction after the row was written."""
+def test_a_failed_transaction_leaves_no_row_and_no_reservation(alias_database, monkeypatch):
+    insert = PostgresAliasClientStore.insert
 
-    def insert(self, cursor, **values):
-        super().insert(cursor, **values)
+    def fail_after_insert(store, cursor, **values):
+        insert(store, cursor, **values)
         raise RuntimeError("synthetic failure after the insert")
 
-
-def test_a_failed_transaction_leaves_no_row_and_no_reservation(alias_database):
-    failing = build_test_components(store=FailingAfterInsertStore())
-
-    with pytest.raises(RuntimeError):
-        alias_clients.add_alias_client(alias_database.access(), {"nickname": "Hilma"}, failing)
+    with monkeypatch.context() as patch:
+        patch.setattr(PostgresAliasClientStore, "insert", fail_after_insert)
+        with pytest.raises(RuntimeError, match="synthetic failure after the insert"):
+            alias_clients.add_alias_client(
+                alias_database.access(), {"nickname": "Hilma"}, components()
+            )
 
     assert count_alias_rows(alias_database.cursor) == 0
     # The nickname was not reserved by the failed attempt.

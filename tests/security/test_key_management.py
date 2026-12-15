@@ -226,7 +226,12 @@ def test_key_context_cannot_be_changed():
 
 @pytest.mark.parametrize("key_purpose", sorted(km.APPROVED_KEY_PURPOSES))
 def test_approved_key_purposes_are_accepted(key_purpose):
-    context = make_context(key_purpose=key_purpose)
+    if key_purpose == km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST:
+        context = km.KeyContext(
+            scope_id=SCOPE_ID, key_purpose=key_purpose, organization_id=11
+        )
+    else:
+        context = make_context(key_purpose=key_purpose)
 
     km.check_key_context(context)
 

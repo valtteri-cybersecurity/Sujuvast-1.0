@@ -81,7 +81,7 @@ from carelog.database.repositories.call_accept_invitation import call_accept_inv
 from carelog.database.repositories.call_complete_account_activation import (
     call_complete_account_activation,
 )
-from carelog.database.repositories.call_redeem_invitation import call_redeem_invitation
+from tests.legacy_activation_matrix import call_legacy_redemption
 from carelog.database.repositories.insert_session import insert_session
 from carelog.security.lifecycle_support import LifecycleUnavailableError
 from carelog.security.session_service import REASON_VALID
@@ -199,7 +199,7 @@ def arrange_call(lab, function_name):
     cursor = lab.cursor
     if function_name == "redeem":
         setup = redemption_setup(cursor)
-        setup["function"] = call_redeem_invitation
+        setup["function"] = call_legacy_redemption
         setup["arguments"] = redeem_arguments(setup, new_token("activation")[2])
         setup["secret_text"] = setup["token_text"]
         setup["secret"] = setup["token"]
@@ -441,7 +441,7 @@ def arrange_wrong_purpose_call(lab, setup, function_name, purpose, number):
         token_digest=invitation_digest,
     )
     activation_id = lab.env.call(
-        LEGACY_ACTIVATION, call_redeem_invitation, invitation_token, DISPLAY_NAME, VERIFIER,
+        LEGACY_ACTIVATION, call_legacy_redemption, invitation_token, DISPLAY_NAME, VERIFIER,
         wrong_digest, PROCESS_LIFETIME,
     )
     assert activation_id is not None
@@ -611,7 +611,7 @@ def test_the_counter_bumps_of_a_refused_call_end_no_session_and_no_authorization
     before = counter_snapshot(cursor)
 
     refused = lab.env.call(
-        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_legacy_redemption, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert refused is None
@@ -745,7 +745,7 @@ def test_a_denied_write_after_a_valid_redemption_leaves_nothing(definer_lab):
     session = lab.session()
     try:
         redeemed = call_outcome(
-            call_redeem_invitation, session.cursor, redeem_arguments(setup, new_token("activation")[2])
+            call_legacy_redemption, session.cursor, redeem_arguments(setup, new_token("activation")[2])
         )
         new_id = session.scalar(
             "SELECT id FROM users WHERE lower(email) = %s", (INVITED_PERSON_EMAIL,)
@@ -937,22 +937,22 @@ def session_default_consequence(lab, name, setup):
         if name == "default_transaction_isolation":
             consequence = session.scalar("SELECT current_setting('transaction_isolation')")
             forged = with_argument(redeem_arguments(setup, new_token("activation")[2]), 0, token_bytes(32))
-            run_and_finish(session, call_redeem_invitation, forged)
+            run_and_finish(session, call_legacy_redemption, forged)
         elif name == "default_transaction_read_only":
             consequence = run_and_finish(
-                session, call_redeem_invitation, redeem_arguments(setup, new_token("activation")[2])
+                session, call_legacy_redemption, redeem_arguments(setup, new_token("activation")[2])
             )[0]
         elif name == "statement_timeout":
             # The call waits for the organization row longer than 1 ms
             holder = hold_organization_row(lab, setup["organization_id"])
             consequence = run_and_finish(
-                session, call_redeem_invitation, redeem_arguments(setup, new_token("activation")[2])
+                session, call_legacy_redemption, redeem_arguments(setup, new_token("activation")[2])
             )[0]
         elif name == "search_path":
             unqualified = query_result(session.connection, "SELECT COUNT(*) FROM invitations")[0]
             session.rollback()
             qualified = run_and_finish(
-                session, call_redeem_invitation, redeem_arguments(setup, new_token("activation")[2])
+                session, call_legacy_redemption, redeem_arguments(setup, new_token("activation")[2])
             )[0]
             consequence = (unqualified, qualified)
         else:
@@ -1503,7 +1503,7 @@ def test_sql_meta_characters_are_stored_literally(definer_lab):
 
     activation_id = lab.env.call(
         LEGACY_ACTIVATION,
-        call_redeem_invitation,
+        call_legacy_redemption,
         setup["token"],
         META_DISPLAY_NAME,
         META_VERIFIER,
@@ -1795,7 +1795,7 @@ def test_a_waiting_call_shows_only_placeholders_in_the_activity_view(definer_lab
             start_worker(
                 SessionCallAction(
                     call_session,
-                    call_redeem_invitation,
+                    call_legacy_redemption,
                     redeem_arguments(setup, new_token("activation")[2]),
                     guarded=True,
                 )
@@ -1847,10 +1847,10 @@ def test_the_prepared_statements_of_the_connection_show_only_placeholders(define
             forged = with_argument(
                 redeem_arguments(setup, new_token("activation")[2]), 0, decode_token(forged_text)
             )
-            attempt_outcome = run_and_finish(session, call_redeem_invitation, forged)
+            attempt_outcome = run_and_finish(session, call_legacy_redemption, forged)
             assert attempt_outcome[0] == OUTCOME_NULL
         valid = run_and_finish(
-            session, call_redeem_invitation, redeem_arguments(setup, new_token("activation")[2])
+            session, call_legacy_redemption, redeem_arguments(setup, new_token("activation")[2])
         )
         session.cursor.execute(
             "SELECT statement, parameter_types::text FROM pg_prepared_statements"
@@ -1908,7 +1908,7 @@ FAILURE_ERRORS = {
     ),
 }
 
-# The exact SQL of call_redeem_invitation, run without the wrapper only to
+# The exact SQL of call_legacy_redemption, run without the wrapper only to
 # read the names of the error
 REDEEM_STATEMENT = (
     "SELECT carelog_definer.redeem_invitation("
@@ -1931,12 +1931,12 @@ def arrange_failure(lab, case):
         )
         used_digest = new_token("activation")[2]
         first_result = lab.env.call(
-            LEGACY_ACTIVATION, call_redeem_invitation, first_token, DISPLAY_NAME, VERIFIER,
+            LEGACY_ACTIVATION, call_legacy_redemption, first_token, DISPLAY_NAME, VERIFIER,
             used_digest, PROCESS_LIFETIME,
         )
         assert first_result is not None
         return (
-            call_redeem_invitation,
+            call_legacy_redemption,
             redeem_arguments(setup, used_digest),
             (setup["token_text"], setup["token"]),
             REDEEM_STATEMENT,

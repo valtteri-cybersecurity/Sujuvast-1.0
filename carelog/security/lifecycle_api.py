@@ -40,6 +40,7 @@ from carelog.database.repositories.select_mfa_status import select_mfa_status
 from carelog.notifications.provider import KIND_SECURITY_MFA_CHANGED
 from carelog.notifications.provider import KIND_SECURITY_PASSWORD_CHANGED
 from carelog.notifications.provider import KIND_SECURITY_RECOVERY_CODE_USED
+from carelog.security import acceptance_documents
 from carelog.security import account_activation
 from carelog.security import mfa_challenge_lookup
 from carelog.security import mfa_enrollment
@@ -49,6 +50,7 @@ from carelog.security import password_reset
 from carelog.security import step_up
 from carelog.security.lifecycle_policy import STEP_UP_PURPOSES
 from carelog.security.lifecycle_support import LifecycleUnavailableError
+from carelog.security.lifecycle_support import approved_documents
 from carelog.security.password_policy import DEFAULT_BLOCKLIST
 from carelog.security.security_context import SecurityContext
 from carelog.security.session_policy import read_clock
@@ -118,6 +120,24 @@ class LifecycleApi:
             clock=runtime.clock,
         )
 
+    def accepted_document_versions(self, runtime: object) -> tuple:
+        """Return only backend-pinned, non-secret document metadata."""
+        if not acceptance_documents.PRODUCTION_DOCUMENT_REGISTRY:
+            return ()
+        versions = []
+        for document in approved_documents(runtime.clock):
+            versions.append(
+                {
+                    "document_id": document.document_id,
+                    "document_type": document.document_type,
+                    "version": document.version,
+                    "effective_at": document.effective_at,
+                    "content_sha256": document.content_sha256,
+                    "immutable_reference": document.immutable_reference,
+                }
+            )
+        return tuple(versions)
+
     def redeem_invitation(
         self,
         runtime: object,
@@ -125,12 +145,15 @@ class LifecycleApi:
         display_name: object,
         password: object,
         source: object,
+        acknowledgements: object = None,
     ) -> object | None:
         """Redeem an emailed invitation. Returns the activation process or None.
 
         The process has a token and a lifetime in seconds. A name or a password
         that the policy refuses is an InputValidationError.
         """
+        if not acceptance_documents.PRODUCTION_DOCUMENT_REGISTRY:
+            raise LifecycleUnavailableError(UNAVAILABLE_WIRING)
         outcome = account_activation.redeem_invitation(
             invitation_token,
             display_name,
@@ -142,6 +165,7 @@ class LifecycleApi:
             runtime.session_policy,
             clock=runtime.clock,
             verifier_connect=_need(runtime.activation_verifier_connect),
+            acknowledgements=acknowledgements,
         )
         if outcome.reason == account_activation.REASON_INVALID_INPUT:
             raise InputValidationError(INVALID_INPUT_MESSAGE)
@@ -206,6 +230,7 @@ class LifecycleApi:
         invitation_token: object,
         source: object,
         session_token: object,
+        acknowledgements: object = None,
     ) -> int | None:
         """Accept a member invitation with the signed-in identity.
 
@@ -222,6 +247,7 @@ class LifecycleApi:
             runtime.session_policy,
             clock=runtime.clock,
             session_token=session_token,
+            acknowledgements=acknowledgements,
         )
         return outcome.organization_id
 

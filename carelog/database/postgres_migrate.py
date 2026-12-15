@@ -6,6 +6,7 @@ from psycopg import pq
 
 from carelog.database.postgres_connection import get_postgres_connection
 from carelog.database.postgres_migrations import activation_verifier_contract
+from carelog.database.postgres_migrations import documented_invitation_sql
 from carelog.database.postgres_migrations import (
     v001_users,
     v002_clients,
@@ -32,6 +33,7 @@ from carelog.database.postgres_migrations import (
     v023_account_lifecycle,
     v024_activation_functions,
     v025_activation_verifier,
+    v028_documented_invitations,
 )
 from carelog.database.postgres_migrations.v022_organizations import (
     LegacyOrganizationBinding,
@@ -81,6 +83,8 @@ MIGRATIONS = [
     (23, LIFECYCLE_TABLES, v023_account_lifecycle.upgrade),
     (24, None, v024_activation_functions.upgrade),
     (25, "activation_authenticator_bindings", v025_activation_verifier.upgrade),
+    # 26 and 27 are reserved, unregistered Profile and Alias candidates.
+    (28, v028_documented_invitations.TABLES, v028_documented_invitations.upgrade),
 ]
 
 # The migration that needs the operator's approval for existing data.
@@ -99,6 +103,24 @@ UTC_NOW = "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC'::text)"
 # Types and defaults are written as PostgreSQL shows them in its system
 # catalog. Keep these definitions consistent with the migration files.
 EXPECTED_COLUMNS = {
+    "account_document_events": [
+        ("id", "bigint", "NO", None),
+        ("user_id", "integer", "NO", None),
+        ("invitation_id", "bigint", "NO", None),
+        ("document_type", "character varying(32)", "NO", None),
+        ("document_version_id", "character varying(200)", "NO", None),
+        ("document_sha256", "character(64)", "NO", None),
+        ("event_type", "character varying(32)", "NO", None),
+        ("occurred_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "account_document_policy": [
+        ("release_key", "integer", "NO", None),
+        ("terms_id", "character varying(200)", "NO", None),
+        ("terms_hash", "character varying(64)", "NO", None),
+        ("privacy_id", "character varying(200)", "NO", None),
+        ("privacy_hash", "character varying(64)", "NO", None),
+        ("effective_at", "timestamp without time zone", "NO", None),
+    ],
     "users": [
         ("id", "integer", "NO", None),
         ("email", "character varying(254)", "NO", None),
@@ -613,6 +635,7 @@ EXPECTED_V023_CHANGED_DEFAULTS = {
 # Tables whose primary key is not the column id: table -> key columns. Every
 # other table has the primary key id.
 EXPECTED_PRIMARY_KEYS = {
+    "account_document_policy": ["release_key"],
     "account_fences": ["user_id"],
     "activation_authenticator_bindings": ["authenticator_id"],
 }
@@ -646,6 +669,9 @@ EXPECTED_DROPPED_CHECKS = {
 # index name, unique, and its key columns as PostgreSQL shows them.
 # The users index compares emails without letter case.
 EXPECTED_INDEXES = {
+    "account_document_events": [
+        (28, "uq_account_document_event_once", True, ["invitation_id", "document_type", "event_type"]),
+    ],
     "users": [
         (1, "uq_users_email", True, ["lower(email::text)"]),
     ],
@@ -921,6 +947,10 @@ GENERATION_REFERENCE = (
 # Foreign keys: version that creates the foreign key, column, referenced
 # table, referenced column, DELETE, UPDATE.
 EXPECTED_FOREIGN_KEYS = {
+    "account_document_events": [
+        (28, "invitation_id", "invitations", "id", "RESTRICT", "RESTRICT"),
+        (28, "user_id", "users", "id", "RESTRICT", "RESTRICT"),
+    ],
     "clients": [
         (14, "created_by_user_id") + USER_REFERENCE,
         (14, "updated_by_user_id") + USER_REFERENCE,
@@ -1171,6 +1201,7 @@ DEFINER_ROLE = "carelog_activation_definer"
 DEFINER_FUNCTIONS_VERSION = 24
 # The verifier functions of F-R04 (SEC-V1-04F) join the schema in v025.
 ACTIVATION_VERIFIER_VERSION = 25
+DOCUMENTED_INVITATIONS_VERSION = 28
 DEFINER_SEARCH_PATH = ["search_path=pg_catalog, pg_temp"]
 EXPECTED_DEFINER_FUNCTIONS = {
     24: {
@@ -1198,6 +1229,13 @@ for _name, _expected in activation_verifier_contract.EXPECTED_FUNCTIONS.items():
     if _name in EXPECTED_DEFINER_FUNCTIONS[ACTIVATION_VERIFIER_VERSION]:
         raise RuntimeError("Duplicate definer function")
     EXPECTED_DEFINER_FUNCTIONS[ACTIVATION_VERIFIER_VERSION][_name] = _expected
+
+EXPECTED_DEFINER_FUNCTIONS[DOCUMENTED_INVITATIONS_VERSION] = dict(
+    EXPECTED_DEFINER_FUNCTIONS[ACTIVATION_VERIFIER_VERSION]
+)
+EXPECTED_DEFINER_FUNCTIONS[DOCUMENTED_INVITATIONS_VERSION].update(
+    documented_invitation_sql.EXPECTED_FUNCTIONS
+)
 
 
 # CHECK constraints by the migration that creates them:
@@ -1509,6 +1547,41 @@ EXPECTED_CHECKS = {
             "chk_recovery_digest_keys_dek_id",
         ): "octet_length(dek_id) = 16",
     },
+}
+
+
+EXPECTED_CHECKS[DOCUMENTED_INVITATIONS_VERSION] = {
+    ("invitations", "chk_invitations_kind"): "kind = ANY (ARRAY['member', 'bootstrap', 'standalone'])",
+    ("invitations", "chk_invitations_kind_fields"): (
+        "(kind = 'member' AND organization_id IS NOT NULL AND role IS NOT NULL "
+        "AND invited_by_user_id IS NOT NULL AND operator_reference IS NULL) "
+        "OR (kind = ANY (ARRAY['bootstrap', 'standalone']) AND organization_id IS NULL "
+        "AND role IS NULL AND invited_by_user_id IS NULL AND operator_reference IS NOT NULL)"
+    ),
+    ("platform_permissions", "chk_platform_permissions_permission"): (
+        "permission = ANY (ARRAY['organization-provisioning', 'standalone-organization-provisioning'])"
+    ),
+    ("account_document_events", "chk_account_document_event_type"):
+        "document_type = ANY (ARRAY['terms_accepted', 'privacy_acknowledged'])",
+    ("account_document_events", "chk_account_document_event_action"):
+        "event_type = ANY (ARRAY['terms_accepted', 'privacy_acknowledged'])",
+    ("account_document_events", "chk_account_document_event_pair"): "document_type = event_type",
+    ("account_document_events", "chk_account_document_event_version"):
+        "char_length(document_version_id) >= 1 AND char_length(document_version_id) <= 200",
+    ("account_document_events", "chk_account_document_event_hash"): (
+        "char_length(document_sha256) = 64 AND document_sha256 = lower(document_sha256) "
+        "AND translate(document_sha256, '0123456789abcdef', '') = ''"
+    ),
+    ("account_document_policy", "chk_document_single_release"): "release_key = 1",
+    ("account_document_policy", "chk_document_distinct_ids"): (
+        "terms_id <> privacy_id AND char_length(btrim(terms_id)) > 0 "
+        "AND char_length(btrim(privacy_id)) > 0"
+    ),
+    ("account_document_policy", "chk_document_release_hashes"): (
+        "char_length(terms_hash) = 64 AND char_length(privacy_hash) = 64 "
+        "AND translate(terms_hash, '0123456789abcdef', '') = '' "
+        "AND translate(privacy_hash, '0123456789abcdef', '') = ''"
+    ),
 }
 
 
@@ -2106,7 +2179,7 @@ def get_table_owner_name(cursor):
 
 
 def validate_definer_owner_role(
-    cursor, definer_role, table_owner, *, version=ACTIVATION_VERIFIER_VERSION
+    cursor, definer_role, table_owner, *, version=DOCUMENTED_INVITATIONS_VERSION
 ):
     # The full shape of the definer role that owns the functions (design
     # 20.3), checked by the existing checks of postgres_permissions.py, where
@@ -2135,7 +2208,7 @@ def validate_definer_owner_role(
 
 
 def validate_definer_functions(
-    cursor, *, definer_role=DEFINER_ROLE, version=ACTIVATION_VERIFIER_VERSION
+    cursor, *, definer_role=DEFINER_ROLE, version=DOCUMENTED_INVITATIONS_VERSION
 ):
     # The definer functions run with the rights of their owner, so every
     # property that decides what they do is checked (design 20.6):
@@ -2411,6 +2484,8 @@ def validate_schema(cursor, applied_versions, *, definer_role=DEFINER_ROLE):
         definer_version = DEFINER_FUNCTIONS_VERSION
         if ACTIVATION_VERIFIER_VERSION in applied_versions:
             definer_version = ACTIVATION_VERIFIER_VERSION
+        if DOCUMENTED_INVITATIONS_VERSION in applied_versions:
+            definer_version = DOCUMENTED_INVITATIONS_VERSION
         validate_definer_functions(
             cursor, definer_role=definer_role, version=definer_version
         )
@@ -2516,7 +2591,12 @@ def apply_migrations(connection, legacy_organization=None):
 
         if applied_versions:
             last_version = max(applied_versions)
-            required_versions = set(range(1, last_version + 1))
+            # A history must be an exact prefix of the registered sequence.
+            # Reserved numbers are not migrations and remain unknown above.
+            required_versions = set()
+            for version in known_versions:
+                if version <= last_version:
+                    required_versions.add(version)
 
             if applied_versions != required_versions:
                 raise RuntimeError("Migration history contains missing versions")

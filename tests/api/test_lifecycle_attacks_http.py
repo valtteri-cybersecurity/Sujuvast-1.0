@@ -53,6 +53,7 @@ from carelog.security.lifecycle_policy import DEVELOPMENT_REAUTHENTICATION_POLIC
 from carelog.security.mfa_policy import DEVELOPMENT_ACCOUNT_RECOVERY_POLICY
 from carelog.security.operator_commands import OperatorCommands
 from carelog.security.rate_limiter import StoreUnavailableError
+from tests.document_support import accept_body
 from tests.api.auth_http_support import ORIGIN
 from tests.api.auth_http_support import PASSWORD
 from tests.api.auth_http_support import SESSION_PATH
@@ -262,7 +263,7 @@ def test_a_bootstrap_token_is_single_use_and_is_no_member_invitation(setting, ru
     # An active signed-in person cannot accept the bootstrap invitation
     member_browser = sign_in(env, setting.member)
 
-    accepted = member_browser.post(ACCEPT_PATH, {"invitation_token": token})
+    accepted = member_browser.post(ACCEPT_PATH, accept_body(token))
 
     assert_failed(accepted)
     assert count_platform_holders(env) == 0
@@ -349,7 +350,7 @@ def test_a_reset_token_is_neither_an_invitation_nor_an_acceptance(setting):
 
     redeemed = Browser().post(REDEEM_PATH, redeem_body(reset_token))
     browser = sign_in(env, account)
-    accepted = browser.post(ACCEPT_PATH, {"invitation_token": reset_token})
+    accepted = browser.post(ACCEPT_PATH, accept_body(reset_token))
 
     assert_failed(redeemed)
     assert_failed(accepted)
@@ -878,7 +879,7 @@ RECOVERY_ATTACK_ROUTES = (
     ("POST", RECOVERY_CODES_PATH, None, False),
     ("POST", MFA_REPLACE_PATH, None, False),
     ("POST", MFA_CONFIRM_PATH, {"authenticator_id": 1, "code": "123456"}, False),
-    ("POST", ACCEPT_PATH, {"invitation_token": "A" * 43}, False),
+    ("POST", ACCEPT_PATH, accept_body("A" * 43), False),
 )
 
 

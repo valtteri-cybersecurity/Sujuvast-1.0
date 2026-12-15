@@ -360,6 +360,14 @@ def _get_dsql_runtime_provider(host):
     return provider
 
 
+class DatabaseAuthenticationError(DatabaseConnectionError):
+    """The database explicitly rejected authentication."""
+
+
+class DatabaseCertificateError(DatabaseConnectionError):
+    """TLS certificate validation failed."""
+
+
 def _connect_with_fixed_error(arguments):
     """Open a connection and hide the driver error if it fails.
 
@@ -368,8 +376,20 @@ def _connect_with_fixed_error(arguments):
     the password, are cleared before the new error is raised.
     """
     connection = None
+    failure = DatabaseConnectionError(CONNECTION_FAILED_ERROR)
     try:
         connection = psycopg.connect(**arguments)
+    except psycopg.OperationalError as error:
+        # libpq can omit the SQLSTATE during connection establishment.
+        # Only a fixed classification can cross the driver boundary.
+        message = str(error).strip()
+        if "certificate verify failed" in message:
+            failure = DatabaseCertificateError(CONNECTION_FAILED_ERROR)
+        elif len(message.splitlines()) == 1 and (
+            error.sqlstate in ("28000", "28P01")
+            or 'FATAL:  IAM authentication failed for user "' in message
+        ):
+            failure = DatabaseAuthenticationError(CONNECTION_FAILED_ERROR)
     except Exception:
         # The new error is raised below, outside this block, so that the
         # driver error is not attached to it in the exception chain. A
@@ -378,6 +398,6 @@ def _connect_with_fixed_error(arguments):
 
     if connection is None:
         arguments.clear()
-        raise DatabaseConnectionError(CONNECTION_FAILED_ERROR)
+        raise failure
 
     return connection

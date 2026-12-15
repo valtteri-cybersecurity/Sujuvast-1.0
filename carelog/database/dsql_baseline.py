@@ -3,7 +3,8 @@
 The PostgreSQL migrations (postgres_migrate.py) never run on Aurora DSQL:
 they lock tables, create triggers and send several DDL statements in one
 transaction. Aurora DSQL instead gets the head schema as a list of steps,
-each one DDL statement, applied in order by this runner.
+each one statement, applied in order by this runner. Non-secret seed INSERTs
+may follow the DDL as separate steps with exact seed-state reconcilers.
 
 Rules of Aurora DSQL that shape the runner:
 
@@ -147,7 +148,7 @@ class DsqlBaselineCommitUnknownError(DsqlBaselineError):
 
 @dataclass(frozen=True)
 class BaselineStep:
-    """One DDL statement of the baseline and the check of its result.
+    """One DDL or seed DML statement and the check of its result.
 
     reconcile(cursor) reads the catalog and returns RECONCILE_PRESENT when
     the object exists exactly as the step makes it, RECONCILE_ABSENT when
@@ -273,10 +274,13 @@ def read_journal(cursor):
         name = row[0]
         digest = row[1]
         state = row[2]
-        if not is_valid_step_name(name):
+        if not is_valid_step_name(name) or name in journal:
             raise DsqlBaselineError(JOURNAL_ROW_ERROR)
         if type(digest) is not str or len(digest) != DIGEST_LENGTH:
             raise DsqlBaselineError(JOURNAL_ROW_ERROR)
+        for digit in digest:
+            if digit not in "0123456789abcdef":
+                raise DsqlBaselineError(JOURNAL_ROW_ERROR)
         if state not in JOURNAL_STATES:
             raise DsqlBaselineError(JOURNAL_ROW_ERROR)
         journal[name] = (digest, state)
@@ -510,12 +514,14 @@ def make_table_reconciler(table, columns):
     return reconcile
 
 
-def make_index_reconciler(index, table, unique):
+def make_index_reconciler(index, table, unique, *, columns=None):
     """Return a reconcile function for a CREATE [UNIQUE] INDEX [ASYNC] step.
 
     The index must exist on the table, have the expected uniqueness and be
     valid and ready. An invalid index (a failed or a running build) is
     reported as different, never as absent, so it is never built twice.
+    When columns is supplied, require those plain keys in that order and
+    no predicate. This also rejects a same-name index on different columns.
     """
     def reconcile(cursor):
         cursor.execute(
@@ -541,6 +547,28 @@ def make_index_reconciler(index, table, unique):
             return RECONCILE_DIFFERENT
         if row[2] is not True or row[3] is not True:
             return RECONCILE_DIFFERENT
+        if columns is not None:
+            cursor.execute(
+                """
+                SELECT a.attname, i.indpred IS NULL AND i.indexprs IS NULL
+                FROM pg_class AS c
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                JOIN pg_index AS i ON i.indexrelid = c.oid
+                CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, position)
+                LEFT JOIN pg_attribute AS a
+                    ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                WHERE n.nspname = 'public' AND c.relname = %s AND c.relkind = 'i'
+                ORDER BY k.position
+                """,
+                (index,),
+            )
+            found = []
+            for key, plain in cursor.fetchall():
+                if plain is not True or key is None:
+                    return RECONCILE_DIFFERENT
+                found.append(key)
+            if tuple(found) != tuple(columns):
+                return RECONCILE_DIFFERENT
         return RECONCILE_PRESENT
 
     return reconcile

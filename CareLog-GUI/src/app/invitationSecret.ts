@@ -1,4 +1,7 @@
+import type { InvitationAcknowledgements } from '../api/invitationApi';
+
 let invitationToken = '';
+let pendingDocuments: InvitationAcknowledgements | null = null;
 let clearTimer: ReturnType<typeof setTimeout> | null = null;
 
 function cancelClearTimer() {
@@ -45,6 +48,7 @@ export function captureInvitationTokenFromLocation(): string {
   cancelClearTimer();
   const hash = window.location.hash;
   if (hash.startsWith('#t=')) {
+    pendingDocuments = null;
     invitationToken = hash.slice(3);
   }
   removeInvitationFragment();
@@ -55,9 +59,21 @@ export function getInvitationToken(): string {
   return invitationToken;
 }
 
+export function rememberInvitationDocuments(token: string, documents: InvitationAcknowledgements) {
+  if (!token || token !== invitationToken) return false;
+  pendingDocuments = { ...documents };
+  return true;
+}
+
+export function getInvitationDocuments(token: string): InvitationAcknowledgements | null {
+  if (!token || token !== invitationToken || !pendingDocuments) return null;
+  return { ...pendingDocuments };
+}
+
 export function clearInvitationToken() {
   cancelClearTimer();
   invitationToken = '';
+  pendingDocuments = null;
 }
 
 export function cancelScheduledInvitationClear() {
@@ -68,6 +84,7 @@ export function scheduleInvitationClear() {
   cancelClearTimer();
   clearTimer = setTimeout(() => {
     invitationToken = '';
+    pendingDocuments = null;
     clearTimer = null;
   }, 0);
 }

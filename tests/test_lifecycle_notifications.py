@@ -28,6 +28,7 @@ from carelog.notifications.delivery import build_lifecycle_notifier
 from carelog.notifications.provider import KIND_INVITATION_BOOTSTRAP
 from carelog.notifications.provider import KIND_INVITATION_EXISTING_ACCOUNT
 from carelog.notifications.provider import KIND_INVITATION_NEW_ACCOUNT
+from carelog.notifications.provider import KIND_INVITATION_STANDALONE
 from carelog.notifications.provider import KIND_PASSWORD_RESET
 from carelog.notifications.provider import KIND_SECURITY_MFA_CHANGED
 from carelog.notifications.provider import KIND_SECURITY_PASSWORD_CHANGED
@@ -98,6 +99,7 @@ class FailingProvider:
         (KIND_INVITATION_NEW_ACCOUNT, "/kutsu"),
         (KIND_INVITATION_EXISTING_ACCOUNT, "/kutsu"),
         (KIND_INVITATION_BOOTSTRAP, "/kutsu"),
+        (KIND_INVITATION_STANDALONE, "/kutsu"),
         (KIND_PASSWORD_RESET, "/salasana"),
     ],
 )

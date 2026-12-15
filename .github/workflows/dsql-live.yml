@@ -237,9 +237,12 @@ jobs:
           smoke_rc=0
           (
             eval "$(aws configure export-credentials --format env)"
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=negative-control \
+              -keyout /dev/null -out "${work}/untrusted.pem" 2>/dev/null || exit 1
+            CARELOG_DSQL_LIVE_APPROVED_ACCOUNT="${ACCOUNT_ID}" \
             CARELOG_ENV=development CARELOG_DSQL_LIVE_APPROVED_CLUSTER="${CLUSTER_ID}" \
               exec python -E -s -m devtools.dsql_live_smoke --ci --cluster-id "${CLUSTER_ID}" \
-              --root-cert "${cert}" --i-have-approval
+              --root-cert "${cert}" --wrong-root-cert "${work}/untrusted.pem" --i-have-approval
           ) > results/dsql-smoke.txt 2>&1 || smoke_rc=$?
           if [ "${smoke_rc}" -eq 0 ]; then
             echo "SMOKE       PASS     results/dsql-smoke.txt"

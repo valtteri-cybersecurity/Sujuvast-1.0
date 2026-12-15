@@ -54,6 +54,7 @@ from carelog.security.session_service import RETRYABLE_SQLSTATES
 from carelog.security.session_service import UNAVAILABLE_DATABASE
 from carelog.security.session_service import UNAVAILABLE_ERROR
 from carelog.security.session_service import SessionUnavailableError
+from tests.document_support import PINS
 from tests.security.test_rate_limiter_unit import FakeStore
 from tests.security.test_rate_limiter_unit import make_limiter
 from tests.security.test_rate_limiter_unit import make_source
@@ -639,6 +640,7 @@ def run_definer_step(step, connect):
             DEVELOPMENT_POLICY,
             lifecycle_policy.DEVELOPMENT_LIFECYCLE_POLICY,
             DEFAULT_CONFIG,
+            PINS,
         )
     if step == "complete" or step == "complete_read":
         return account_activation._complete(
@@ -656,7 +658,7 @@ def run_definer_step(step, connect):
         )
     session_bytes = tokens.decode_token(ACCEPTING_SESSION_TOKEN)
     return account_activation._accept(
-        make_accepting_context(), token, session_bytes, connect, DEVELOPMENT_POLICY
+        make_accepting_context(), token, session_bytes, connect, DEVELOPMENT_POLICY, PINS
     )
 
 

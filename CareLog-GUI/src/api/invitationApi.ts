@@ -6,6 +6,21 @@ export interface InvitationSummary {
   role: 'admin' | 'worker' | null;
   flow: 'new_account' | 'existing_account';
   expires_at: string;
+  accepted_documents: AcceptedDocumentVersion[];
+}
+
+export interface AcceptedDocumentVersion {
+  document_id: string;
+  document_type: 'terms_accepted' | 'privacy_acknowledged';
+  version: string;
+  effective_at: string;
+  content_sha256: string;
+  immutable_reference: string;
+}
+
+export interface InvitationAcknowledgements {
+  terms_accepted: string;
+  privacy_acknowledged: string;
 }
 
 export interface EnrollmentResponse {
@@ -17,8 +32,8 @@ export interface EnrollmentResponse {
 
 export interface InvitationApi {
   inspect(token: string): Promise<InvitationSummary>;
-  accept(token: string): Promise<void>;
-  redeem(token: string, displayName: string, password: string): Promise<void>;
+  accept(token: string, acknowledgements: InvitationAcknowledgements): Promise<void>;
+  redeem(token: string, displayName: string, password: string, acknowledgements: InvitationAcknowledgements): Promise<void>;
   beginAuthenticator(): Promise<EnrollmentResponse>;
   completeAuthenticator(authenticatorId: number, code: string): Promise<string[]>;
 }
@@ -42,8 +57,39 @@ function readObject(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function isSha256(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length !== 64) {
+    return false;
+  }
+  for (const character of value) {
+    if (!'0123456789abcdef'.includes(character)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function readSummary(value: unknown): InvitationSummary {
   const row = readObject(value);
+  const documents = row.accepted_documents;
+  if (!Array.isArray(documents)) {
+    throw new Error('Invalid invitation documents');
+  }
+  const acceptedDocuments: AcceptedDocumentVersion[] = [];
+  for (const item of documents) {
+    const document = readObject(item);
+    if (
+      (document.document_type !== 'terms_accepted' && document.document_type !== 'privacy_acknowledged') ||
+      typeof document.document_id !== 'string' || document.document_id.length === 0 ||
+      typeof document.version !== 'string' || document.version.length === 0 ||
+      typeof document.effective_at !== 'string' || !Number.isFinite(Date.parse(document.effective_at)) ||
+      !isSha256(document.content_sha256) ||
+      typeof document.immutable_reference !== 'string' || document.immutable_reference.length === 0
+    ) {
+      throw new Error('Invalid invitation documents');
+    }
+    acceptedDocuments.push(document as unknown as AcceptedDocumentVersion);
+  }
   if (
     (row.organization_name !== null && typeof row.organization_name !== 'string') ||
     (row.role !== null && row.role !== 'admin' && row.role !== 'worker') ||
@@ -57,6 +103,7 @@ function readSummary(value: unknown): InvitationSummary {
     role: row.role as 'admin' | 'worker' | null,
     flow: row.flow as 'new_account' | 'existing_account',
     expires_at: row.expires_at,
+    accepted_documents: acceptedDocuments,
   };
 }
 
@@ -90,17 +137,19 @@ export const invitationApi: InvitationApi = {
     return readSummary(response);
   },
 
-  async redeem(token, displayName, password) {
+  async redeem(token, displayName, password, acknowledgements) {
     await postWithCsrf<void>('/v1/auth/invitations/redeem', {
       invitation_token: token,
       display_name: displayName,
       new_password: password,
+      acknowledgements,
     });
   },
 
-  async accept(token) {
+  async accept(token, acknowledgements) {
     await postWithCsrf<void>('/v1/auth/invitations/accept', {
       invitation_token: token,
+      acknowledgements,
     });
   },
 

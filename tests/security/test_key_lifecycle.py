@@ -103,19 +103,32 @@ def kms_entry(
 
 
 def make_registry(entries):
-    """Return a registry; active MFA and recovery keys are added when missing."""
+    """Return a registry with active keys for the other purposes."""
     entries_list = list(entries)
     has_mfa = False
     has_recovery = False
+    has_alias = False
     for entry in entries_list:
         if entry.key_purpose == MFA:
             has_mfa = True
         if entry.key_purpose == RECOVERY:
             has_recovery = True
+        if entry.key_purpose == km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST:
+            has_alias = True
     if not has_mfa:
         entries_list.append(mfa_active_entry())
     if not has_recovery:
         entries_list.append(recovery_active_entry())
+    if not has_alias:
+        entries_list.append(
+            kms_entry(
+                kek_id="life-alias",
+                kek_version=1,
+                key_state=STATE_ACTIVE,
+                backend_reference=ARN_PREFIX + "alias-1",
+                key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+            )
+        )
     return kr.KeyRegistry(environment="test", entries=entries_list)
 
 

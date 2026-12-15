@@ -42,6 +42,7 @@ RUNTIME_ATTRIBUTE = "security_runtime"
 # The methods that the lifecycle endpoints call on the facade. Only the shape
 # is checked here: this layer names no type of the security package.
 LIFECYCLE_METHODS = (
+    "accepted_document_versions",
     "redeem_invitation",
     "begin_activation_enrollment",
     "complete_activation",

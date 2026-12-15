@@ -51,6 +51,8 @@ from carelog.security.token_transport import require_safe_token_transport
 from carelog.security.tokens import decode_token
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
+from tests.document_support import accept_body
+from tests.document_support import acknowledgements
 from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.legacy_activation_matrix import LEGACY_ACTIVATION_FUNCTIONS
 from tests.legacy_activation_matrix import LEGACY_ACTIVATION_PRIVILEGES
@@ -1194,14 +1196,16 @@ def test_the_runtime_logins_cannot_switch_to_a_predefined_role(setting, login):
 
 EXPECTED_MATRIX = {
     "accept_invitation": {"activation": False, "verifier": False, "auth": False, "public": False},
-    "accept_verified_invitation": {"activation": True, "verifier": False, "auth": False, "public": False},
+    "accept_documented_invitation": {"activation": True, "verifier": False, "auth": False, "public": False},
+    "accept_verified_invitation": {"activation": False, "verifier": False, "auth": False, "public": False},
     "complete_account_activation": {"activation": False, "verifier": False, "auth": False, "public": False},
     "complete_verified_activation": {"activation": False, "verifier": True, "auth": False, "public": False},
     "read_activation_authenticator": {"activation": False, "verifier": True, "auth": False, "public": False},
     "read_activation_process": {"activation": False, "verifier": True, "auth": False, "public": False},
     "read_invitation_summary": {"activation": True, "verifier": False, "auth": False, "public": False},
     "read_verified_acceptance": {"activation": True, "verifier": False, "auth": False, "public": False},
-    "redeem_invitation": {"activation": False, "verifier": True, "auth": False, "public": False},
+    "redeem_documented_invitation": {"activation": False, "verifier": True, "auth": False, "public": False},
+    "redeem_invitation": {"activation": False, "verifier": False, "auth": False, "public": False},
     "start_activation_enrollment": {"activation": False, "verifier": True, "auth": False, "public": False},
 }
 
@@ -1253,9 +1257,9 @@ def test_the_two_new_functions_exist_once_with_the_pinned_attributes(setting, ru
 
 def test_every_other_definer_function_is_refused_for_the_activation_login(setting):
     env = setting.env
-    allowed = ("accept_verified_invitation", "read_verified_acceptance", SUMMARY_NAME)
+    allowed = ("accept_documented_invitation", "read_verified_acceptance", SUMMARY_NAME)
     functions = definer_function_types(env)
-    assert len(functions) == 10
+    assert len(functions) == 12
     checked = 0
     for name, types in functions:
         if name in allowed:
@@ -1267,7 +1271,7 @@ def test_every_other_definer_function_is_refused_for_the_activation_login(settin
         state = sqlstate_of(env.connect_activation, statement, values)
         assert state == INSUFFICIENT_PRIVILEGE, name
         checked += 1
-    assert checked == 7
+    assert checked == 9
 
 
 def definer_function_types(env):
@@ -1550,6 +1554,7 @@ def prepare_step(setting, step):
                 make_source(),
                 new_limiter(),
                 env.connect_activation,
+                acknowledgements=acknowledgements(),
                 session_token=state.session_token,
             )
             assert first.reason == account_activation.REASON_ACCEPTED
@@ -1581,6 +1586,7 @@ def call_step(setting, step, state, activation_factory, verifier_factory):
             new_limiter(),
             activation_factory,
             DEFAULT_BLOCKLIST,
+            acknowledgements=acknowledgements(),
             verifier_connect=verifier_factory,
         )
     if step == "accept" or step == "replay":
@@ -1590,6 +1596,7 @@ def call_step(setting, step, state, activation_factory, verifier_factory):
             make_source(),
             new_limiter(),
             activation_factory,
+            acknowledgements=acknowledgements(),
             session_token=state.session_token,
         )
     if step == "begin_read" or step == "begin_start":
@@ -1923,7 +1930,7 @@ def build_http_flow(setting, endpoint):
         account = seed_account(env, email)
         token = invite_by_owner(setting, email)
         browser = sign_in(env, account)
-        send = PostRequest(browser, ACCEPT_PATH, {"invitation_token": token})
+        send = PostRequest(browser, ACCEPT_PATH, accept_body(token))
         flow = HttpFlow(endpoint, send, (token, browser.session_token))
         flow.expected_organization = setting.org
         return flow
@@ -2004,6 +2011,7 @@ def redeem_with(env, token_text, activation_connect, verifier_connect):
         limiter,
         activation_connect,
         DEFAULT_BLOCKLIST,
+        acknowledgements=acknowledgements(),
         verifier_connect=verifier_connect,
     )
 
@@ -2451,7 +2459,7 @@ def test_rerunning_the_registered_grant_helper_keeps_f03_and_f05_closed(live):
     )
     matrix = execute_matrix_of(live)
     assert matrix["accept_invitation"][0] is False
-    assert matrix["accept_verified_invitation"][0] is True
+    assert matrix["accept_documented_invitation"][0] is True
     assert matrix == expected_execute_matrix()
     assert_no_privilege_on_any_table(live, live.activation_role)
 
@@ -2476,7 +2484,7 @@ def test_the_helper_that_regrants_the_v024_permissions_is_refused_in_both_halves
     assert sqlstate_of(live.connect_activation, "SELECT count(*) FROM invitations") is None
     matrix_during = execute_matrix_of(live)
     assert matrix_during["accept_invitation"][0] is True
-    assert matrix_during["accept_verified_invitation"][0] is False
+    assert matrix_during["accept_documented_invitation"][0] is False
 
     # Only the tables are revoked: the function half is still refused, now
     # with the function message
@@ -3118,6 +3126,7 @@ def accept_with(env, context, token_text, session_token):
         make_source(),
         service_limiter(),
         env.connect_activation,
+        acknowledgements=acknowledgements(),
         session_token=session_token,
     )
 

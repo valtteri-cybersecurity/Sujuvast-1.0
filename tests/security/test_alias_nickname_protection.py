@@ -1,10 +1,4 @@
-"""Tests for the alias lookup digest (carelog/security/alias_nickname_protection.py).
-
-The key purpose is not registered yet, so the tests of a working key add it
-to APPROVED_KEY_PURPOSES with monkeypatch, which restores it: that is the
-activation step of the Security lead. Keys are synthetic development keys and
-no KMS is called.
-"""
+"""Tests for alias lookup and envelope protection with synthetic keys."""
 
 import copy
 import hashlib
@@ -18,12 +12,14 @@ import pytest
 from carelog.profiles.alias.alias_rules import NICKNAME_UNIQUENESS_VERSION
 from carelog.profiles.alias.alias_rules import uniqueness_key
 from carelog.security import alias_nickname_protection as lookup
+from carelog.security import envelope
 from carelog.security import key_management as km
 from carelog.security.dev_key_maintenance import DevMaintenanceKeyProvider
 from carelog.security.dev_key_provider import DevKeyProvider
 from carelog.security.dev_keyring import DevKey
 from carelog.security.dev_keyring import DevKeyring
 from carelog.security.errors import KeyUnavailableError
+from carelog.security.errors import EncryptedDataError
 from carelog.security.key_lifecycle import KEY_STATE_DECRYPT_ONLY
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -61,11 +57,9 @@ class CountingProvider:
 
 
 @pytest.fixture
-def activated(monkeypatch):
-    """The purpose as the Security lead would register it."""
-    approved = set(km.APPROVED_KEY_PURPOSES)
-    approved.add(lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
-    monkeypatch.setattr(km, "APPROVED_KEY_PURPOSES", frozenset(approved))
+def activated():
+    """Require the real purpose registration for the lookup tests."""
+    assert lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST in km.APPROVED_KEY_PURPOSES
 
 
 def dev_provider(purpose):
@@ -200,16 +194,25 @@ def test_the_digester_cannot_be_changed_copied_or_shown():
 # The stored key
 
 
-def test_the_purpose_is_refused_until_it_is_registered():
+def test_a_provider_for_another_purpose_cannot_create_a_lookup_key():
     provider = dev_provider(km.KEY_PURPOSE_BUSINESS_FIELD)
     with pytest.raises((TypeError, ValueError, KeyUnavailableError)):
-        lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID)
-    assert lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST not in km.APPROVED_KEY_PURPOSES
+        lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A)
+    assert lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST in km.APPROVED_KEY_PURPOSES
+
+
+def test_an_activated_lookup_purpose_requires_an_organization(activated):
+    with pytest.raises(ValueError) as caught:
+        km.KeyContext(
+            scope_id=SCOPE_ID,
+            key_purpose=lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+        )
+    assert str(caught.value) == km.ORGANIZATION_ID_VALUE_ERROR
 
 
 def test_a_stored_key_gives_the_same_digests_with_one_unwrap(activated):
     provider = dev_provider(lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
-    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID)
+    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A)
     row = stored_row(wrapped, ORGANIZATION_A)
 
     first = lookup.load_alias_lookup_digester(
@@ -228,9 +231,117 @@ def test_a_stored_key_gives_the_same_digests_with_one_unwrap(activated):
     assert provider.unwraps == 2
 
 
+def test_real_envelope_protects_a_nickname_and_refuses_a_moved_record(monkeypatch):
+    keys = (
+        DevKey(
+            key_purpose=lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+            kek_id="alias-lookup-kek",
+            kek_version=1,
+            key_bytes=secrets.token_bytes(32),
+        ),
+        DevKey(
+            key_purpose=km.KEY_PURPOSE_BUSINESS_FIELD,
+            kek_id="business-kek",
+            kek_version=1,
+            key_bytes=secrets.token_bytes(32),
+        ),
+    )
+    provider = DevKeyProvider(keyring=DevKeyring(environment="test", keys=keys))
+    wrapped = lookup.create_alias_lookup_key(
+        provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A
+    )
+    stored = stored_row(wrapped, ORGANIZATION_A)
+    def load_stored_key(organization_id):
+        return stored
+
+    protector = lookup.EnvelopeNicknameProtector(
+        provider, SCOPE_ID, load_stored_key
+    )
+    monkeypatch.setattr(envelope, "ORGANIZATION_SEALING_ENABLED", True)
+
+    protected = protector.protect(
+        organization_id=ORGANIZATION_A,
+        client_id=17,
+        revision=1,
+        nickname="Hilma",
+        key_text=uniqueness_key("Hilma"),
+    )
+    assert b"Hilma" not in protected.payload
+    assert protector.reveal(
+        organization_id=ORGANIZATION_A, client_id=17, revision=1,
+        protected=protected,
+    ) == "Hilma"
+    with pytest.raises(EncryptedDataError):
+        protector.reveal(
+            organization_id=ORGANIZATION_B, client_id=17, revision=1,
+            protected=protected,
+        )
+    with pytest.raises(EncryptedDataError):
+        protector.reveal(
+            organization_id=ORGANIZATION_A, client_id=18, revision=1,
+            protected=protected,
+        )
+
+
+def test_real_protector_refuses_a_missing_key_and_the_closed_write_gate():
+    keys = (
+        DevKey(
+            key_purpose=lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+            kek_id="alias-lookup-kek",
+            kek_version=1,
+            key_bytes=secrets.token_bytes(32),
+        ),
+        DevKey(
+            key_purpose=km.KEY_PURPOSE_BUSINESS_FIELD,
+            kek_id="business-kek",
+            kek_version=1,
+            key_bytes=secrets.token_bytes(32),
+        ),
+    )
+    provider = DevKeyProvider(keyring=DevKeyring(environment="test", keys=keys))
+
+    def missing_key(organization_id):
+        return None
+
+    missing = lookup.EnvelopeNicknameProtector(provider, SCOPE_ID, missing_key)
+    with pytest.raises(KeyUnavailableError):
+        missing.protect(
+            organization_id=ORGANIZATION_A, client_id=17, revision=1,
+            nickname="Hilma", key_text=uniqueness_key("Hilma"),
+        )
+
+    wrapped = lookup.create_alias_lookup_key(
+        provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A
+    )
+
+    def present_key(organization_id):
+        return stored_row(wrapped, organization_id)
+
+    present = lookup.EnvelopeNicknameProtector(provider, SCOPE_ID, present_key)
+    with pytest.raises(KeyUnavailableError) as caught:
+        present.protect(
+            organization_id=ORGANIZATION_A, client_id=17, revision=1,
+            nickname="Hilma", key_text=uniqueness_key("Hilma"),
+        )
+    assert str(caught.value) == envelope.ORGANIZATION_SEALING_CLOSED_ERROR
+
+
+def test_real_protector_refuses_a_lookup_key_text_that_does_not_match_the_nickname():
+    def missing_key(organization_id):
+        raise AssertionError("key loader must not run")
+
+    protector = lookup.EnvelopeNicknameProtector(object(), SCOPE_ID, missing_key)
+    with pytest.raises(ValueError) as caught:
+        protector.protect(
+            organization_id=ORGANIZATION_A, client_id=17, revision=1,
+            nickname="Hilma", key_text="other",
+        )
+    assert str(caught.value) == lookup.ARGUMENT_ERROR
+
+
 def test_a_key_row_of_another_organization_is_refused(activated):
     provider = dev_provider(lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
-    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID)
+    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A)
 
     with pytest.raises(KeyUnavailableError) as caught:
         lookup.load_alias_lookup_digester(
@@ -243,9 +354,24 @@ def test_a_key_row_of_another_organization_is_refused(activated):
     assert provider.unwraps == 0
 
 
+def test_a_moved_key_row_cannot_unwrap_under_another_organization(activated):
+    provider = dev_provider(lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
+    wrapped = lookup.create_alias_lookup_key(
+        provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A
+    )
+    moved = stored_row(wrapped, ORGANIZATION_B)
+
+    with pytest.raises(KeyUnavailableError) as caught:
+        lookup.load_alias_lookup_digester(
+            provider, moved, scope_id=SCOPE_ID, organization_id=ORGANIZATION_B
+        )
+    assert str(caught.value) == lookup.UNAVAILABLE_ERROR
+    assert caught.value.__cause__ is None
+
+
 def test_a_key_of_another_purpose_or_scope_does_not_unwrap(activated):
     provider = dev_provider(lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
-    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID)
+    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A)
     row = stored_row(wrapped, ORGANIZATION_A)
 
     with pytest.raises(KeyUnavailableError):
@@ -267,7 +393,7 @@ def test_a_key_of_another_purpose_or_scope_does_not_unwrap(activated):
 )
 def test_damaged_rows_give_one_fixed_error(activated, change):
     provider = dev_provider(lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
-    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID)
+    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A)
     row = stored_row(wrapped, ORGANIZATION_A)
     row.update(change)
 
@@ -291,7 +417,7 @@ def test_missing_rows_are_refused(activated, row):
 
 def test_a_failing_key_service_gives_the_fixed_error(activated):
     provider = dev_provider(lookup.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
-    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID)
+    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A)
     provider.fail = KeyUnavailableError("provider detail " + CANARY)
 
     with pytest.raises(KeyUnavailableError) as caught:
@@ -332,8 +458,8 @@ def test_a_kek_rewrap_keeps_every_digest(activated):
     before_ring = DevKeyring(environment="test", keys=(old,))
     after_ring = DevKeyring(environment="test", keys=(old_after, new))
     provider = DevKeyProvider(keyring=before_ring)
-    context = lookup.lookup_key_context(SCOPE_ID)
-    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID)
+    context = lookup.lookup_key_context(SCOPE_ID, ORGANIZATION_A)
+    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_A)
     before = lookup.load_alias_lookup_digester(
         provider,
         stored_row(wrapped, ORGANIZATION_A),

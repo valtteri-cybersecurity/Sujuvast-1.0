@@ -193,6 +193,7 @@ def inspect_invitation(
         role=summary.role,
         flow=summary.flow,
         expires_at=summary.expires_at,
+        accepted_documents=list(runtime.lifecycle.accepted_document_versions(runtime)),
     )
 
 
@@ -217,6 +218,7 @@ def redeem_invitation(
         body.display_name,
         body.new_password,
         source,
+        acknowledgements=body.acknowledgements,
     )
     if process is None:
         raise AuthenticationFailedError()
@@ -303,7 +305,8 @@ def accept_invitation(
     source = _get_source(request, runtime)
     session_token = read_session_token(request)
     organization_id = runtime.lifecycle.accept_invitation(
-        runtime, context, body.invitation_token, source, session_token
+        runtime, context, body.invitation_token, source, session_token,
+        acknowledgements=body.acknowledgements,
     )
     if organization_id is None:
         raise AuthenticationFailedError()

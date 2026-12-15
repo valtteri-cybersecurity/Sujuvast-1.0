@@ -858,3 +858,19 @@ def test_the_runner_itself_never_grants_or_revokes_a_privilege():
         assert "REVOKE" not in words
         assert "OWNER" not in words
     assert "GRANT" not in dsql_baseline.CREATE_JOURNAL_STATEMENT.upper()
+
+
+@pytest.mark.parametrize("digests", [("x" * 64,), ("a" * 64, "a" * 64)])
+def test_read_journal_rejects_non_hex_and_duplicate_rows(digests):
+    class Cursor:
+        def execute(self, query):
+            assert query == dsql_baseline.SELECT_JOURNAL_STATEMENT
+
+        def fetchall(self):
+            rows = []
+            for digest in digests:
+                rows.append(("table_users", digest, "done"))
+            return rows
+
+    with pytest.raises(DsqlBaselineError):
+        dsql_baseline.read_journal(Cursor())

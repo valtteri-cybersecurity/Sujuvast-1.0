@@ -86,7 +86,9 @@ from carelog.database.repositories.call_accept_invitation import call_accept_inv
 from carelog.database.repositories.call_complete_account_activation import (
     call_complete_account_activation,
 )
-from carelog.database.repositories.call_redeem_invitation import call_redeem_invitation
+from tests.legacy_activation_matrix import call_legacy_redemption
+from tests.document_support import PINS, acknowledgements, install_test_documents
+from carelog.database.repositories.call_redeem_invitation import call_redeem_invitation as call_documented_redemption
 from carelog.database.repositories.delete_expired_lifecycle_records import (
     delete_expired_lifecycle_records,
 )
@@ -588,7 +590,7 @@ def run_in_window(lab, setting, pause, inert_id, during=None):
     holder = None
     try:
         holder = hold_window(lab, pause, inert_id)
-        workers.append(start_worker(SessionCallAction(session, call_redeem_invitation, arguments)))
+        workers.append(start_worker(SessionCallAction(session, call_legacy_redemption, arguments)))
         wait_for_blocked_calls(lab.cursor, 1, REDEEM_CALL, holder.backend_pid)
         if during is not None:
             during_worker = start_worker(during)
@@ -625,7 +627,7 @@ def run_blocked_in_window(lab, setting, pause, inert_id, command):
     seen = {}
     try:
         holder = hold_window(lab, pause, inert_id)
-        workers.append(start_worker(SessionCallAction(session, call_redeem_invitation, arguments)))
+        workers.append(start_worker(SessionCallAction(session, call_legacy_redemption, arguments)))
         wait_for_blocked_calls(lab.cursor, 1, REDEEM_CALL, holder.backend_pid)
         command_worker = start_worker(command)
         workers.append(command_worker)
@@ -695,7 +697,7 @@ def assert_a_valid_invitation_restarts_the_leftover(lab, inert_id):
 
     activation_id = lab.env.call(
         LEGACY_ACTIVATION,
-        call_redeem_invitation,
+        call_legacy_redemption,
         token,
         DISPLAY_NAME,
         VERIFIER,
@@ -848,7 +850,7 @@ def test_a_redemption_after_a_committed_operator_command_is_refused_without_adop
     arguments = attacker_redeem_arguments(setting, process_text)
 
     try:
-        attack = SessionCallAction(session, call_redeem_invitation, arguments)()
+        attack = SessionCallAction(session, call_legacy_redemption, arguments)()
     finally:
         session.close()
 
@@ -937,7 +939,7 @@ def test_a_paused_bootstrap_redemption_holds_the_guard_so_the_quarantine_comes_a
     holder = None
     try:
         holder = hold_window(lab, PAUSE_FENCE, inert_id)
-        workers.append(start_worker(SessionCallAction(session, call_redeem_invitation, arguments)))
+        workers.append(start_worker(SessionCallAction(session, call_legacy_redemption, arguments)))
         wait_for_blocked_calls(cursor, 1, REDEEM_CALL, holder.backend_pid)
         workers.append(
             start_worker(Action(commands.quarantine_lifecycle_after_restore, REFERENCE))
@@ -1020,7 +1022,7 @@ def test_an_admin_change_waits_for_the_organization_row_of_a_paused_redemption(
     holder = None
     try:
         holder = hold_window(lab, PAUSE_FENCE, inert_id)
-        workers.append(start_worker(SessionCallAction(session, call_redeem_invitation, arguments)))
+        workers.append(start_worker(SessionCallAction(session, call_legacy_redemption, arguments)))
         wait_for_blocked_calls(cursor, 1, REDEEM_CALL, holder.backend_pid)
         workers.append(start_worker(Action(run_admin_change, path, context)))
         # The admin change waits for the organization row of the paused call
@@ -1125,7 +1127,7 @@ def test_a_stale_member_redemption_is_refused_with_40001_after_an_operator_comma
     session = open_stale_transaction(lab, isolation)
     try:
         commit_change(lab, change, context)
-        assert_stale_call_gets_40001(lab, session, call_redeem_invitation, arguments)
+        assert_stale_call_gets_40001(lab, session, call_legacy_redemption, arguments)
     finally:
         session.close()
 
@@ -1189,7 +1191,7 @@ def test_a_member_redemption_with_a_fresh_snapshot_is_refused_by_its_evidence(
     try:
         commit_change(lab, change, context)
         before = database_snapshot(cursor)
-        outcome = call_outcome(call_redeem_invitation, session.cursor, arguments)
+        outcome = call_outcome(call_legacy_redemption, session.cursor, arguments)
         session.commit()
     finally:
         session.close()
@@ -1246,7 +1248,7 @@ def test_a_stale_redemption_is_refused_with_40001_after_an_organization_change(
     session = open_stale_transaction(lab, "repeatable_read")
     try:
         commit_change(lab, change, context)
-        assert_stale_call_gets_40001(lab, session, call_redeem_invitation, arguments)
+        assert_stale_call_gets_40001(lab, session, call_legacy_redemption, arguments)
     finally:
         session.close()
 
@@ -1369,7 +1371,7 @@ def test_a_stale_bootstrap_redemption_is_refused_with_40001_after_the_operator_r
     session = open_stale_transaction(lab, "repeatable_read")
     try:
         commit_change(lab, "bootstrap_revocation", context)
-        assert_stale_call_gets_40001(lab, session, call_redeem_invitation, arguments)
+        assert_stale_call_gets_40001(lab, session, call_legacy_redemption, arguments)
     finally:
         session.close()
 
@@ -1393,7 +1395,7 @@ def test_a_stale_redemption_gets_40001_and_a_completion_in_the_same_transaction_
         commit_change(lab, "quarantine", context)
         before = database_snapshot(cursor)
         redeemed = call_outcome(
-            call_redeem_invitation, session.cursor, redeem_arguments(setup, process_digest)
+            call_legacy_redemption, session.cursor, redeem_arguments(setup, process_digest)
         )
         completed = call_outcome(
             call_complete_account_activation,
@@ -1555,8 +1557,8 @@ def test_a_redemption_in_a_frozen_transaction_refuses_an_expired_invitation(
         )
         before = database_snapshot(cursor)
         counts_before = table_counts(cursor, REDEMPTION_COUNT_TABLES)
-        control = fresh_outcome(lab, call_redeem_invitation, arguments)
-        frozen = call_outcome(call_redeem_invitation, session.cursor, arguments)
+        control = fresh_outcome(lab, call_legacy_redemption, arguments)
+        frozen = call_outcome(call_legacy_redemption, session.cursor, arguments)
         time_bounds = (
             session.scalar("SELECT current_setting('idle_in_transaction_session_timeout')"),
             session.scalar("SELECT current_setting('statement_timeout')"),
@@ -1783,8 +1785,8 @@ def test_a_redemption_and_a_completion_in_one_frozen_transaction_are_both_refuse
         )
         before = database_snapshot(cursor)
         counts_before = table_counts(cursor, COMPLETION_COUNT_TABLES)
-        control = fresh_outcome(lab, call_redeem_invitation, redeem_call)
-        redeemed = call_outcome(call_redeem_invitation, session.cursor, redeem_call)
+        control = fresh_outcome(lab, call_legacy_redemption, redeem_call)
+        redeemed = call_outcome(call_legacy_redemption, session.cursor, redeem_call)
         completed = call_outcome(
             call_complete_account_activation,
             session.cursor,
@@ -2094,7 +2096,7 @@ def test_an_uncommitted_inert_row_currently_queues_everything_behind_the_platfor
     actions = [
         SessionCallAction(
             legit_session,
-            call_redeem_invitation,
+            call_legacy_redemption,
             (token, DISPLAY_NAME, VERIFIER, new_token("activation")[2], PROCESS_LIFETIME),
             guarded=True,
         ),
@@ -2184,7 +2186,7 @@ def test_an_uncommitted_inert_row_currently_queues_everything_behind_the_organiz
     actions = [
         SessionCallAction(
             legit_session,
-            call_redeem_invitation,
+            call_legacy_redemption,
             (token, DISPLAY_NAME, VERIFIER, new_token("activation")[2], PROCESS_LIFETIME),
             guarded=True,
         ),
@@ -2251,7 +2253,7 @@ def test_an_uncommitted_inert_row_currently_queues_an_operator_command_behind_a_
     actions = [
         SessionCallAction(
             legit_session,
-            call_redeem_invitation,
+            call_legacy_redemption,
             redeem_arguments(setup, new_token("activation")[2]),
             guarded=True,
         ),
@@ -2335,7 +2337,8 @@ def bound_service_waits(monkeypatch):
 
 
 @pytest.fixture
-def connect_activation_verifier(definer_lab, runtime_roles):
+def connect_activation_verifier(definer_lab, runtime_roles, monkeypatch):
+    install_test_documents(definer_lab.cursor, monkeypatch)
     _, create_role = runtime_roles
     activation_role = definer_lab.roles.name("activation")
     _, connect = create_role.create_activation_verifier(activation_role)
@@ -2355,6 +2358,7 @@ def redeem_by_service(lab, token_text, connect_activation_verifier):
         lab.roles.connect("activation"),
         DEFAULT_BLOCKLIST,
         verifier_connect=connect_activation_verifier,
+        acknowledgements=acknowledgements(),
     )
 
 
@@ -2505,9 +2509,9 @@ def test_a_service_redemption_behind_a_guard_held_by_a_definer_call_fails_within
     attacker = RoleSession(connect_activation_verifier)
     try:
         held = call_outcome(
-            call_redeem_invitation,
+            call_documented_redemption,
             attacker.cursor,
-            (attacker_token, DISPLAY_NAME, VERIFIER, new_token("activation")[2], PROCESS_LIFETIME),
+            (attacker_token, DISPLAY_NAME, VERIFIER, new_token("activation")[2], PROCESS_LIFETIME, PINS),
         )
         with pytest.raises(SessionUnavailableError) as raised:
             redeem_by_service(lab, setup["token_text"], connect_activation_verifier)
@@ -2600,7 +2604,7 @@ def test_any_existing_invitation_token_currently_lets_the_activation_role_hold_t
             )
         else:
             outcome = call_outcome(
-                call_redeem_invitation,
+                call_legacy_redemption,
                 attacker.cursor,
                 redeem_arguments(setup, new_token("activation")[2]),
             )
@@ -2650,7 +2654,7 @@ def test_a_committed_inert_row_refuses_the_waiting_redemption_cleanly_and_a_retr
             start_worker(
                 SessionCallAction(
                     legit_session,
-                    call_redeem_invitation,
+                    call_legacy_redemption,
                     redeem_arguments(setup, new_token("activation")[2]),
                     guarded=True,
                 )
@@ -2671,7 +2675,7 @@ def test_a_committed_inert_row_refuses_the_waiting_redemption_cleanly_and_a_retr
     inert_id = user_id_of(cursor, LATE_INVITEE_EMAIL)
 
     activation_id = lab.env.call(
-        LEGACY_ACTIVATION, call_redeem_invitation, *redeem_arguments(setup, new_token("activation")[2])
+        LEGACY_ACTIVATION, call_legacy_redemption, *redeem_arguments(setup, new_token("activation")[2])
     )
 
     assert activation_id is not None

@@ -2,6 +2,7 @@ from psycopg import sql
 
 from carelog.database import postgres_migrate
 from carelog.database.postgres_migrations import activation_verifier_contract
+from carelog.database.postgres_migrations import documented_invitation_sql
 from carelog.database.postgres_connection import get_postgres_connection
 
 
@@ -1636,14 +1637,22 @@ V024_DEFINER_FUNCTIONS = (
 # Since v025 (F-R04) the schema also holds the verifier functions. The two
 # lists of v024 and v025 are both kept: the schema check of a database whose
 # history ends at version 24 expects only the first.
-DEFINER_FUNCTIONS = V024_DEFINER_FUNCTIONS + activation_verifier_contract.FUNCTIONS
+V025_DEFINER_FUNCTIONS = V024_DEFINER_FUNCTIONS + activation_verifier_contract.FUNCTIONS
+DEFINER_FUNCTIONS = V025_DEFINER_FUNCTIONS + (
+    documented_invitation_sql.signature(documented_invitation_sql.REDEMPTION),
+    documented_invitation_sql.signature(documented_invitation_sql.ACCEPTANCE),
+)
 
 # The runtime capabilities that may execute definer functions, and which
 # ones. Every other capability, the application account and PUBLIC have no
 # EXECUTE and no USAGE on the schema.
-RUNTIME_FUNCTIONS = {
+V025_RUNTIME_FUNCTIONS = {
     "activation": activation_verifier_contract.ACTIVATION_FUNCTIONS,
     "activation_verifier": activation_verifier_contract.VERIFIER_FUNCTIONS,
+}
+RUNTIME_FUNCTIONS = {
+    "activation": documented_invitation_sql.ACTIVATION_FUNCTIONS,
+    "activation_verifier": documented_invitation_sql.VERIFIER_FUNCTIONS,
 }
 
 # F-R04: the capabilities whose login must be NOINHERIT. In PostgreSQL 16 the
@@ -1899,22 +1908,28 @@ V024_DEFINER_PRIVILEGES = {
 }
 # Since v025 the definer role also has the column privileges of the verifier
 # functions (one combined contract).
-DEFINER_PRIVILEGES = activation_verifier_contract.definer_privileges(V024_DEFINER_PRIVILEGES)
+V025_DEFINER_PRIVILEGES = activation_verifier_contract.definer_privileges(V024_DEFINER_PRIVILEGES)
+DEFINER_PRIVILEGES = dict(V025_DEFINER_PRIVILEGES)
+DEFINER_PRIVILEGES.update(documented_invitation_sql.ADDITIONAL_PRIVILEGES)
 
 
 def get_definer_functions(version):
     # The definer functions of a database whose history ends at version
-    # (24 or 25). Every other value is refused.
-    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+    # (24, 25 or 28). Every other value is refused.
+    if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
         return DEFINER_FUNCTIONS
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        return V025_DEFINER_FUNCTIONS
     if version == postgres_migrate.DEFINER_FUNCTIONS_VERSION:
         return V024_DEFINER_FUNCTIONS
     raise ValueError("Unknown definer functions version")
 
 
 def get_definer_privileges(version):
-    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+    if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
         return DEFINER_PRIVILEGES
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        return V025_DEFINER_PRIVILEGES
     if version == postgres_migrate.DEFINER_FUNCTIONS_VERSION:
         return V024_DEFINER_PRIVILEGES
     raise ValueError("Unknown definer functions version")
@@ -2050,7 +2065,7 @@ def check_definer_role_attributes(cursor, definer_role, owner_user):
 
 
 def check_definer_role(
-    cursor, definer_role, owner_user, *, version=postgres_migrate.ACTIVATION_VERIFIER_VERSION
+    cursor, definer_role, owner_user, *, version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
 ):
     # The full check of the owner role after the grant: the attributes, it
     # owns exactly the definer functions of its version and nothing else, it can
@@ -2225,10 +2240,9 @@ def grant_definer_permissions(cursor, definer_role, owner_user):
         )
 
 
-def check_activation_bindings(cursor, owner, definer_role):
-    # The binding table of v025: a plain table of the owner, no RLS, no
-    # trigger, and no privilege of anyone but the owner, except the column
-    # privileges of the definer role.
+def check_activation_relation(cursor, owner, definer_role, table):
+    # Plain owner tables only. No RLS, rewrite rule, trigger or additional
+    # reader/writer, including inherited rows or grants to PUBLIC.
     cursor.execute("""
         SELECT c.relkind = 'r' AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
                AND c.relowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = %s)
@@ -2247,11 +2261,21 @@ def check_activation_bindings(cursor, owner, definer_role):
                      AND acl.grantee <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = %s)
                )
         FROM pg_catalog.pg_class AS c
-        WHERE c.oid = 'public.activation_authenticator_bindings'::regclass
-    """, (owner, definer_role))
+        WHERE c.oid = %s::regclass
+          AND NOT c.relhasrules AND NOT c.relispartition
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_inherits AS i
+              WHERE i.inhrelid = c.oid OR i.inhparent = c.oid
+          )
+    """, (owner, definer_role, "public." + table))
     if cursor.fetchone() != (True,):
+        if table != "activation_authenticator_bindings":
+            raise RuntimeError("Invalid account document relation")
         raise RuntimeError("Invalid activation authenticator binding relation")
 
+
+def check_activation_bindings(cursor, owner, definer_role):
+    check_activation_relation(cursor, owner, definer_role, "activation_authenticator_bindings")
     cursor.execute("""
         SELECT attname, atttypid = 'pg_catalog.int8'::regtype, attnotnull
         FROM pg_catalog.pg_attribute
@@ -2294,7 +2318,7 @@ def check_definer_permissions(
     owner_user,
     allowed_executors=(),
     *,
-    version=postgres_migrate.ACTIVATION_VERIFIER_VERSION,
+    version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
 ):
     # The owner role, its exact table privileges, and the definer functions:
     # their attributes and bodies (postgres_migrate), their owner (the role),
@@ -2317,8 +2341,11 @@ def check_definer_permissions(
     for executor in allowed_executors:
         allowed.append(executor)
 
-    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+    if version >= postgres_migrate.ACTIVATION_VERIFIER_VERSION:
         check_activation_bindings(cursor, owner_user, definer_role)
+    if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
+        for table in documented_invitation_sql.ADDITIONAL_PRIVILEGES:
+            check_activation_relation(cursor, owner_user, definer_role, table)
 
     for name, argument_types in get_definer_functions(version):
         if get_definer_function_owner(cursor, name, argument_types) != definer_role:

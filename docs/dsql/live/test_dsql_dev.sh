@@ -100,8 +100,12 @@ case "${arguments}" in
     ;;
   *"iam get-role"*) echo "arn:aws:iam::123456789012:role/AccountFullAccessRole" ;;
   *"iam get-policy "*) exit 254 ;;
+  *"s3api list-buckets"*|*"cloudtrail list-trails"*)
+    if [ -f "${STUB_STATE}/trail_exists" ]; then echo 1; else echo 0; fi ;;
+  *"s3api put-"*|*"cloudtrail start-logging"*)
+    if [ -f "${STUB_STATE}/trail_exists" ]; then touch "${STUB_STATE}/changed"; exit 1; fi ;;
   *"s3api head-bucket"*) exit 254 ;;
-  *"cloudtrail get-trail "*) exit 254 ;;
+  *"cloudtrail get-trail "*) printf 'sujuvast-cloudtrail-123456789012-eu-north-1\tTrue\tTrue\n' ;;
   *"cloudtrail get-trail-status"*) echo "True" ;;
   *"sts assume-role"*"dsql-runtime"*) printf 'AKRT\tSECRET\tSESSION\n' ;;
   *"sts assume-role"*"dsql-migrator"*) printf 'AKMG\tSECRET\tSESSION\n' ;;
@@ -153,19 +157,24 @@ while [ "$#" -gt 0 ]; do
   sql="$2"
   shift 2
   case "${sql}" in
-    "REVOKE SELECT ON live_smoke.smoke_items"*)
+    "DROP TABLE IF EXISTS live_smoke.access_"*)
+      if [ -f "${STUB_STATE}/fail_cleanup" ]; then refuse; fi
+      rm -f "${STUB_STATE}/revoked" ;;
+    "SELECT count(*) FROM pg_catalog.pg_class "*) echo 0 ;;
+    "REVOKE SELECT ON live_smoke.access_"*)
       if [ "${user}" != "carelog_migrator" ]; then refuse; fi
       touch "${STUB_STATE}/revoked" ;;
-    "GRANT SELECT ON live_smoke.smoke_items"*)
+    "GRANT SELECT ON live_smoke.access_"*)
       if [ "${user}" != "carelog_migrator" ] || [ -f "${STUB_STATE}/fail_grant" ]; then refuse; fi
       rm -f "${STUB_STATE}/revoked" ;;
     "AWS IAM REVOKE carelog_app"*) rm -f "${STUB_STATE}/mapped" ;;
     "AWS IAM GRANT carelog_app"*) touch "${STUB_STATE}/mapped" ;;
-    "SELECT count(*) FROM live_smoke.smoke_items")
+    "SELECT count(*) FROM live_smoke.access_"*)
       if [ -f "${STUB_STATE}/revoked" ]; then refuse; fi
       echo "0" ;;
     *"sys.iam_pg_role_mappings WHERE (pg_role_name"*)
-      if [ -f "${STUB_STATE}/mapped" ]; then echo "2"; else echo "1"; fi ;;
+      if [ -f "${STUB_STATE}/extra" ]; then echo "3|1|1"
+      elif [ -f "${STUB_STATE}/mapped" ]; then echo "2|1|1"; else echo "1|0|1"; fi ;;
     *"sys.iam_pg_role_mappings WHERE pg_role_name = 'carelog_app'"*)
       if [ -f "${STUB_STATE}/mapped" ]; then echo "1"; else echo "0"; fi ;;
     *"pg_get_userbyid"*) echo "carelog_migrator" ;;
@@ -178,11 +187,12 @@ while [ "$#" -gt 0 ]; do
 done
 exit 0
 STUB
-printf '#!/usr/bin/env bash\necho "sha256 Fingerprint=8E:CD:E6:88:4F:3D:87:B1:12:5B:A3:1A:C3:FC:B1:3D:70:16:DE:7F:57:CC:90:4F:E1:CB:97:C6:AE:98:19:6E"\n' > "${TEST_ROOT}/bin/openssl"
+# shellcheck disable=SC2016  # expanded by the stub process
+printf '#!/usr/bin/env bash\nif [ "$4" = "-outform" ]; then echo "-----BEGIN CERTIFICATE-----"; exit 0; fi\necho "sha256 Fingerprint=8E:CD:E6:88:4F:3D:87:B1:12:5B:A3:1A:C3:FC:B1:3D:70:16:DE:7F:57:CC:90:4F:E1:CB:97:C6:AE:98:19:6E"\n' > "${TEST_ROOT}/bin/openssl"
 printf '#!/usr/bin/env bash\necho "curl must not be called" >&2\nexit 1\n' > "${TEST_ROOT}/bin/curl"
 chmod 700 "${TEST_ROOT}/bin/psql" "${TEST_ROOT}/bin/openssl" "${TEST_ROOT}/bin/curl"
 mkdir -p "${TEST_ROOT}/home/.config/sujuvast/dsql" "${TEST_ROOT}/state"
-printf 'not a real certificate\n' > "${TEST_ROOT}/home/.config/sujuvast/dsql/AmazonRootCA1.pem"
+printf -- '-----BEGIN CERTIFICATE-----\n' > "${TEST_ROOT}/home/.config/sujuvast/dsql/AmazonRootCA1.pem"
 
 run_command() {
   # $1 test name; the rest are the arguments of dsql_dev.sh.
@@ -203,6 +213,9 @@ run_command() {
 STUB_MODE="new"
 run_command bootstrap-iam bootstrap-iam --event-history-only
 run_command create-trail create-trail
+touch "${TEST_ROOT}/state/trail_exists"
+run_command existing-trail create-trail
+check "existing trail and bucket unchanged" "$([ ! -f "${TEST_ROOT}/state/changed" ]; echo $?)"
 # FIX-01 item 8: a rerun keeps the existing boundary and roles (no create call).
 STUB_MODE="existing"
 run_command bootstrap-iam-rerun bootstrap-iam --event-history-only
@@ -249,6 +262,14 @@ run_case access-checks 0 "REVOKE-01   PASS" "RESTORE     FAIL" access-checks
 check "access-checks: SELECT and mapping restored" "$(restored)"
 reset_state
 run_case access-checks-restore-line 0 "RESTORE     PASS" "" access-checks
+touch "${TEST_ROOT}/state/fail_cleanup"
+run_case access-cleanup-failed nonzero "RESTORE     FAIL" "RESTORE     PASS" access-checks
+rm -f "${TEST_ROOT}/state/fail_cleanup"
+reset_state
+touch "${TEST_ROOT}/state/extra"
+run_case extra-mapping nonzero "STATE-MAP   FAIL" "STATE-MAP   PASS" state-check
+rm -f "${TEST_ROOT}/state/extra"
+run_case bad-root nonzero "unsafe certificate path" "" root-cert --root-cert "/tmp/example sslmode=disable"
 run_case state-check 0 "STATE-PRIV  PASS" "FAIL" state-check
 
 # Unexpected 42501: the owner cannot grant SELECT back. The run must fail
@@ -298,6 +319,9 @@ expect_verdict "TT-01 member refused 42501" FAIL tt01_verdict "ERROR:  42501" "r
 expect_verdict "TT-01 SET 42501 and member false" PASS tt01_verdict "ERROR:  42501" "f "
 expect_verdict "TT-01 SET 42704 and member false" PASS tt01_verdict "ERROR:  42704" "false"
 expect_verdict "TT-01 SET 42501 and no audit role" PASS tt01_verdict "ERROR:  42501" "refused: ERROR:  42704"
+expect_verdict "TT-01 unrelated error" FAIL tt01_verdict "ERROR:  08006" "f"
+expect_verdict "hidden SQL detail" "unclassified failure" safe_sql_error "unexpected 42501 details"
+expect_verdict "TLS error with SQLSTATE" "unclassified failure" safe_sql_error $'TLS failure\nERROR:  42501'
 # B-DG-01: every field on its own.
 expect_verdict "B-DG-01 expected outcomes" PASS dg01_verdict "OK" "ERROR:  23505" "ERROR:  23514" "ERROR:  22023" "ERROR:  23514"
 expect_verdict "B-DG-01 duplicate allowed" RECORDED dg01_verdict "OK" "OK" "ERROR:  23514" "ERROR:  22023" "ERROR:  23514"

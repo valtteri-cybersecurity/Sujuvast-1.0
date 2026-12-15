@@ -40,7 +40,9 @@ import psycopg
 import pytest
 
 from carelog.database.repositories.auth_statement import AuthStatementError
-from carelog.database.repositories.call_redeem_invitation import call_redeem_invitation
+from tests.legacy_activation_matrix import call_legacy_redemption
+from tests.document_support import PINS
+from carelog.database.repositories.call_redeem_invitation import call_redeem_invitation as call_documented_redemption
 from carelog.security import lifecycle_support
 from carelog.security import mfa_recovery
 from carelog.security import operator_commands
@@ -243,7 +245,7 @@ def hold_guard_with_dead_token(lab, case):
     attacker = lab.session()
     try:
         outcome = call_outcome(
-            call_redeem_invitation,
+            call_legacy_redemption,
             attacker.cursor,
             redeem_arguments(setup, new_token("activation")[2]),
         )
@@ -536,7 +538,7 @@ def test_a_fence_only_command_behind_a_fence_held_by_a_raw_definer_call_is_unava
     attacker = lab.session()
     try:
         held = call_outcome(
-            call_redeem_invitation,
+            call_legacy_redemption,
             attacker.cursor,
             redeem_arguments(setup, new_token("activation")[2]),
         )
@@ -587,7 +589,7 @@ def hold_guard_with_dead_token_over_http(setting):
     attacker = RoleSession(env.connect_verifier)
     try:
         outcome = call_outcome(
-            call_redeem_invitation,
+            call_documented_redemption,
             attacker.cursor,
             [
                 decode_token(token),
@@ -595,6 +597,7 @@ def hold_guard_with_dead_token_over_http(setting):
                 VERIFIER,
                 hash_token(generate_token(), purpose="activation"),
                 PROCESS_LIFETIME,
+                PINS,
             ],
         )
         assert outcome[0] == OUTCOME_NULL

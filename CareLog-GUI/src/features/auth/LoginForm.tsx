@@ -4,7 +4,7 @@ import { ArrowRight, ChevronRight, KeyRound, LogIn, Mail, UserRound } from 'luci
 import { useNavigate } from 'react-router-dom';
 import { authApi as defaultAuthApi, isMfaCode } from '../../api/authApi';
 import type { AuthApi } from '../../api/authApi';
-import { clearInvitationToken } from '../../app/invitationSecret';
+import { clearInvitationToken, getInvitationDocuments } from '../../app/invitationSecret';
 import { useSession } from '../../app/session/sessionState';
 import { Button } from '../../components/Button';
 import { FormField } from '../../components/FormField';
@@ -84,13 +84,14 @@ export function LoginForm({ api = defaultAuthApi, invitationToken = '' }: LoginF
         return;
       }
       if (invitationToken) {
-        if (!api.acceptInvitation) {
+        const documents = getInvitationDocuments(invitationToken);
+        if (!api.acceptInvitation || !documents) {
           clearInvitationToken();
           setNotice(UNAVAILABLE);
           return;
         }
         try {
-          await api.acceptInvitation(invitationToken);
+          await api.acceptInvitation(invitationToken, documents);
         } catch {
           clearInvitationToken();
           setNotice(UNAVAILABLE);

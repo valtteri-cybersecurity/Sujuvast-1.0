@@ -639,6 +639,21 @@ TIME_USES = {
     REPO + "consume_step_up_proof.py": {
         "consume_step_up_proof": [("clock_timestamp", 1, "DECISION_DB_FRESH", R_FRESH)],
     },
+    REPO + "count_open_bootstrap_invitations_of_email.py": {
+        "count_open_bootstrap_invitations_of_email": [("current_timestamp", 2, "FAIL_CLOSED_STALE", R_CAP_STALE)],
+    },
+    REPO + "count_open_standalone_invitations_of_email.py": {
+        "count_open_standalone_invitations_of_email": [("current_timestamp", 2, "FAIL_CLOSED_STALE", R_CAP_STALE)],
+    },
+    REPO + "insert_standalone_invitation.py": {
+        "insert_standalone_invitation": [("current_timestamp", 1, "STAMP", "expiry of a new invitation " + R_STAMP_DB)],
+    },
+    REPO + "select_bootstrap_invitation.py": {
+        "select_bootstrap_invitation": [("clock_timestamp", 1, "DECISION_DB_FRESH", R_FRESH)],
+    },
+    REPO + "select_standalone_invitation.py": {
+        "select_standalone_invitation": [("clock_timestamp", 1, "DECISION_DB_FRESH", R_FRESH)],
+    },
     REPO + "count_open_bootstrap_invitations.py": {
         "count_open_bootstrap_invitations": [("current_timestamp", 2, "FAIL_CLOSED_STALE", "open invitations for a cap: " + R_CAP_STALE)],
     },
@@ -760,6 +775,9 @@ TIME_USES = {
         "LifecycleApi.complete_recovery": [("read_clock", 1, "PRE_READ_NOT_AUTHORITATIVE", "reads the owner of the proof for the notice; the service decides again")],
     },
     SEC + "lifecycle_support.py": {
+        "approved_documents": [
+            ("read_clock", 1, "PRE_READ_NOT_AUTHORITATIVE", "release metadata preflight, checked again against the owner policy on the fresh database clock after locking"),
+        ],
         "verify_active_totp": [
             ("read_clock", 1, "PRE_READ_NOT_AUTHORITATIVE", "finds the step of the code; the recording statement re-checks the window with the in-body clock"),
             ("find_matching_step", 1, "PRE_READ_NOT_AUTHORITATIVE", "finds the step of the code; the recording statement re-checks the window with the in-body clock"),

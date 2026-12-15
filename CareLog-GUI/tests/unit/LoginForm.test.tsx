@@ -4,6 +4,13 @@ import type { ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthApi } from '../../src/api/authApi';
+import {
+  captureInvitationTokenFromLocation,
+  clearInvitationToken,
+  getInvitationDocuments,
+  getInvitationToken,
+  rememberInvitationDocuments,
+} from '../../src/app/invitationSecret';
 import { LoginForm } from '../../src/features/auth/LoginForm';
 import type { AuthServiceResult } from '../../src/types/auth';
 
@@ -122,6 +129,37 @@ describe('LoginForm', () => {
     expect(await screen.findByRole('heading', { name: 'Etusivu' })).toBeInTheDocument();
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it('accepts the bound versions only after MFA and clears the invitation', async () => {
+    const user = userEvent.setup();
+    const documents = { terms_accepted: 'terms-v1', privacy_acknowledged: 'privacy-v2' };
+    const acceptInvitation = vi.fn(async () => {});
+    const api = fakeApi({
+      signIn: vi.fn(async () => ({ status: 'mfa-required' as const, message: '' })),
+      verifyMfa: vi.fn(async () => ({ status: 'authenticated' as const, message: '' })),
+      acceptInvitation,
+    });
+    window.history.replaceState(null, document.title, '/kutsu#t=login-secret');
+    const token = captureInvitationTokenFromLocation();
+    try {
+      expect(rememberInvitationDocuments(token, documents)).toBe(true);
+      render(<LoginForm api={api} invitationToken={token} />);
+      await user.type(screen.getByLabelText('Sähköposti tai käyttäjätunnus'), 'testaaja@example.com');
+      await user.type(screen.getByLabelText('Salasana'), 'synteettinen-salasana');
+      await user.click(screen.getByRole('button', { name: 'Kirjaudu sisään' }));
+      expect(acceptInvitation).not.toHaveBeenCalled();
+      await user.type(await screen.findByLabelText('Vahvistuskoodi'), '123456');
+      await user.click(screen.getByRole('button', { name: 'Vahvista' }));
+      expect(await screen.findByRole('heading', { name: 'Etusivu' })).toBeInTheDocument();
+      expect(acceptInvitation).toHaveBeenCalledExactlyOnceWith(token, documents);
+      expect(getInvitationToken()).toBe('');
+      expect(getInvitationDocuments(token)).toBeNull();
+      expect(window.localStorage.length + window.sessionStorage.length).toBe(0);
+    } finally {
+      clearInvitationToken();
+      window.history.replaceState(null, document.title, '/');
+    }
   });
 
   it('shows one message for every refusal and keeps the code step', async () => {

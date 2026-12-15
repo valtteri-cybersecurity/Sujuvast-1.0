@@ -93,7 +93,7 @@ from tests.test_mfa_flow import SCOPE_ID
 FIXTURES = (app_database, http_env, runtime_roles, setting, world)
 
 OTHER_SOURCE = ("198.51.100.9", 50000)
-INSPECT_KEYS = ["expires_at", "flow", "organization_name", "role"]
+INSPECT_KEYS = ["accepted_documents", "expires_at", "flow", "organization_name", "role"]
 MOST_REQUESTS = 30
 
 

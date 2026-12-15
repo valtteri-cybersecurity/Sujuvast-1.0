@@ -53,6 +53,8 @@ from carelog.security.session_service import SessionCommitUnknownError
 from carelog.security.session_service import SessionUnavailableError
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
+from tests.document_support import accept_body
+from tests.document_support import acknowledgements
 from tests.api.auth_http_support import PASSWORD
 from tests.api.auth_http_support import SESSION_PATH
 from tests.api.auth_http_support import WRONG_PASSWORD
@@ -223,7 +225,9 @@ def invite_new_address(env, admin_browser, org, email, role="worker"):
 
 
 def redeem_body(token, name="New Person", password=NEW_PASSWORD):
-    return {"invitation_token": token, "display_name": name, "new_password": password}
+    body = accept_body(token)
+    body.update(display_name=name, new_password=password)
+    return body
 
 
 # A. FROM AN INVITATION TO AN ACCOUNT THAT CAN SIGN IN
@@ -315,7 +319,7 @@ def test_an_invitation_leads_through_activation_to_a_working_account(world):
 
 # A2. WHAT AN INVITATION IS FOR (THE INSPECTION)
 
-INSPECT_KEYS = ["expires_at", "flow", "organization_name", "role"]
+INSPECT_KEYS = ["accepted_documents", "expires_at", "flow", "organization_name", "role"]
 
 
 def inspect_body(token):
@@ -329,6 +333,7 @@ def count_lifecycle_rows(env):
         "users",
         "invitations",
         "invitation_consumptions",
+        "account_document_events",
         "invitation_revocations",
         "account_activations",
         "password_credentials",
@@ -1416,7 +1421,7 @@ def test_an_existing_identity_accepts_an_invitation_of_its_address(world):
     browser = sign_in(env, carol)
     assert browser.get(CLIENTS_PATH, org=org_b).status_code == 403
 
-    accepted = browser.post(ACCEPT_PATH, {"invitation_token": token})
+    accepted = browser.post(ACCEPT_PATH, accept_body(token))
 
     assert accepted.status_code == 200
     assert accepted.json() == {"organization_id": org_b}
@@ -1438,9 +1443,9 @@ def test_an_invitation_of_another_address_is_not_accepted(world):
     token_of_dave = invite_new_address(env, bob_browser, org_b, dave.email)
     browser = sign_in(env, carol)
 
-    response = browser.post(ACCEPT_PATH, {"invitation_token": token_of_dave})
-    unknown = browser.post(ACCEPT_PATH, {"invitation_token": generate_token()})
-    malformed = browser.post(ACCEPT_PATH, {"invitation_token": "abc"})
+    response = browser.post(ACCEPT_PATH, accept_body(token_of_dave))
+    unknown = browser.post(ACCEPT_PATH, accept_body(generate_token()))
+    malformed = browser.post(ACCEPT_PATH, accept_body("abc"))
 
     assert_failed(response)
     assert error_signature(response) == error_signature(unknown)
@@ -1455,7 +1460,7 @@ def test_accepting_needs_a_session(world):
     carol = seed_account(env, "carol.sec27@example.com")
     token = invite_new_address(env, bob_browser, org_b, carol.email)
 
-    response = Browser().post(ACCEPT_PATH, {"invitation_token": token})
+    response = Browser().post(ACCEPT_PATH, accept_body(token))
 
     assert response.status_code == 401
     assert response.json() == AUTHENTICATION_REQUIRED
@@ -1647,7 +1652,7 @@ class UnknownCommitApi(LifecycleApi):
     # A facade whose commits have an unknown result
     __slots__ = ()
 
-    def redeem_invitation(self, runtime, *arguments):
+    def redeem_invitation(self, runtime, *arguments, acknowledgements):
         raise SessionCommitUnknownError()
 
     def complete_activation(self, runtime, *arguments):
@@ -1794,7 +1799,7 @@ def acceptance_context(env, email, session_token=None):
 def redeem_by_service(env, token):
     runtime = env.runtime
     return runtime.lifecycle.redeem_invitation(
-        runtime, token, BOUNDED_DISPLAY_NAME, NEW_PASSWORD, make_source()
+        runtime, token, BOUNDED_DISPLAY_NAME, NEW_PASSWORD, make_source(), acknowledgements()
     )
 
 
@@ -1808,7 +1813,7 @@ def complete_by_service(env, process_token, authenticator_id, code):
 def accept_by_service(env, context, token, session_token):
     runtime = env.runtime
     return runtime.lifecycle.accept_invitation(
-        runtime, context, token, make_source(), session_token
+        runtime, context, token, make_source(), session_token, acknowledgements()
     )
 
 

@@ -6,14 +6,16 @@ The UNIQUE constraint of the lookup digest is the uniqueness check; its
 refusal becomes AliasNicknameTakenError, and nothing else of the database
 error is kept.
 
-Not wired: build_alias_components() still uses the unavailable store,
-because the columns exist only in the unregistered candidate migration
-(carelog/database/postgres_migrations/alias_storage_candidate.py).
+The trusted Alias runtime builder uses this store. The schema remains an
+unregistered candidate until the migration numbering is resolved.
 """
 
 from psycopg.errors import UniqueViolation
 
 from carelog.database.repositories.insert_alias_client import insert_alias_client
+from carelog.database.repositories.profile_grants import load_profile_policy
+from carelog.database.repositories.profile_grants import lock_profile_guard
+from carelog.database.repositories.select_alias_lookup_key import select_alias_lookup_key
 from carelog.database.repositories.reserve_client_id import reserve_client_id
 from carelog.database.repositories.select_alias_client import select_alias_client
 from carelog.database.repositories.select_alias_clients import select_alias_clients
@@ -93,6 +95,12 @@ class PostgresAliasClientStore:
     """AliasClientStore on the clients table of PostgreSQL. Stateless."""
 
     __slots__ = ()
+
+    def lock_profile_guard(self, cursor: object, organization_id: int) -> bool:
+        return lock_profile_guard(cursor, organization_id)
+
+    def load_profile_policy(self, cursor: object, organization_id: int):
+        return load_profile_policy(cursor, organization_id)
 
     def reserve_client_id(self, cursor: object) -> int:
         return reserve_client_id(cursor)

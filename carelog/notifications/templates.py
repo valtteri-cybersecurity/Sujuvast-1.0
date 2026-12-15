@@ -25,6 +25,7 @@ from datetime import datetime
 from carelog.notifications.provider import KIND_INVITATION_BOOTSTRAP
 from carelog.notifications.provider import KIND_INVITATION_EXISTING_ACCOUNT
 from carelog.notifications.provider import KIND_INVITATION_NEW_ACCOUNT
+from carelog.notifications.provider import KIND_INVITATION_STANDALONE
 from carelog.notifications.provider import KIND_PASSWORD_RESET
 from carelog.notifications.provider import KIND_SECURITY_MFA_CHANGED
 from carelog.notifications.provider import KIND_SECURITY_PASSWORD_CHANGED
@@ -86,6 +87,9 @@ def render_message(notification: LifecycleNotification) -> RenderedMessage:
     if kind == KIND_INVITATION_BOOTSTRAP:
         link = build_link(notification.public_base_url, INVITATION_PATH, notification.link_token)
         return _render_bootstrap(link, expires_at)
+    if kind == KIND_INVITATION_STANDALONE:
+        link = build_link(notification.public_base_url, INVITATION_PATH, notification.link_token)
+        return _render_standalone(link, expires_at)
     if kind == KIND_PASSWORD_RESET:
         link = build_link(
             notification.public_base_url, PASSWORD_RESET_PATH, notification.link_token
@@ -141,6 +145,21 @@ def _render_bootstrap(link: str, expires_at: datetime | None) -> RenderedMessage
         "Hei,\n\n"
         "Sinut on kutsuttu Sujuvast-palvelun ensimmäiseksi ylläpitäjäksi, "
         "joka voi perustaa organisaatioita.\n\n"
+        "Luo tunnuksesi ja ota kaksivaiheinen tunnistautuminen käyttöön "
+        "tästä linkistä:\n\n"
+        + link + "\n\n"
+        + _validity_sentence("Kutsu", expires_at) +
+        "Linkki on henkilökohtainen, älä välitä sitä eteenpäin.\n\n"
+        "Jos et odottanut tätä kutsua, ota yhteys palvelun ylläpitoon.\n"
+    )
+    return RenderedMessage(subject, text)
+
+
+def _render_standalone(link: str, expires_at: datetime | None) -> RenderedMessage:
+    subject = "Sujuvast: kutsu omaan työtilaan"
+    text = (
+        "Hei,\n\n"
+        "Sinut on kutsuttu Sujuvast-palveluun perustamaan oma työtilasi.\n\n"
         "Luo tunnuksesi ja ota kaksivaiheinen tunnistautuminen käyttöön "
         "tästä linkistä:\n\n"
         + link + "\n\n"

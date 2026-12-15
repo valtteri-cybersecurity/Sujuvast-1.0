@@ -62,7 +62,7 @@ def select_account_activation(cursor: Cursor, process_digest: bytes) -> dict | N
                        WHERE r.invitation_id = a.invitation_id
                    )
                    AND (
-                       i.kind = 'bootstrap'
+                       i.kind IN ('bootstrap', 'standalone')
                        OR EXISTS (
                            SELECT 1
                            FROM organization_memberships AS m

@@ -72,7 +72,7 @@ class DsqlCredentialProvider:
 
     # A plain class with __slots__, like the other secret holders, so that
     # vars() cannot collect the signing client from it.
-    __slots__ = ("_hostname", "_region", "_environ", "_client", "_fingerprint")
+    __slots__ = ("_hostname", "_region", "_environ", "_signer")
 
     def __init__(self, *, hostname: str, environ: Mapping | None = None) -> None:
         # The region comes from the checked host name, so a token is never
@@ -83,8 +83,11 @@ class DsqlCredentialProvider:
         object.__setattr__(self, "_hostname", hostname)
         object.__setattr__(self, "_region", region)
         object.__setattr__(self, "_environ", environ)
-        object.__setattr__(self, "_client", None)
-        object.__setattr__(self, "_fingerprint", None)
+        object.__setattr__(self, "_signer", (None, None))
+
+    @property
+    def _fingerprint(self):
+        return self._signer[0]
 
     def __setattr__(self, name: str, value: object) -> NoReturn:
         raise AttributeError(SECRET_CHANGE_ERROR)
@@ -106,13 +109,13 @@ class DsqlCredentialProvider:
 
         # Only a digest of the credentials is kept, to see when they change.
         fingerprint = _fingerprint_credentials(access_key_id, secret_key, session_token)
-        client = self._client
-        if client is None or fingerprint != self._fingerprint:
+        # Snapshot and publish the pair together, including during rotation.
+        cached_fingerprint, client = self._signer
+        if client is None or fingerprint != cached_fingerprint:
             client = _create_signing_client(
                 self._region, access_key_id, secret_key, session_token
             )
-            object.__setattr__(self, "_client", client)
-            object.__setattr__(self, "_fingerprint", fingerprint)
+            object.__setattr__(self, "_signer", (fingerprint, client))
 
         # Checked before every signing, because the logging settings of the
         # process can change after the client was built.

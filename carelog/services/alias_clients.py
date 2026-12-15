@@ -4,10 +4,10 @@ Each operation authorizes the actor, resolves the alias profile for the
 organization and validates the fields in one transaction, and gives the store
 only a protected nickname (carelog/services/alias_protection.py).
 
-The alias profile is NOT_IMPLEMENTED in the runtime registry and no
-organization is granted it, so today every operation is refused. The
-components are a parameter so that the logic is complete and tested before the
-encryption and the migration exist.
+The default runtime keeps Alias unavailable. Trusted startup code may install
+a resolver, grant loader, key provider and key loader for the real protector
+and PostgreSQL store. This installation does not bypass the organization
+sealing gate or the database grant and schema checks.
 
 Roles follow the business client service: an admin adds, changes, archives
 and restores, and every active member reads.
@@ -23,6 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from carelog.database.postgres_connection import get_postgres_connection
+from carelog.security.alias_nickname_protection import EnvelopeNicknameProtector
 from carelog.profiles.alias.alias_rules import uniqueness_key
 from carelog.profiles.definitions import ProfileDefinition
 from carelog.profiles.errors import ProfileFieldError
@@ -37,17 +38,22 @@ from carelog.services.alias_protection import ProtectedNickname
 from carelog.services.alias_protection import UnavailableAliasClientStore
 from carelog.services.alias_protection import UnavailableNicknameProtector
 from carelog.services.alias_protection import is_safe_to_store
+from carelog.services.alias_store import PostgresAliasClientStore
+from carelog.services.alias_store import select_alias_lookup_key
 from carelog.services.authorization import authorize_read
 from carelog.services.authorization import authorize_write
 from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import validate_access
 from carelog.services.exceptions import AdminRequiredError
 from carelog.services.exceptions import AliasStorageUnavailableError
+from carelog.services.exceptions import CustomerProfileRefusedError
 from carelog.services.exceptions import InputValidationError
 from carelog.services.exceptions import TransactionRolledBackError
 from carelog.services.profile_gate import load_organization_profile_policy
+from carelog.services.profile_gate import load_database_organization_profile_policy
 from carelog.services.profile_gate import resolve_profile
 from carelog.services.profile_runtime import build_profile_resolver
+from carelog.services.profile_runtime import build_available_alias_profile_resolver
 from carelog.services.user_validation import is_admin
 
 # The revision of a new nickname. Every change adds one.
@@ -71,8 +77,63 @@ class AliasComponents:
     store: AliasClientStore
 
 
-def build_alias_components() -> AliasComponents:
-    """Return the components of this build: nothing can be saved or read."""
+@dataclass(frozen=True, kw_only=True)
+class AliasRuntimeConfiguration:
+    """Trusted startup dependencies; never populated from a request."""
+
+    resolver: ProfileResolver
+    organization_policy: Callable[[int], OrganizationProfilePolicy]
+    key_provider: object
+    scope_id: bytes
+    load_stored_key: Callable[[int], object]
+
+
+def load_database_alias_lookup_key(organization_id: int) -> dict | None:
+    """Fetch only wrapped key material; the protector validates and unwraps."""
+    if type(organization_id) is not int or organization_id < 1:
+        raise ValueError("Invalid organization ID")
+    connection = get_postgres_connection()
+    try:
+        with connection.cursor() as cursor:
+            return select_alias_lookup_key(cursor, organization_id)
+    finally:
+        connection.close()
+
+
+def build_database_alias_runtime_configuration(
+    key_provider: object, scope_id: bytes
+) -> AliasRuntimeConfiguration:
+    """Build trusted database dependencies for a server startup installer."""
+    return AliasRuntimeConfiguration(
+        resolver=build_available_alias_profile_resolver(),
+        organization_policy=load_database_organization_profile_policy,
+        key_provider=key_provider,
+        scope_id=scope_id,
+        load_stored_key=load_database_alias_lookup_key,
+    )
+
+
+def build_alias_components(
+    configuration: AliasRuntimeConfiguration | None = None,
+) -> AliasComponents:
+    """Build real components only from a complete trusted configuration."""
+    if configuration is not None:
+        if type(configuration) is not AliasRuntimeConfiguration:
+            raise TypeError("Invalid alias runtime configuration")
+        if type(configuration.resolver) is not ProfileResolver:
+            raise TypeError("Invalid alias runtime configuration")
+        if not callable(configuration.organization_policy):
+            raise TypeError("Invalid alias runtime configuration")
+        return AliasComponents(
+            resolver=configuration.resolver,
+            organization_policy=configuration.organization_policy,
+            protector=EnvelopeNicknameProtector(
+                configuration.key_provider,
+                configuration.scope_id,
+                configuration.load_stored_key,
+            ),
+            store=PostgresAliasClientStore(),
+        )
     return AliasComponents(
         resolver=build_profile_resolver(),
         organization_policy=load_organization_profile_policy,
@@ -89,14 +150,32 @@ def _check_client_id(client_id: object) -> None:
         raise ValueError("Client ID must be positive")
 
 
+def _requires_guard(components: AliasComponents) -> bool:
+    database_policy = components.organization_policy is load_database_organization_profile_policy
+    if isinstance(components.store, PostgresAliasClientStore) and not database_policy:
+        raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
+    return database_policy
+
+
 def _resolve(
+    cursor,
     components: AliasComponents,
     organization_id: int,
     operation: CustomerOperation,
 ) -> ProfileDefinition:
+    if _requires_guard(components):
+        if type(components.store) is not PostgresAliasClientStore:
+            raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
+        # Serialize the write decision against an operator revocation. The
+        # operator increments this guard before inserting the revocation.
+        if not components.store.lock_profile_guard(cursor, organization_id):
+            raise CustomerProfileRefusedError("Customer profile is not available")
+        policy = components.store.load_profile_policy(cursor, organization_id)
+    else:
+        policy = components.organization_policy(organization_id)
     return resolve_profile(
         components.resolver,
-        components.organization_policy(organization_id),
+        policy,
         ProfileType.ALIAS,
         organization_id,
         operation,
@@ -176,6 +255,23 @@ def _to_alias_client(
     }
 
 
+def _read_alias(components, work):
+    # A database policy takes an OCC fence. Do not release even a read
+    # result to the key service until the server adjudicates the commit.
+    if _requires_guard(components):
+        return run_protected_transaction(get_postgres_connection, work)
+
+    connection = get_postgres_connection()
+    try:
+        cursor = connection.cursor()
+        try:
+            return work(cursor)
+        finally:
+            cursor.close()
+    finally:
+        connection.close()
+
+
 def _prepare(
     access,
     components: AliasComponents,
@@ -187,31 +283,26 @@ def _prepare(
 
     Authorizes the actor (an admin), resolves the profile, validates the
     fields and reads what the AAD needs: a new client id, or the current
-    revision of the client. It holds no lock and the connection is closed
+    revision of the client. The connection is closed
     before any key service is called, so a slow key service never holds a
     connection, a transaction or a row lock. The write transaction checks
     everything again.
     """
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    def work(cursor):
         actor = authorize_read(cursor, access)
 
         if not is_admin(actor):
             raise AdminRequiredError("Only an admin can change clients")
 
         organization_id = actor["organization_id"]
-        definition = _resolve(components, organization_id, operation)
+        definition = _resolve(cursor, components, organization_id, operation)
         accepted = _validate(definition, operation, fields)
 
         if client_id is None:
-            client_id = components.store.reserve_client_id(cursor)
+            reserved_id = components.store.reserve_client_id(cursor)
             revision = FIRST_REVISION
         else:
+            reserved_id = client_id
             row = components.store.select(
                 cursor, organization_id=organization_id, client_id=client_id
             )
@@ -223,20 +314,15 @@ def _prepare(
                 return {"found": False}
             revision = row["revision"] + 1
 
-    finally:
-        if cursor is not None:
-            cursor.close()
+        return {
+            "found": True,
+            "organization_id": organization_id,
+            "client_id": reserved_id,
+            "revision": revision,
+            "nickname": accepted["nickname"],
+        }
 
-        if connection is not None:
-            connection.close()
-
-    return {
-        "found": True,
-        "organization_id": organization_id,
-        "client_id": client_id,
-        "revision": revision,
-        "nickname": accepted["nickname"],
-    }
+    return _read_alias(components, work)
 
 
 def _check_same_organization(actor: dict, prepared: dict) -> None:
@@ -277,7 +363,7 @@ def add_alias_client(
             raise AdminRequiredError("Only an admin can add clients")
 
         _check_same_organization(actor, prepared)
-        _resolve(components, actor["organization_id"], CustomerOperation.CREATE)
+        _resolve(cursor, components, actor["organization_id"], CustomerOperation.CREATE)
 
         components.store.insert(
             cursor,
@@ -302,27 +388,17 @@ def get_alias_client(
     if components is None:
         components = build_alias_components()
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    def work(cursor):
         actor = authorize_read(cursor, access)
         organization_id = actor["organization_id"]
-        definition = _resolve(components, organization_id, CustomerOperation.READ)
+        definition = _resolve(cursor, components, organization_id, CustomerOperation.READ)
 
         row = components.store.select(
             cursor, organization_id=organization_id, client_id=client_id
         )
+        return definition, organization_id, row
 
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    definition, organization_id, row = _read_alias(components, work)
 
     if row is None:
         return None
@@ -354,29 +430,19 @@ def get_alias_clients(
     if components is None:
         components = build_alias_components()
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    def work(cursor):
         actor = authorize_read(cursor, access)
         organization_id = actor["organization_id"]
-        definition = _resolve(components, organization_id, CustomerOperation.READ)
+        definition = _resolve(cursor, components, organization_id, CustomerOperation.READ)
 
         rows = components.store.select_active(
             cursor, organization_id=organization_id, after_id=after_id, limit=limit
         )
         if len(rows) > limit:
             raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
+        return definition, organization_id, rows
 
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    definition, organization_id, rows = _read_alias(components, work)
 
     clients = []
     for row in rows:
@@ -417,7 +483,7 @@ def update_alias_client(
             raise AdminRequiredError("Only an admin can update clients")
 
         _check_same_organization(actor, prepared)
-        _resolve(components, actor["organization_id"], CustomerOperation.UPDATE)
+        _resolve(cursor, components, actor["organization_id"], CustomerOperation.UPDATE)
 
         # The row is locked, so two changes cannot take the same revision.
         row = components.store.select(
@@ -470,7 +536,7 @@ def archive_alias_client(
             raise AdminRequiredError("Only an admin can archive clients")
 
         organization_id = actor["organization_id"]
-        _resolve(components, organization_id, CustomerOperation.ARCHIVE)
+        _resolve(cursor, components, organization_id, CustomerOperation.ARCHIVE)
 
         return components.store.archive(
             cursor,
@@ -500,7 +566,7 @@ def restore_alias_client(
 
         organization_id = actor["organization_id"]
         # Restoring changes the same state as archiving.
-        _resolve(components, organization_id, CustomerOperation.ARCHIVE)
+        _resolve(cursor, components, organization_id, CustomerOperation.ARCHIVE)
 
         return components.store.restore(
             cursor,

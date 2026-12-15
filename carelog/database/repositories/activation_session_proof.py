@@ -2,6 +2,7 @@
 
 from psycopg import Cursor
 
+from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.database.repositories.auth_statement import execute_auth_statement
 
 
@@ -10,6 +11,7 @@ def call_accept_verified_invitation(
     invitation_token: bytes,
     user_id: int,
     session_token: bytes,
+    documents: tuple[str, str, str, str],
 ) -> int | None:
     # Used by the "activation" database capability (SEC-V1-04F-R03C, F-03).
     # The SECURITY DEFINER function verifies the RAW invitation token AND the
@@ -22,17 +24,19 @@ def call_accept_verified_invitation(
     execute_auth_statement(
         cursor,
         """
-        SELECT carelog_definer.accept_verified_invitation(
-            %s::bytea, %s::integer, %s::bytea
+        SELECT carelog_definer.accept_documented_invitation(
+            %s::bytea, %s::integer, %s::bytea, %s::text, %s::text, %s::text, %s::text
         )
         """,
-        (invitation_token, user_id, session_token)
+        (invitation_token, user_id, session_token, *documents),
     )
 
     result = cursor.fetchone()
 
-    if result is None:
-        return None
+    if result is None or len(result) != 1:
+        raise AuthStatementError(None)
+    if result[0] is not None and (type(result[0]) is not int or result[0] < 1):
+        raise AuthStatementError(None)
 
     return result[0]
 

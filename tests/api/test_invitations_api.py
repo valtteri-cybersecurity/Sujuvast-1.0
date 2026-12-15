@@ -28,6 +28,8 @@ from carelog.notifications.provider import KIND_INVITATION_NEW_ACCOUNT
 from carelog.security.lifecycle_gates import InvitationIssuer
 from carelog.security.lifecycle_policy import DEVELOPMENT_INVITATION_ISSUE_POLICY
 from carelog.security.lifecycle_policy import DEVELOPMENT_LIFECYCLE_POLICY
+from tests.document_support import accept_body
+from tests.document_support import acknowledgements
 from tests.api.auth_http_support import FOREIGN_ORIGIN
 from tests.api.auth_http_support import Browser
 from tests.api.auth_http_support import app_database
@@ -99,6 +101,7 @@ def redeem_body(token):
     return {
         "invitation_token": token,
         "display_name": "Invited Person",
+        "acknowledgements": acknowledgements(),
         "new_password": NEW_PASSWORD,
     }
 
@@ -451,7 +454,7 @@ def test_an_accepted_invitation_cannot_be_revoked(world):
     token = last_mail(env).link_token
     carol_browser = Browser()
     carol_browser.full_login(env, carol)
-    accepted = carol_browser.post(ACCEPT_PATH, {"invitation_token": token})
+    accepted = carol_browser.post(ACCEPT_PATH, accept_body(token))
     assert accepted.status_code == 200
 
     response = alice.send("DELETE", invitation_path(issued.json()["invitation_id"]), org=org_a)

@@ -64,6 +64,7 @@ from tests.lifecycle_attack_support import database_hits
 from tests.lifecycle_attack_support import database_snapshot
 from tests.lifecycle_attack_support import definer_lab
 from tests.lifecycle_attack_support import log_hits
+from tests.document_support import install_test_documents
 from tests.lifecycle_attack_support import role_setting_names
 from tests.lifecycle_attack_support import text_hits
 from tests.lifecycle_attack_support import token_canaries
@@ -201,11 +202,12 @@ def change_as_login(connect, statement):
         connection.close()
 
 
-def make_verifier(lab, runtime_roles):
+def make_verifier(lab, runtime_roles, monkeypatch):
     # Since R03A the redemption sends its raw invitation token on the VERIFIER
     # login (after the transport guard), not on the activation login. The
     # candidate is applied by the fixture helper. Returns (role name, connect).
     owner, create_role = runtime_roles
+    install_test_documents(lab.cursor, monkeypatch)
     return create_role.create_activation_verifier(lab.roles.name("activation"))
 
 
@@ -437,7 +439,7 @@ def test_the_service_redemption_succeeds_with_the_approved_configuration(
     definer_lab, runtime_roles, monkeypatch
 ):
     lab = definer_lab
-    verifier_role, connect_verifier = make_verifier(lab, runtime_roles)
+    verifier_role, connect_verifier = make_verifier(lab, runtime_roles, monkeypatch)
     cursor = lab.cursor
     setup = redemption_setup(cursor)
     spy = CountingDefinerCall(account_activation.call_redeem_invitation)
@@ -951,7 +953,7 @@ def test_a_role_setting_changed_after_the_install_check_is_refused_on_new_and_op
     lab = definer_lab
     cursor = lab.cursor
     # The login that SENDS the raw token of a redemption is the verifier
-    role, connect_verifier = make_verifier(lab, runtime_roles)
+    role, connect_verifier = make_verifier(lab, runtime_roles, monkeypatch)
     setup = redemption_setup(cursor)
     spy = CountingDefinerCall(account_activation.call_redeem_invitation)
     monkeypatch.setattr(account_activation, "call_redeem_invitation", spy)
@@ -1121,7 +1123,7 @@ def test_the_service_sends_no_token_through_a_role_with_a_wrong_setting(
     lab = definer_lab
     cursor = lab.cursor
     # The redemption sends its raw token on the verifier login
-    role, connect_verifier = make_verifier(lab, runtime_roles)
+    role, connect_verifier = make_verifier(lab, runtime_roles, monkeypatch)
     setup = redemption_setup(cursor)
     canaries = token_canaries(setup["token_text"], setup["token"])
     spy = CountingDefinerCall(account_activation.call_redeem_invitation)
@@ -1176,7 +1178,7 @@ def test_the_activation_login_with_a_wrong_setting_gets_no_raw_invitation_token(
     caplog.set_level(logging.DEBUG)
     lab = definer_lab
     cursor = lab.cursor
-    verifier_role, connect_verifier = make_verifier(lab, runtime_roles)
+    verifier_role, connect_verifier = make_verifier(lab, runtime_roles, monkeypatch)
     role = lab.roles.name("activation")
     setup = redemption_setup(cursor)
     canaries = token_canaries(setup["token_text"], setup["token"])

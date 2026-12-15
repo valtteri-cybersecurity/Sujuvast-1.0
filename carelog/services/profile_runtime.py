@@ -22,10 +22,9 @@ invocations.
 
 There is no fallback: an invalid configuration raises ConfigurationError, and
 an unknown policy name never falls back to a policy or to the person profile.
-The alias profile stays NOT_IMPLEMENTED until the nickname storage contract of
-SEC-V1-05 exists, even though its validation rules exist
-(carelog/profiles/alias/alias_rules.py). The industry of an organization is not an
-input of anything here.
+The default registry keeps Alias NOT_IMPLEMENTED. A separately installed
+Alias runtime uses build_available_alias_profile_resolver, and the deployment
+and organization policies still apply. The industry is not an input here.
 
 The services use it through carelog/services/profile_gate.py (business
 profile) and carelog/services/alias_clients.py (alias profile).
@@ -41,6 +40,8 @@ from carelog.config.profile_policy import get_profile_policy_name
 from carelog.profiles.definitions import ALIAS_OPERATIONS
 from carelog.profiles.definitions import PERSON_OPERATIONS
 from carelog.profiles.definitions import ProfileDefinition
+from carelog.profiles.alias.alias_adapter import AliasAdapter
+from carelog.profiles.alias.alias_rules import AliasValidationRules
 from carelog.profiles.business.business_adapter import BusinessAdapter
 from carelog.profiles.business.business_adapter import BusinessValidationRules
 from carelog.profiles.policies import DEVELOPMENT_DEPLOYMENT_POLICY
@@ -64,7 +65,7 @@ UNKNOWN_POLICY_ERROR = "the customer profile policy has no deployment policy"
 
 
 def build_profile_registry() -> ProfileRegistry:
-    """Return a new registry: PERSON available, ALIAS not implemented."""
+    """Return the default registry, with Alias unavailable."""
     person_definition = ProfileDefinition(
         profile_type=ProfileType.PERSON,
         availability=ProfileAvailability.AVAILABLE,
@@ -108,4 +109,24 @@ def build_profile_resolver(
     return ProfileResolver(
         registry=build_profile_registry(),
         deployment_policy=deployment_policy,
+    )
+
+
+def build_available_alias_profile_resolver() -> ProfileResolver:
+    """Build the resolver for a trusted Alias runtime installation.
+
+    Availability alone gives no access: deployment and organization grants
+    remain mandatory for every operation.
+    """
+    alias_definition = ProfileDefinition(
+        profile_type=ProfileType.ALIAS,
+        availability=ProfileAvailability.AVAILABLE,
+        supported_operations=ALIAS_OPERATIONS,
+        adapter=AliasAdapter(),
+        validation_rules=AliasValidationRules(),
+    )
+    person_definition = build_profile_registry().get_definition(ProfileType.PERSON)
+    return ProfileResolver(
+        registry=ProfileRegistry((alias_definition, person_definition)),
+        deployment_policy=get_deployment_policy(),
     )

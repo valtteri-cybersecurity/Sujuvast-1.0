@@ -8,6 +8,7 @@ import {
   captureInvitationTokenFromLocation,
   clearInvitationToken,
   getInvitationToken,
+  rememberInvitationDocuments,
   scheduleInvitationClear,
 } from '../../app/invitationSecret';
 import { BrandLogo } from '../../components/BrandLogo';
@@ -21,6 +22,8 @@ type InvitationStage = 'checking' | 'details' | 'authenticator' | 'code' | 'reco
 
 const INVALID_INVITATION = 'Kutsu ei ole voimassa tai sitä ei voi käyttää.';
 const GENERIC_ERROR = 'Palvelu ei ole juuri nyt tavoitettavissa. Yritä myöhemmin uudelleen.';
+const DOCUMENTS_UNAVAILABLE = 'Käyttöehtoasiakirjoja ei voida juuri nyt näyttää. Rekisteröintiä ei voi jatkaa.';
+const SERVICE_UNAVAILABLE = 'Rekisteröinnin tulosta ei voitu vahvistaa. Yritä myöhemmin uudelleen.';
 
 function isCode(value: string): boolean {
   if (value.length !== 6) {
@@ -102,6 +105,7 @@ function LocalQrCode({ value }: LocalQrCodeProps) {
 export function InvitationPage() {
   const navigate = useNavigate();
   const handingOffToLogin = useRef(false);
+  const inspectedToken = useRef('');
   const inspectionPromise = useRef<Promise<InvitationSummary> | null>(null);
   const [stage, setStage] = useState<InvitationStage>('checking');
   const [summary, setSummary] = useState<InvitationSummary | null>(null);
@@ -126,6 +130,7 @@ export function InvitationPage() {
       setMessage(INVALID_INVITATION);
     } else {
       if (inspectionPromise.current === null) {
+        inspectedToken.current = invitationToken;
         inspectionPromise.current = invitationApi.inspect(invitationToken);
       }
       inspectionPromise.current.then((result) => {
@@ -139,7 +144,10 @@ export function InvitationPage() {
           return;
         }
         setSummary(result);
-        if (result.flow === 'existing_account') {
+        if (!hasRequiredDocuments(result)) {
+          setStage('error');
+          setMessage(DOCUMENTS_UNAVAILABLE);
+        } else if (result.flow === 'existing_account') {
           setStage('existing');
         } else {
           setStage('details');
@@ -174,13 +182,18 @@ export function InvitationPage() {
       return;
     }
     const invitationToken = getInvitationToken();
-    if (!invitationToken) {
+    if (!invitationToken || invitationToken !== inspectedToken.current) {
       setStage('error');
       setMessage(INVALID_INVITATION);
       return;
     }
     try {
-      await invitationApi.redeem(invitationToken, displayName.trim(), password);
+      const acknowledgements = getAcknowledgements(summary);
+      if (!acknowledgements) {
+        setMessage(DOCUMENTS_UNAVAILABLE);
+        return;
+      }
+      await invitationApi.redeem(invitationToken, displayName.trim(), password, acknowledgements);
       clearInvitationToken();
       setPassword('');
       setPasswordAgain('');
@@ -188,7 +201,9 @@ export function InvitationPage() {
       setEnrollment(nextEnrollment);
       setStage('authenticator');
     } catch (error) {
-      if (isInvitationFailure(error)) {
+      if (error instanceof Error && 'status' in error && error.status === 503) {
+        setMessage(SERVICE_UNAVAILABLE);
+      } else if (isInvitationFailure(error)) {
         clearInvitationToken();
         setMessage(INVALID_INVITATION);
       } else {
@@ -224,9 +239,15 @@ export function InvitationPage() {
     navigate('/kirjaudu', { replace: true });
   }
 
-  function continueToLogin() {
-    if (!getInvitationToken()) {
-      navigate('/kirjaudu', { replace: true });
+  function continueToLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const documents = getAcknowledgements(summary);
+    if (!termsAccepted || !privacyReviewed || !documents) {
+      setMessage('Tarkista hyväksynnät.');
+      return;
+    }
+    if (!rememberInvitationDocuments(inspectedToken.current, documents)) {
+      setMessage(INVALID_INVITATION);
       return;
     }
     handingOffToLogin.current = true;
@@ -241,6 +262,12 @@ export function InvitationPage() {
     navigate('/kirjaudu', { replace: true });
   }
 
+  const documentChoices = (
+    <>
+      <label className="invitation-check"><input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} required /> Hyväksyn käyttöehdot.</label>
+      <label className="invitation-check"><input type="checkbox" checked={privacyReviewed} onChange={(event) => setPrivacyReviewed(event.target.checked)} required /> Olen tutustunut <a href="/tietosuoja" target="_blank" rel="noopener noreferrer">tietosuojaselosteeseen</a>.</label>
+    </>
+  );
   let content = <p>Valmistellaan kutsua…</p>;
   if (stage === 'details') {
     content = (
@@ -252,8 +279,7 @@ export function InvitationPage() {
         <PasswordInput id="invitation-password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" required />
         <label htmlFor="invitation-password-again">Salasana uudelleen</label>
         <PasswordInput id="invitation-password-again" value={passwordAgain} onChange={(event) => setPasswordAgain(event.target.value)} autoComplete="new-password" required />
-        <label className="invitation-check"><input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} required /> Hyväksyn käyttöehdot.</label>
-        <label className="invitation-check"><input type="checkbox" checked={privacyReviewed} onChange={(event) => setPrivacyReviewed(event.target.checked)} required /> Olen tutustunut <a href="/tietosuoja">tietosuojaselosteeseen</a>.</label>
+        {documentChoices}
         <Button type="submit" fullWidth>Jatka</Button>
         <Button type="button" variant="utility" fullWidth onClick={cancelInvitation}>Keskeytä</Button>
       </form>
@@ -296,7 +322,14 @@ export function InvitationPage() {
     );
   }
   if (stage === 'existing') {
-    content = <div><p>Tämä kutsu liitetään olemassa olevaan tiliisi.</p><Button fullWidth onClick={continueToLogin}>Siirry kirjautumiseen</Button><Button variant="utility" fullWidth onClick={cancelInvitation}>Keskeytä</Button></div>;
+    content = (
+      <form className="invitation-form" onSubmit={continueToLogin}>
+        <p>Tämä kutsu liitetään olemassa olevaan tiliisi.</p>
+        {documentChoices}
+        <Button type="submit" fullWidth>Siirry kirjautumiseen</Button>
+        <Button type="button" variant="utility" fullWidth onClick={cancelInvitation}>Keskeytä</Button>
+      </form>
+    );
   }
   if (stage === 'error') {
     content = <div><p role="alert">{message}</p><Button fullWidth onClick={cancelInvitation}>Siirry kirjautumiseen</Button></div>;
@@ -312,4 +345,28 @@ export function InvitationPage() {
       </Card>
     </div>
   );
+}
+
+function hasRequiredDocuments(summary: InvitationSummary): boolean {
+  return getAcknowledgements(summary) !== null;
+}
+
+function getAcknowledgements(summary: InvitationSummary | null) {
+  if (!summary || summary.accepted_documents.length !== 2) {
+    return null;
+  }
+  let terms: string | null = null;
+  let privacy: string | null = null;
+  for (const document of summary.accepted_documents) {
+    if (document.document_type === 'terms_accepted') {
+      terms = document.document_id;
+    }
+    if (document.document_type === 'privacy_acknowledged') {
+      privacy = document.document_id;
+    }
+  }
+  if (!terms || !privacy || terms === privacy) {
+    return null;
+  }
+  return { terms_accepted: terms, privacy_acknowledged: privacy };
 }

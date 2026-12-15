@@ -36,35 +36,35 @@ The digest is pseudonymous personal data: whoever holds the lookup key can
 test guesses of a nickname (nicknames have little entropy). It is never
 logged, returned by the API or put into an error.
 
-Known gap until activation: the KMS context of the lookup key has the
-deployment scope and the purpose, not the organization. The HMAC input binds
-the organization, so a key row copied to another organization gives no
-matching digest there, but the key still unwraps. The Security lead adds the
-organization id to the context in the same activation as AAD version 2.
+The key context also binds the organization. A copied key row cannot unwrap
+under another organization, even if its stored organization id is changed.
 
-Not active yet. "alias-lookup-digest" is not in APPROVED_KEY_PURPOSES of
-key_management.py, so every key request with it is refused (fail closed)
-until the Security lead registers the purpose, its key entry and the runtime
-grant. The encryption of the nickname waits for AAD version 2, which binds the
-organization id (aad.py); this module does not encrypt.
+The lookup purpose is registered in the code and needs its own active key
+entry in every registry. The nickname write gate stays closed in production;
+the protector uses the version 2 envelope only when that gate is approved.
 """
 
 import hashlib
 import hmac
+from collections.abc import Callable
 from typing import NoReturn
 
+from carelog.profiles.alias.alias_rules import uniqueness_key
+from carelog.security import aad
+from carelog.security.envelope import encrypted_envelope_from_storage
+from carelog.security.envelope import open_organization_field
+from carelog.security.envelope import seal_organization_field
 from carelog.security.errors import EncryptedDataError
 from carelog.security.errors import KeyUnavailableError
+from carelog.security.key_management import KEY_PURPOSE_ALIAS_LOOKUP_DIGEST
 from carelog.security.key_management import KeyContext
 from carelog.security.key_management import WrappedDataKey
 from carelog.security.key_management import create_checked_data_key
 from carelog.security.key_management import unwrap_checked_data_key
 from carelog.security.key_management import wrapped_data_key_from_storage
+from carelog.services.alias_protection import ProtectedNickname
 
-# The key purpose of the lookup key. Registered by the Security lead at
-# activation; until then key_management refuses it.
-KEY_PURPOSE_ALIAS_LOOKUP_DIGEST = "alias-lookup-digest"
-
+# The lookup purpose belongs to a distinct KEK and a bound organization.
 LOOKUP_KEY_BYTE_LENGTH = 32
 LOOKUP_DIGEST_BYTE_LENGTH = 32
 ORGANIZATION_ID_BYTE_LENGTH = 8
@@ -177,18 +177,24 @@ class AliasLookupDigester:
         return hmac.new(self._key, message, hashlib.sha256).digest()
 
 
-def lookup_key_context(scope_id: bytes) -> KeyContext:
-    """Return the key context of the lookup keys of a deployment scope."""
-    return KeyContext(scope_id=scope_id, key_purpose=KEY_PURPOSE_ALIAS_LOOKUP_DIGEST)
+def lookup_key_context(scope_id: bytes, organization_id: int) -> KeyContext:
+    """Bind the lookup key to the authorized organization as well as its scope."""
+    return KeyContext(
+        scope_id=scope_id,
+        key_purpose=KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+        organization_id=organization_id,
+    )
 
 
-def create_alias_lookup_key(key_provider: object, *, scope_id: bytes) -> WrappedDataKey:
+def create_alias_lookup_key(
+    key_provider: object, *, scope_id: bytes, organization_id: int
+) -> WrappedDataKey:
     """Create a new lookup key and return only its wrapped form.
 
     For the key hook of organization provisioning: the caller stores the
     wrapped key with the organization id. The plaintext key is dropped here.
     """
-    context = lookup_key_context(scope_id)
+    context = lookup_key_context(scope_id, organization_id)
     generated = create_checked_data_key(key_provider, context=context)
     return generated.wrapped
 
@@ -228,7 +234,7 @@ def load_alias_lookup_digester(
             wrapped_key=stored["wrapped_key"],
         )
         plaintext_key = unwrap_checked_data_key(
-            key_provider, wrapped, context=lookup_key_context(scope_id)
+            key_provider, wrapped, context=lookup_key_context(scope_id, organization_id)
         )
         digester = AliasLookupDigester(key=plaintext_key, organization_id=organization_id)
         plaintext_key = None
@@ -240,3 +246,101 @@ def load_alias_lookup_digester(
     if digester is None:
         raise KeyUnavailableError(UNAVAILABLE_ERROR)
     return digester
+
+
+class EnvelopeNicknameProtector:
+    """Protect alias nicknames with the approved envelope and lookup key."""
+
+    def __init__(
+        self,
+        key_provider: object,
+        scope_id: bytes,
+        load_stored_key: Callable[[int], object],
+    ) -> None:
+        if not callable(load_stored_key):
+            raise TypeError(ARGUMENT_ERROR)
+        self._provider = key_provider
+        self._scope_id = scope_id
+        self._load_stored_key = load_stored_key
+
+    def protect(
+        self,
+        *,
+        organization_id: int,
+        client_id: int,
+        revision: int,
+        nickname: str,
+        key_text: str,
+    ) -> ProtectedNickname:
+        if key_text != uniqueness_key(nickname):
+            raise ValueError(ARGUMENT_ERROR)
+        stored = self._load_stored_key(organization_id)
+        digester = load_alias_lookup_digester(
+            self._provider, stored, scope_id=self._scope_id,
+            organization_id=organization_id,
+        )
+        digest = digester.digest(rule_version="alias-unique-v1", key_text=key_text)
+        binding = aad.OrganizationBinding(
+            organization_id=organization_id,
+            client_id=client_id,
+            profile_type=aad.PROFILE_TYPE_ALIAS_CUSTOMER,
+            blind_index=digest,
+        )
+        envelope = seal_organization_field(
+            self._provider,
+            scope_id=self._scope_id,
+            field=aad.CLIENT_NICKNAME,
+            record_id=client_id,
+            revision=revision,
+            binding=binding,
+            plaintext=nickname.encode("utf-8"),
+        )
+        return ProtectedNickname(
+            aad_version=envelope.aad_version,
+            dek_id=envelope.dek_id,
+            provider_id=envelope.wrapped.provider_id,
+            kek_id=envelope.wrapped.kek_id,
+            kek_version=envelope.wrapped.kek_version,
+            wrapped_key=envelope.wrapped.wrapped_key,
+            payload=envelope.payload,
+            lookup_digest=digest,
+        )
+
+    def reveal(
+        self,
+        *,
+        organization_id: int,
+        client_id: int,
+        revision: int,
+        protected: ProtectedNickname,
+    ) -> str:
+        if type(protected) is not ProtectedNickname:
+            raise EncryptedDataError(STORED_ERROR)
+        envelope = encrypted_envelope_from_storage(
+            aad_version=protected.aad_version,
+            dek_id=protected.dek_id,
+            provider_id=protected.provider_id,
+            kek_id=protected.kek_id,
+            kek_version=protected.kek_version,
+            wrapped_key=protected.wrapped_key,
+            payload=protected.payload,
+        )
+        binding = aad.OrganizationBinding(
+            organization_id=organization_id,
+            client_id=client_id,
+            profile_type=aad.PROFILE_TYPE_ALIAS_CUSTOMER,
+            blind_index=protected.lookup_digest,
+        )
+        plaintext = open_organization_field(
+            self._provider,
+            envelope,
+            scope_id=self._scope_id,
+            field=aad.CLIENT_NICKNAME,
+            record_id=client_id,
+            revision=revision,
+            binding=binding,
+        )
+        try:
+            return plaintext.decode("utf-8")
+        except UnicodeDecodeError:
+            raise EncryptedDataError(STORED_ERROR) from None

@@ -40,6 +40,12 @@ FORBIDDEN_RUNTIME_MODULES = (
     "carelog.database.postgres_role_lockdown",
     "carelog.database.dsql_admin_connection",
     "carelog.database.dsql_baseline",
+    "carelog.database.dsql_business_baseline",
+    "carelog.database.dsql_security_baseline",
+    "carelog.database.dsql_application_baseline",
+    "carelog.database.dsql_profile_alias_candidate",
+    "carelog.database.dsql_profile_alias_validation",
+    "carelog.database.dsql_security_matrix",
     "carelog.database.dsql_role_lockdown",
 )
 

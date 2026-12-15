@@ -33,6 +33,9 @@ EXPECTED_COMMANDS = (
     "reactivate-account",
     "revoke-invitation",
     "provision-recovery-digest-key",
+    "provision-alias-lookup-key",
+    "grant-alias-profile",
+    "revoke-alias-profile",
     "quarantine-lifecycle-after-restore",
 )
 

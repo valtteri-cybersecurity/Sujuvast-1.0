@@ -18,6 +18,8 @@ from carelog.database import postgres_migrate
 from carelog.database import postgres_permissions
 from carelog.database.postgres_migrations import activation_verifier_contract as contract
 from carelog.database.postgres_migrations import v025_activation_verifier as v025
+from carelog.database.postgres_migrations import v028_documented_invitations as v028
+from carelog.database.postgres_migrations import documented_invitation_sql
 from tests.postgres_helpers import drop_definer_role
 from tests.postgres_helpers import set_token_logging_settings
 from tests.test_postgres_migrate import build_database_until
@@ -96,11 +98,13 @@ def has_definer_schema_usage(cursor, role):
     return cursor.fetchone()[0]
 
 
-def upgrade_to_v025(cursor, definer_role, owner):
+def upgrade_to_head(cursor, definer_role, owner):
     # The migration, then the definer step of install.sh
     with cursor.connection.transaction():
         v025.upgrade(cursor)
         postgres_migrate.record_migration(cursor, 25)
+        v028.upgrade(cursor)
+        postgres_migrate.record_migration(cursor, 28)
     postgres_permissions.grant_definer_permissions(cursor, definer_role, owner)
 
 
@@ -177,9 +181,10 @@ def test_f_r04_is_version_25_and_profile_stays_unregistered():
         versions.append(version)
         upgrades.append(upgrade)
 
-    assert max(versions) == 25
-    assert versions[-1] == 25
-    assert upgrades[-1] is v025.upgrade
+    assert max(versions) == 28
+    assert versions[-2:] == [25, 28]
+    assert upgrades[-2:] == [v025.upgrade, v028.upgrade]
+    assert 27 not in versions
     assert 26 not in versions
     assert postgres_migrate.ACTIVATION_VERIFIER_VERSION == 25
 
@@ -189,7 +194,7 @@ def test_a_fresh_installation_has_the_objects_inert(migrated_cursor):
 
     assert bindings_exist(cursor)
     assert count_definer_functions(cursor) == len(postgres_permissions.DEFINER_FUNCTIONS)
-    assert count_definer_functions(cursor) == 10
+    assert count_definer_functions(cursor) == 12
     # The owner of the tables owns every function, nobody else may execute
     postgres_migrate.validate_definer_functions(cursor)
 
@@ -224,7 +229,7 @@ def test_the_inert_upgrade_from_v024_adds_exactly_the_verifier_objects(v024_data
         postgres_migrate.record_migration(cursor, 25)
 
     assert bindings_exist(cursor)
-    assert count_definer_functions(cursor) == before + len(contract.DEFINITIONS)
+    assert count_definer_functions(cursor) == before + len(contract.DEFINITIONS) == 10
     applied = postgres_migrate.get_applied_versions(cursor)
     assert applied == set(range(1, 26))
     postgres_migrate.validate_schema(cursor, applied)
@@ -265,6 +270,27 @@ def test_the_upgrade_of_an_installation_closes_f_03_and_f_05(v024_database, monk
         assert not can_execute(cursor, activation, (name, argument_types))
         assert not can_execute(cursor, verifier, (name, argument_types))
 
+    # Exercise the v025 grants still present at the actual upgrade boundary.
+    for role, functions in ((activation, contract.ACTIVATION_FUNCTIONS), (verifier, contract.VERIFIER_FUNCTIONS)):
+        for function in functions:
+            cursor.execute(
+                sql.SQL("GRANT EXECUTE ON FUNCTION {} TO {}").format(
+                    postgres_permissions.get_function_signature(*function), sql.Identifier(role),
+                )
+            )
+    with cursor.connection.transaction():
+        v028.upgrade(cursor)
+        postgres_migrate.record_migration(cursor, 28)
+    postgres_migrate.validate_schema(
+        cursor, postgres_migrate.get_applied_versions(cursor), definer_role=definer_role
+    )
+    for role in (activation, verifier):
+        for function in postgres_permissions.DEFINER_FUNCTIONS:
+            if function[0] in v028.PRIVATE_FUNCTIONS or function[0] in (
+                "redeem_documented_invitation", "accept_documented_invitation"
+            ):
+                assert not can_execute(cursor, role, function)
+
     # install.sh: the definer role first, then every runtime login is reset
     postgres_permissions.grant_definer_permissions(cursor, definer_role, owner)
     postgres_permissions.grant_runtime_permissions(cursor, activation, owner, "activation")
@@ -280,10 +306,10 @@ def test_the_upgrade_of_an_installation_closes_f_03_and_f_05(v024_database, monk
     # F-05: no table privilege of either login
     assert table_privilege_count(cursor, activation) == 0
     assert table_privilege_count(cursor, verifier) == 0
-    for function in contract.ACTIVATION_FUNCTIONS:
+    for function in documented_invitation_sql.ACTIVATION_FUNCTIONS:
         assert can_execute(cursor, activation, function)
         assert not can_execute(cursor, verifier, function)
-    for function in contract.VERIFIER_FUNCTIONS:
+    for function in documented_invitation_sql.VERIFIER_FUNCTIONS:
         assert can_execute(cursor, verifier, function)
         assert not can_execute(cursor, activation, function)
     # The exact registered checks of install.sh accept the result
@@ -321,6 +347,8 @@ def test_the_registered_check_refuses_a_legacy_grant_left_on_the_activation_logi
     with cursor.connection.transaction():
         v025.upgrade(cursor)
         postgres_migrate.record_migration(cursor, 25)
+        v028.upgrade(cursor)
+        postgres_migrate.record_migration(cursor, 28)
     postgres_permissions.grant_definer_permissions(cursor, definer_role, owner)
     postgres_permissions.grant_runtime_permissions(cursor, activation, owner, "activation")
     cursor.execute(
@@ -351,7 +379,7 @@ def test_an_inheriting_verifier_gets_no_grant_and_is_refused_by_the_registered_c
     definer_role = create_v024_definer_role(monkeypatch)
     activation = create_login("activation")
     verifier = create_login("verifier", "LOGIN INHERIT")
-    upgrade_to_v025(cursor, definer_role, owner)
+    upgrade_to_head(cursor, definer_role, owner)
     postgres_permissions.grant_runtime_permissions(cursor, activation, owner, "activation")
     cursor.connection.commit()
     assert role_inherits(cursor, activation) is True
@@ -364,7 +392,7 @@ def test_an_inheriting_verifier_gets_no_grant_and_is_refused_by_the_registered_c
     assert str(raised.value) == NOINHERIT_ERROR
 
     # Nothing was granted to the inheriting login
-    assert len(postgres_permissions.DEFINER_FUNCTIONS) == 10
+    assert len(postgres_permissions.DEFINER_FUNCTIONS) == 12
     for function in postgres_permissions.DEFINER_FUNCTIONS:
         assert not can_execute(cursor, verifier, function)
     assert not has_definer_schema_usage(cursor, verifier)
@@ -393,7 +421,7 @@ def test_the_registered_check_refuses_a_verifier_that_was_made_inheriting(
     cursor, owner, create_login, create_v024_definer_role = v024_database
     definer_role = create_v024_definer_role(monkeypatch)
     verifier = create_login("verifier", VERIFIER_ATTRIBUTES)
-    upgrade_to_v025(cursor, definer_role, owner)
+    upgrade_to_head(cursor, definer_role, owner)
     postgres_permissions.grant_runtime_permissions(
         cursor, verifier, owner, "activation_verifier"
     )
@@ -418,7 +446,7 @@ def test_the_registered_check_refuses_a_verifier_that_was_made_inheriting(
         )
     assert str(raised.value) == NOINHERIT_ERROR
     # The refused grant ran no statement: the earlier grants are unchanged
-    for function in contract.VERIFIER_FUNCTIONS:
+    for function in documented_invitation_sql.VERIFIER_FUNCTIONS:
         assert can_execute(cursor, verifier, function)
     assert has_definer_schema_usage(cursor, verifier)
 

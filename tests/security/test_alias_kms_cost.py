@@ -75,7 +75,7 @@ def provider(monkeypatch):
 
 
 def stored_lookup_key(provider):
-    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID)
+    wrapped = lookup.create_alias_lookup_key(provider, scope_id=SCOPE_ID, organization_id=ORGANIZATION_ID)
     return {
         "organization_id": ORGANIZATION_ID,
         "provider_id": wrapped.provider_id,

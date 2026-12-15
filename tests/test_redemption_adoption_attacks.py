@@ -67,7 +67,7 @@ All data is synthetic.
 import pytest
 
 from carelog.database import postgres_permissions
-from carelog.database.repositories.call_redeem_invitation import call_redeem_invitation
+from tests.legacy_activation_matrix import call_legacy_redemption
 from carelog.database.repositories.insert_member_invitation import insert_member_invitation
 from carelog.database.repositories.revoke_member_invitation import revoke_member_invitation
 from carelog.security.lifecycle_policy import MAX_PROCESS_LIFETIME
@@ -288,7 +288,7 @@ def redeem_as_attacker(setting, lifetime_seconds):
     process_digest = hash_token(generate_token(), purpose="activation")
     return run_as(
         setting["connect_activation"],
-        call_redeem_invitation,
+        call_legacy_redemption,
         decode_token(setting["token"]),
         REDEEMER_NAME,
         VERIFIER,

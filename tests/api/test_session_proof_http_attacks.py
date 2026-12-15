@@ -24,6 +24,8 @@ from carelog.security import account_activation
 from carelog.security.tokens import decode_token
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
+from tests.document_support import accept_body
+from tests.document_support import acknowledgements
 from tests.api.auth_http_support import LOGOUT_PATH
 from tests.api.auth_http_support import Account
 from tests.api.auth_http_support import Browser
@@ -74,10 +76,6 @@ def person(setting, label):
     browser = sign_in(env, account)
     invitation = invite_by_owner(setting, account.email)
     return (account, browser, invitation)
-
-
-def accept_body(invitation):
-    return {"invitation_token": invitation}
 
 
 def session_secrets(session_text):
@@ -245,7 +243,7 @@ def test_the_service_refuses_the_session_token_of_another_user_with_a_validated_
     before = state_of(env)
 
     swapped = runtime.lifecycle.accept_invitation(
-        runtime, context_a, invitation_a, make_source(), token_b
+        runtime, context_a, invitation_a, make_source(), token_b, acknowledgements()
     )
 
     # Refused by the binding of the raw token to the validated session, before
@@ -255,7 +253,7 @@ def test_the_service_refuses_the_session_token_of_another_user_with_a_validated_
     assert state_of(env) == before
 
     genuine = runtime.lifecycle.accept_invitation(
-        runtime, context_a, invitation_a, make_source(), token_a
+        runtime, context_a, invitation_a, make_source(), token_a, acknowledgements()
     )
 
     assert genuine == setting.org
@@ -391,6 +389,7 @@ def test_no_session_secret_appears_in_logs_responses_or_object_texts(setting, ca
         runtime.session_policy,
         clock=runtime.clock,
         session_token=token,
+        acknowledgements=acknowledgements(),
     )
     assert outcome.reason == account_activation.REASON_ACCEPTED
     for text in (repr(context), str(context), repr(outcome), str(outcome)):
@@ -502,7 +501,7 @@ def test_the_whole_activation_chain_runs_while_the_activation_login_has_no_table
     act = start_enrolled(setting, email)
     # start_enrolled redeems; the inspection of a second new address comes first
     other = invite_by_owner(setting, "chain.inspect.sec27@example.com")
-    inspected = Browser().post(INSPECT_PATH, accept_body(other))
+    inspected = Browser().post(INSPECT_PATH, {"invitation_token": other})
     assert inspected.status_code == 200
     assert inspected.json()["flow"] == "new_account"
 
@@ -516,7 +515,7 @@ def test_the_whole_activation_chain_runs_while_the_activation_login_has_no_table
 
     # Existing-account flow: inspect, accept, replay
     account, browser, invitation = person(setting, "chainzero")
-    seen = Browser().post(INSPECT_PATH, accept_body(invitation))
+    seen = Browser().post(INSPECT_PATH, {"invitation_token": invitation})
     assert seen.status_code == 200
     assert seen.json()["flow"] == "existing_account"
     first = browser.post(ACCEPT_PATH, accept_body(invitation))

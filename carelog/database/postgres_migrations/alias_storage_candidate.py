@@ -1,9 +1,8 @@
 # PROFILE-ALIAS-02: the storage of the alias clients (Kutsumanimi).
 #
-# NOT REGISTERED AND WITHOUT A NUMBER. An offline candidate: the Security lead
-# (agent A) allocates v027, writes and registers the final migration, its
-# grants and its validators after review. postgres_migrate.py never runs this
-# file. Never apply it by hand to a real database.
+# NOT REGISTERED AND WITHOUT A NUMBER. Branches disagree on v025/v026, so
+# postgres_migrate.py never runs this file. Apply it only in a disposable
+# database with profile_grants_candidate and the candidate permission matrix.
 #
 # Order: after the profile migration (v026, clients.profile_type, today the
 # file v026_customer_profile_type.py), which it changes.
@@ -49,8 +48,8 @@
 #       and the unique index is CREATE UNIQUE INDEX ASYNC (agent A, B, D)
 #     - not stated by the documentation, so P1 probes: the multi-column row
 #       CHECK, a generated column in a unique index, pg_get_serial_sequence
-#     - reserving a client id before the encryption (reserve_client_id) needs
-#       a privilege that the runtime account does not have on either engine
+#     - reserving a client id before encryption needs a limited USAGE grant on
+#       clients_id_seq (profile_alias_permissions_candidate, PostgreSQL only)
 
 PERSON_COLUMNS = (
     "first_name",
@@ -168,6 +167,7 @@ def upgrade(cursor):
             kek_id VARCHAR(64) NOT NULL,
             kek_version INT NOT NULL,
             wrapped_key BYTEA NOT NULL,
+            operator_reference VARCHAR(64) NOT NULL,
             created_at TIMESTAMP NOT NULL
                 DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
             CONSTRAINT chk_alias_lookup_keys_provider_id
@@ -180,7 +180,9 @@ def upgrade(cursor):
                 CHECK (
                     octet_length(wrapped_key) >= 1
                     AND octet_length(wrapped_key) <= 4096
-                )
+                ),
+            CONSTRAINT chk_alias_lookup_keys_operator_reference
+                CHECK (char_length(operator_reference) > 0)
         )
     """)
 
@@ -268,3 +270,19 @@ def validate(cursor):
     )
     if cursor.fetchone()[0] != 1:
         raise RuntimeError(KEY_TABLE_ERROR)
+
+    cursor.execute("""
+        SELECT column_name, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'alias_lookup_keys'
+    """)
+    columns = {}
+    for name, nullable in cursor.fetchall():
+        columns[name] = nullable
+    for name in (
+        "organization_id", "provider_id", "kek_id", "kek_version",
+        "wrapped_key", "operator_reference"
+    ):
+        if columns.get(name) != "NO":
+            raise RuntimeError(KEY_TABLE_ERROR)

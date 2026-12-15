@@ -21,17 +21,18 @@ from psycopg import sql
 
 from carelog.database import postgres_permissions as permissions
 from carelog.database.postgres_migrations import activation_verifier_contract as contract
+from carelog.database.postgres_migrations import documented_invitation_sql as documented
 
 # The matrix is defined once, in the contract (registered with v025).
 VERIFIER_ROLE = contract.VERIFIER_ROLE
 VERIFIER_CAPABILITY = "activation_verifier"
-REDEMPTION_FUNCTION = contract.REDEMPTION_FUNCTION
+REDEMPTION_FUNCTION = documented.signature(documented.REDEMPTION)
 LEGACY_COMPLETION = contract.LEGACY_COMPLETION
 LEGACY_ACCEPTANCE = contract.LEGACY_ACCEPTANCE
 INVITATION_SUMMARY_FUNCTION = contract.INVITATION_SUMMARY_FUNCTION
 PROCESS_READ_FUNCTION = contract.PROCESS_READ_FUNCTION
-VERIFIER_FUNCTIONS = contract.VERIFIER_FUNCTIONS
-ACTIVATION_FUNCTIONS = contract.ACTIVATION_FUNCTIONS
+VERIFIER_FUNCTIONS = documented.VERIFIER_FUNCTIONS
+ACTIVATION_FUNCTIONS = documented.ACTIVATION_FUNCTIONS
 
 
 def create_verifier_role(cursor, role_user=VERIFIER_ROLE):

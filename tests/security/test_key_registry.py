@@ -27,13 +27,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BUSINESS = km.KEY_PURPOSE_BUSINESS_FIELD
 MFA = km.KEY_PURPOSE_AUTHENTICATOR_SEED
 RECOVERY = km.KEY_PURPOSE_RECOVERY_CODE_DIGEST
+ALIAS = km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST
 PROVIDER_ID = "fake-kms"
 BUSINESS_KEK_ID = "business-kek"
 MFA_KEK_ID = "mfa-kek"
 RECOVERY_KEK_ID = "recovery-kek"
+ALIAS_KEK_ID = "alias-lookup-kek"
 QUARANTINE_BUSINESS_KEK_ID = "business-quarantine-kek"
 QUARANTINE_MFA_KEK_ID = "mfa-quarantine-kek"
 QUARANTINE_RECOVERY_KEK_ID = "recovery-quarantine-kek"
+QUARANTINE_ALIAS_KEK_ID = "alias-quarantine-kek"
 PROFILE = "kms-context-v1"
 SCOPE_ID = bytes(range(0xA0, 0xB0))
 
@@ -93,6 +96,8 @@ def entry_values(
             kek_id = MFA_KEK_ID
         elif key_purpose == RECOVERY:
             kek_id = RECOVERY_KEK_ID
+        elif key_purpose == ALIAS:
+            kek_id = ALIAS_KEK_ID
         else:
             kek_id = BUSINESS_KEK_ID
     if backend_reference is None:
@@ -127,6 +132,7 @@ def active_entries():
         make_entry(),
         make_entry(key_purpose=MFA),
         make_entry(key_purpose=RECOVERY),
+        make_entry(key_purpose=ALIAS),
     ]
 
 
@@ -137,7 +143,7 @@ def full_entries():
     main kek_id are all used by the other states.
     """
     entries = []
-    for key_purpose in [BUSINESS, MFA, RECOVERY]:
+    for key_purpose in [BUSINESS, MFA, RECOVERY, ALIAS]:
         entries.append(make_entry(key_purpose=key_purpose, kek_version=4))
         entries.append(
             make_entry(
@@ -159,6 +165,8 @@ def full_entries():
             quarantine_kek_id = QUARANTINE_MFA_KEK_ID
         if key_purpose == RECOVERY:
             quarantine_kek_id = QUARANTINE_RECOVERY_KEK_ID
+        if key_purpose == ALIAS:
+            quarantine_kek_id = QUARANTINE_ALIAS_KEK_ID
         entries.append(
             make_entry(
                 key_purpose=key_purpose,
@@ -292,7 +300,7 @@ def test_registry_with_one_active_entry_per_purpose_is_accepted(environment):
     registry = make_registry(active_entries(), environment)
 
     assert registry.environment == environment
-    assert len(registry.entries) == 3
+    assert len(registry.entries) == 4
 
 
 @pytest.mark.parametrize(
@@ -315,7 +323,7 @@ def test_production_registry_rejects_non_production_providers(provider_id):
 
     with pytest.raises(ValueError, match="not allowed in production"):
         make_registry(entries, "production")
-    assert len(make_registry(entries, "test").entries) == 4
+    assert len(make_registry(entries, "test").entries) == 5
 
 
 @pytest.mark.parametrize(
@@ -385,7 +393,7 @@ def test_registry_rejects_the_same_entry_twice():
         make_registry(entries)
 
 
-@pytest.mark.parametrize("key_purpose", [BUSINESS, MFA, RECOVERY])
+@pytest.mark.parametrize("key_purpose", [BUSINESS, MFA, RECOVERY, ALIAS])
 def test_registry_rejects_shared_backend_reference(key_purpose):
     entries = active_entries()
     entries.append(
@@ -418,7 +426,7 @@ def test_registry_rejects_kek_id_for_two_purposes(provider_id):
         make_registry(entries)
 
 
-@pytest.mark.parametrize("key_purpose", [BUSINESS, MFA, RECOVERY])
+@pytest.mark.parametrize("key_purpose", [BUSINESS, MFA, RECOVERY, ALIAS])
 def test_registry_rejects_two_active_entries(key_purpose):
     entries = active_entries()
     entries.append(make_entry(key_purpose=key_purpose, kek_version=5))
@@ -435,13 +443,14 @@ def test_registry_rejects_purpose_without_active_entry(key_state):
         make_entry(),
         make_entry(key_purpose=MFA, key_state=key_state),
         make_entry(key_purpose=RECOVERY),
+        make_entry(key_purpose=ALIAS),
     ]
 
     with pytest.raises(ValueError, match="exactly one active"):
         make_registry(entries)
 
 
-@pytest.mark.parametrize("key_purpose", [BUSINESS, MFA, RECOVERY])
+@pytest.mark.parametrize("key_purpose", [BUSINESS, MFA, RECOVERY, ALIAS])
 def test_registry_rejects_missing_purpose(key_purpose):
     with pytest.raises(ValueError, match="exactly one active"):
         make_registry([make_entry(key_purpose=key_purpose)])
@@ -466,13 +475,13 @@ def test_replaced_key_with_another_kek_id_may_have_a_higher_version():
         )
     )
 
-    assert len(make_registry(entries).entries) == 4
+    assert len(make_registry(entries).entries) == 5
 
 
 # Selection of the active entry
 
 
-@pytest.mark.parametrize("key_purpose", [BUSINESS, MFA, RECOVERY])
+@pytest.mark.parametrize("key_purpose", [BUSINESS, MFA, RECOVERY, ALIAS])
 def test_active_entry_is_selected_for_its_purpose(key_purpose):
     registry = make_registry()
 
@@ -719,7 +728,7 @@ def test_forced_second_active_entry_is_noticed_at_selection():
 def test_backend_reference_is_not_in_repr():
     entry = make_entry(backend_reference=CANARY_REFERENCE)
     registry = make_registry(
-        [entry, make_entry(key_purpose=MFA), make_entry(key_purpose=RECOVERY)]
+        [entry, make_entry(key_purpose=MFA), make_entry(key_purpose=RECOVERY), make_entry(key_purpose=ALIAS)]
     )
     policy = privileged.PrivilegedKeyPolicy(
         registry=registry, reencrypt_approved_entries=[entry]
@@ -891,7 +900,7 @@ OPERATIONS = [
     "*",
     "",
 ] + ADMINISTRATION_OPERATIONS
-PURPOSES = [BUSINESS, MFA, RECOVERY]
+PURPOSES = [BUSINESS, MFA, RECOVERY, ALIAS]
 STATES = ["active", "decrypt-only", "quarantined", "disabled", "destroyed"]
 
 # Every allowed combination is written out. All other combinations are denied.
@@ -905,6 +914,8 @@ EXPECTED_RUNTIME = [
     # The runtime may only unwrap the recovery code digest key (SEC-V1-04).
     ("mfa-runtime", "Decrypt", "recovery-code-digest", "active"),
     ("mfa-runtime", "Decrypt", "recovery-code-digest", "decrypt-only"),
+    ("alias-runtime", "Decrypt", "alias-lookup-digest", "active"),
+    ("alias-runtime", "Decrypt", "alias-lookup-digest", "decrypt-only"),
 ]
 EXPECTED_MAINTENANCE = [
     ("maintenance", "ReEncryptFrom", "business-field", "active"),
@@ -916,6 +927,9 @@ EXPECTED_MAINTENANCE = [
     ("maintenance", "ReEncryptFrom", "recovery-code-digest", "active"),
     ("maintenance", "ReEncryptFrom", "recovery-code-digest", "decrypt-only"),
     ("maintenance", "ReEncryptTo", "recovery-code-digest", "active"),
+    ("maintenance", "ReEncryptFrom", "alias-lookup-digest", "active"),
+    ("maintenance", "ReEncryptFrom", "alias-lookup-digest", "decrypt-only"),
+    ("maintenance", "ReEncryptTo", "alias-lookup-digest", "active"),
 ]
 
 
@@ -1085,7 +1099,7 @@ def test_runtime_module_exposes_no_privileged_capability():
         assert forbidden not in values
     assert not hasattr(kr, "PrivilegedKeyPolicy")
     for capability, operation, key_purpose in kr.RUNTIME_GRANTS:
-        assert capability in ["business-runtime", "mfa-runtime"]
+        assert capability in ["business-runtime", "mfa-runtime", "alias-runtime"]
         assert operation in ["GenerateDataKey", "Decrypt"]
 
 

@@ -30,6 +30,8 @@ from tests.lifecycle_attack_support import log_hits
 from tests.lifecycle_attack_support import response_hits
 
 FIXTURES = (app_database, http_env, runtime_roles, setting)
+DOCUMENTED_REDEEM = "carelog_definer.redeem_documented_invitation(bytea,text,text,bytea,integer,text,text,text,text)"
+DOCUMENTED_ACCEPT = "carelog_definer.accept_documented_invitation(bytea,integer,bytea,text,text,text,text)"
 REDEEM_SIGNATURE = "carelog_definer.redeem_invitation(bytea,text,text,bytea,integer)"
 COMPLETE_SIGNATURE = (
     "carelog_definer.complete_account_activation(bytea,bigint,bigint,integer,bytea[])"
@@ -117,13 +119,13 @@ def test_verifier_and_activation_logins_have_separate_execute_permissions(settin
             env.connect_activation,
             env.activation_role,
             env.verifier_role,
-            (False, False, False, False, False, False, True, True, True, False),
+            (False, False, False, False, False, False, False, True, True, False, False, True),
         ),
         (
             env.connect_verifier,
             env.verifier_role,
             env.activation_role,
-            (True, False, False, True, True, True, False, False, False, True),
+            (False, False, False, True, True, True, False, False, False, True, True, False),
         ),
     )
     for connect, role, peer, expected in logins:
@@ -131,6 +133,8 @@ def test_verifier_and_activation_logins_have_separate_execute_permissions(settin
             row = connection.execute(
                 """
                 SELECT current_user, session_user,
+                       has_function_privilege(current_user, %s, 'EXECUTE'),
+                       has_function_privilege(current_user, %s, 'EXECUTE'),
                        has_function_privilege(current_user, %s, 'EXECUTE'),
                        has_function_privilege(current_user, %s, 'EXECUTE'),
                        has_function_privilege(current_user, %s, 'EXECUTE'),
@@ -158,6 +162,8 @@ def test_verifier_and_activation_logins_have_separate_execute_permissions(settin
                     READ_ACCEPTANCE_SIGNATURE,
                     READ_SUMMARY_SIGNATURE,
                     READ_PROCESS_SIGNATURE,
+                    DOCUMENTED_REDEEM,
+                    DOCUMENTED_ACCEPT,
                 ),
             ).fetchone()
             assert row == (role, role, *expected, False, False, False, "0", "0")

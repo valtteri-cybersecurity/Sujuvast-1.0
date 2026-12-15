@@ -105,15 +105,35 @@ AuthenticatorId = Annotated[int, Field(ge=1, le=MAX_ID)]
 # REQUESTS
 
 
-class InvitationRedeemRequest(StrictRequest):
+class InvitationAcceptRequest(StrictRequest):
     invitation_token: TokenText = Field(repr=False)
-    display_name: str = Field(min_length=1, max_length=MAX_DISPLAY_NAME_LENGTH)
-    new_password: PasswordText = Field(repr=False)
+    # Optional only to preserve the existing HTTP shape while clients roll
+    # forward. The backend refuses redemption when these are absent.
+    acknowledgements: dict[str, str] | None = None
+
+    @field_validator("acknowledgements")
+    @classmethod
+    def check_acknowledgements(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value is None:
+            return value
+        document_types = ("terms_accepted", "privacy_acknowledged")
+        if set(value) != set(document_types):
+            raise ValueError("invalid document acknowledgements")
+        for document_type in document_types:
+            version_id = value.get(document_type)
+            if type(version_id) is not str or len(version_id) < 1 or len(version_id) > 200:
+                raise ValueError("invalid document acknowledgements")
+        return value
 
     @field_validator("invitation_token")
     @classmethod
     def check_token(cls, value: str) -> str:
         return check_token_text(value)
+
+
+class InvitationRedeemRequest(InvitationAcceptRequest):
+    display_name: str = Field(min_length=1, max_length=MAX_DISPLAY_NAME_LENGTH)
+    new_password: PasswordText = Field(repr=False)
 
 
 class ActivationCompleteRequest(StrictRequest):
@@ -214,15 +234,6 @@ class MfaReplacementConfirmRequest(StrictRequest):
         return check_totp_text(value)
 
 
-class InvitationAcceptRequest(StrictRequest):
-    invitation_token: TokenText = Field(repr=False)
-
-    @field_validator("invitation_token")
-    @classmethod
-    def check_token(cls, value: str) -> str:
-        return check_token_text(value)
-
-
 class InvitationInspectRequest(StrictRequest):
     # Only the emailed token: the lookup is a read of what it is for.
     invitation_token: TokenText = Field(repr=False)
@@ -275,6 +286,15 @@ class InvitationAcceptResponse(BaseModel):
     organization_id: int
 
 
+class AcceptedDocumentVersionResponse(BaseModel):
+    document_id: str
+    document_type: Literal["terms_accepted", "privacy_acknowledged"]
+    version: str
+    effective_at: datetime
+    content_sha256: str
+    immutable_reference: str
+
+
 class InvitationInspectResponse(BaseModel):
     # What the holder of an emailed token sees: no address, no id, no token.
     # organization_name and role are null for a bootstrap invitation (it has no
@@ -285,3 +305,4 @@ class InvitationInspectResponse(BaseModel):
     role: Literal["admin", "worker"] | None
     flow: Literal["new_account", "existing_account"]
     expires_at: datetime
+    accepted_documents: list[AcceptedDocumentVersionResponse] = Field(default_factory=list)

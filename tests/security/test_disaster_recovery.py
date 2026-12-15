@@ -184,6 +184,13 @@ def default_entries(provider_id=DEV_PROVIDER_ID):
             key_state="active",
             provider_id=provider_id,
         ),
+        make_entry(
+            kek_id="alias-lookup-kek",
+            kek_version=1,
+            key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+            key_state="active",
+            provider_id=provider_id,
+        ),
     )
 
 

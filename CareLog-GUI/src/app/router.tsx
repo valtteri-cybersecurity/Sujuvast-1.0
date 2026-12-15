@@ -21,10 +21,10 @@ import {
   previewServiceGateway,
   previewVisitCalendarGateway,
   previewVisitGateway,
-} from '../mocks/visitFixtures';
-import { previewAliasClientGateway } from '../mocks/aliasFixtures';
-import { previewHomeGateway } from '../mocks/homeData';
-import { previewReportGateway } from '../mocks/reportPreview';
+  previewAliasClientGateway,
+  previewHomeGateway,
+  previewReportGateway,
+} from './previewGateways';
 import { isBusinessPreviewEnabled } from './clientProfile';
 import { isBackendMode, isDevPreviewEnabled } from './env';
 import {

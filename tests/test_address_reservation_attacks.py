@@ -188,11 +188,10 @@ COPY_ATTACKS = (
 )
 
 # The SECURITY DEFINER functions that the activation role may call (not
-# trigger functions, which no role can call). Since v025 (F-R04, F-03) the
-# legacy accept_invitation and complete_account_activation are callable by no
-# runtime role, and redeem_invitation only by the activation verifier.
+# trigger functions, which no role can call). The legacy entry points
+# have no runtime grants after the documented invitation migration.
 ALLOWED_DEFINER_FUNCTIONS = [
-    "carelog_definer.accept_verified_invitation",
+    "carelog_definer.accept_documented_invitation",
     "carelog_definer.read_invitation_summary",
     "carelog_definer.read_verified_acceptance",
 ]
@@ -500,7 +499,7 @@ def test_only_the_three_definer_functions_are_callable_security_definer_function
 ):
     # A function that is not SECURITY DEFINER runs with the privileges of its
     # caller, so it can insert nothing. The role may call exactly its three
-    # v025 functions of carelog_definer (trigger functions cannot be called).
+    # v028 functions of carelog_definer (trigger functions cannot be called).
     lab = definer_lab
     cursor = lab.cursor
     role = lab.roles.name("activation")

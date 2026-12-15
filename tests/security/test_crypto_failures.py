@@ -1388,6 +1388,16 @@ def test_import_detector_finds_each_import_form(source):
 # code shape only through carelog.security.mfa_policy. Each entry is one exact
 # (file, name) pair, so a new use needs its own reviewed line.
 APPROVED_APPLICATION_LAYER_REFERENCES = [
+    # The repository requires the exact immutable event type. The Alias
+    # service receives only the protect/reveal facade, never a cipher.
+    (
+        "carelog/database/repositories/insert_acceptance_event.py",
+        "carelog.security.acceptance_events.AcceptanceEvent",
+    ),
+    (
+        "carelog/services/alias_clients.py",
+        "carelog.security.alias_nickname_protection.EnvelopeNicknameProtector",
+    ),
     # DSQL-LITE-02A: the application start installs the local security
     # runtime of development and test on request. The API keeps the parts
     # opaque: it names no key, provider or primitive, only the builder and its

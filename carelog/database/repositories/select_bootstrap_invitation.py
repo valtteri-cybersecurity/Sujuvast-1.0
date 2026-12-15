@@ -23,7 +23,7 @@ def select_bootstrap_invitation(
         SELECT i.id,
                i.email,
                i.expires_at,
-               i.expires_at <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+               i.expires_at <= (clock_timestamp() AT TIME ZONE 'UTC'),
                EXISTS (
                    SELECT 1
                    FROM invitation_revocations AS r

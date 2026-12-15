@@ -62,6 +62,40 @@ def test_the_token_format_equals_the_security_format():
     )
 
 
+def test_invitation_redeem_acceptance_metadata_is_strict_and_separate():
+    token = generate_token()
+    acknowledgements = {
+        "terms_accepted": "terms-test-v1",
+        "privacy_acknowledged": "privacy-test-v1",
+    }
+
+    request = schema.InvitationRedeemRequest(
+        invitation_token=token,
+        display_name="Name",
+        new_password=PASSWORD,
+        acknowledgements=acknowledgements,
+    )
+
+    assert request.acknowledgements == acknowledgements
+    with pytest.raises(ValidationError):
+        schema.InvitationRedeemRequest(
+            invitation_token=token,
+            display_name="Name",
+            new_password=PASSWORD,
+            acknowledgements={"terms_accepted": "terms-test-v1"},
+        )
+    with pytest.raises(ValidationError):
+        schema.InvitationRedeemRequest(
+            invitation_token=token,
+            display_name="Name",
+            new_password=PASSWORD,
+            acknowledgements={
+                "terms_accepted": "terms-test-v1",
+                "privacy_acknowledged": 1,
+            },
+        )
+
+
 def test_the_token_alphabet_is_the_alphabet_of_the_tokens():
     # The shape check of the schema is the one of the notification package, so
     # every character of that alphabet is accepted and no other one is

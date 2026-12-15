@@ -95,7 +95,11 @@ if [ "${AWS_EXECUTION_ENV:-}" = "CloudShell" ]; then CLOUDSHELL="yes"; fi
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'STOP: %s\n' "$*" >&2; exit 2; }
-result() { printf '%-11s %-8s %s\n' "$1" "$2" "$3"; }
+CHECK_FAILED=0
+result() {
+  case "$2" in FAIL|ERROR|SKIPPED|BLOCKED) CHECK_FAILED=1 ;; esac
+  printf '%-11s %-8s %s\n' "$1" "$2" "$3"
+}
 
 usage() {
   awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
@@ -160,6 +164,7 @@ bool_list() {
   # "invalid" for an empty, unknown or malformed value (fail-closed).
   local raw="${1// /}" item out="" separator=""
   local -a items=()
+  case "$1" in *$'\n'*|*$'\r'*) echo invalid; return 0 ;; esac
   if [ -z "${raw}" ]; then echo "invalid"; return 0; fi
   IFS='/' read -r -a items <<< "${raw}"
   for item in "${items[@]}"; do
@@ -179,9 +184,9 @@ tt01_verdict() {
   # answer ("t", "f", ... or "refused: <SQLSTATE>"). Both conditions are judged
   # apart; a refusal text never satisfies the membership condition.
   local set_refused="no" member_ok="no"
-  case "$1" in *ERROR*) set_refused="yes" ;; esac
+  case "$1" in "ERROR:  42501"|"ERROR:  42704") set_refused="yes" ;; esac
   if [ "$(bool_list "$2")" = "f" ]; then member_ok="yes"; fi
-  case "$2" in "refused: "*42704*) member_ok="yes" ;; esac
+  case "$2" in "refused: ERROR:  42704") member_ok="yes" ;; esac
   if [ "${set_refused}" = "yes" ] && [ "${member_ok}" = "yes" ]; then echo "PASS"; else echo "FAIL"; fi
 }
 
@@ -189,10 +194,10 @@ dg01_verdict() {
   # B-DG-01: each of the five inserts is judged on its own field.
   local status="PASS"
   if [ "$1" != "OK" ]; then status="RECORDED"; fi
-  case "$2" in *23505*) ;; *) status="RECORDED" ;; esac
-  case "$3" in *23514*) ;; *) status="RECORDED" ;; esac
-  case "$4" in *22023*) ;; *) status="RECORDED" ;; esac
-  case "$5" in *23514*) ;; *) status="RECORDED" ;; esac
+  case "$2" in "ERROR:  23505") ;; *) status="RECORDED" ;; esac
+  case "$3" in "ERROR:  23514") ;; *) status="RECORDED" ;; esac
+  case "$4" in "ERROR:  22023") ;; *) status="RECORDED" ;; esac
+  case "$5" in "ERROR:  23514") ;; *) status="RECORDED" ;; esac
   echo "${status}"
 }
 
@@ -244,19 +249,27 @@ need_tools() {
 # ---------------------------------------------------------------- TLS root
 
 ensure_root_cert() {
-  local fingerprint
-  case "${ROOT_CERT}" in /*) ;; *) fail "--root-cert must be an absolute path" ;; esac
-  mkdir -p "$(dirname "${ROOT_CERT}")"
-  if [ ! -f "${ROOT_CERT}" ]; then
-    curl -fsS --proto '=https' --tlsv1.2 --max-time 30 -o "${ROOT_CERT}.download" "${ROOT_CERT_URL}"
-    mv "${ROOT_CERT}.download" "${ROOT_CERT}"
+  local fingerprint download directory
+  case "${ROOT_CERT}" in *[!a-zA-Z0-9._/-]*) fail "unsafe certificate path" ;; /*) ;; *) fail "--root-cert must be an absolute path" ;; esac
+  directory="$(dirname "${ROOT_CERT}")"
+  mkdir -p "${directory}"
+  if [ "$(realpath -m "${ROOT_CERT}")" != "${ROOT_CERT}" ] || [ -L "${ROOT_CERT}" ]; then fail "unsafe certificate link"; fi
+  if [ ! -e "${ROOT_CERT}" ]; then
+    download="$(mktemp "${directory}/.root.XXXXXXXX")"
+    if ! curl -fsS --proto '=https' --tlsv1.2 --max-time 30 -o "${download}" "${ROOT_CERT_URL}" ||
+       ! ln -T "${download}" "${ROOT_CERT}"; then
+      rm -f "${download}"
+      fail "root certificate download failed"
+    fi
+    rm -f "${download}"
   fi
+  if [ ! -f "${ROOT_CERT}" ] || [ ! -O "${ROOT_CERT}" ]; then fail "unsafe certificate file"; fi
+  [ -z "$(find "${ROOT_CERT}" -perm /022 -print)" ] || fail "writable root certificate"
   fingerprint="$(openssl x509 -in "${ROOT_CERT}" -noout -fingerprint -sha256 | cut -d= -f2)"
   if [ "${fingerprint}" != "${ROOT_CERT_SHA256}" ]; then
-    rm -f "${ROOT_CERT}"
-    fail "the root certificate fingerprint does not match; the file was removed"
+    fail "the root certificate fingerprint does not match"
   fi
-  chmod 0644 "${ROOT_CERT}"
+  openssl x509 -in "${ROOT_CERT}" -outform PEM | cmp -s - "${ROOT_CERT}" || fail "unexpected certificate bundle"
 }
 
 cmd_root_cert() {
@@ -268,21 +281,20 @@ tls_checks() {
   # TLS of the PostgreSQL port: the chain must end in Amazon Root CA 1 and the
   # certificate must name the endpoint; a wrong name must be refused.
   local output
-  output="$(timeout 15 openssl s_client -starttls postgres -connect "${ENDPOINT}:5432" \
+  if ! output="$(timeout 15 openssl s_client -starttls postgres -connect "${ENDPOINT}:5432" \
     -servername "${ENDPOINT}" -verify_hostname "${ENDPOINT}" -CAfile "${ROOT_CERT}" \
-    -verify_return_error -brief </dev/null 2>&1 || true)"
-  if printf '%s\n' "${output}" | grep -q 'Verification: OK'; then
-    result "TLS-01" "PASS" "$(printf '%s\n' "${output}" | grep 'Protocol version' | head -1)"
-  else
-    result "TLS-01" "FAIL" "$(printf '%s\n' "${output}" | grep -i -E 'verify|error' | head -1)"
+    -verify_return_error -brief </dev/null 2>&1)" || ! grep -Fxq 'Verification: OK' <<< "${output}"; then
+    result TLS-01 FAIL "TLS verification failed"
     fail "TLS verification failed; nothing is sent to the server"
   fi
+  result TLS-01 PASS "$(grep 'Protocol version' <<< "${output}" | head -1)"
+  local status=0
   output="$(timeout 15 openssl s_client -starttls postgres -connect "${ENDPOINT}:5432" \
     -servername "${ENDPOINT}" -verify_hostname "wrong.${ENDPOINT}" -CAfile "${ROOT_CERT}" \
-    -verify_return_error -brief </dev/null 2>&1 || true)"
-  if printf '%s\n' "${output}" | grep -q 'Verification: OK'; then
-    result "TLS-HOST" "FAIL" "a wrong host name was accepted"
-    fail "host name verification does not work"
+    -verify_return_error -brief </dev/null 2>&1)" || status=$?
+  if [ "${status}" != 1 ] || ! grep -Fq 'num=62:hostname mismatch' <<< "${output}"; then
+    result TLS-HOST FAIL "host name mismatch not proved"
+    fail "inconclusive TLS negative control"
   fi
   result "TLS-HOST" "PASS" "a wrong host name is refused"
 }
@@ -356,13 +368,20 @@ run_sql() {
   PGPASSWORD="$2" psql "$(conninfo "$1")" "${PSQL_OPTIONS[@]}" -c "$3"
 }
 
+safe_sql_error() {
+  case "$1" in
+    "ERROR:  "[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]) printf '%s' "$1" ;;
+    *) printf 'unclassified failure' ;;
+  esac
+}
+
 try_sql() {
   # Like run_sql, but prints OK or the last line of the refusal (SQLSTATE).
   local output
   if output="$(PGPASSWORD="$2" psql "$(conninfo "$1")" "${PSQL_OPTIONS[@]}" -c "$3" 2>&1)"; then
     echo "OK"
   else
-    printf '%s\n' "${output}" | tail -1 | cut -c1-90
+    safe_sql_error "${output}"
   fi
 }
 
@@ -401,7 +420,7 @@ trail_ready() {
   # Prints the ARN of a suitable trail and returns 0, or returns 1.
   local arns arn logging
   arns="$(aws_admin cloudtrail describe-trails --no-include-shadow-trails \
-    --query 'trailList[?IsMultiRegionTrail].TrailARN' --output text)"
+    --query 'trailList[?IsMultiRegionTrail && LogFileValidationEnabled].TrailARN' --output text)"
   for arn in ${arns}; do
     logging="$(aws_admin cloudtrail get-trail-status --name "${arn}" --query IsLogging --output text)"
     if [ "${logging}" != "True" ]; then continue; fi
@@ -460,7 +479,7 @@ cmd_connect_check() {
   if printf '%s\n' "${output}" | grep -q -x '1'; then
     result "SQL-01" "PASS" "SELECT 1 as admin over verify-full"
   else
-    result "SQL-01" "FAIL" "$(printf '%s\n' "${output}" | tail -1 | cut -c1-90)"
+    result "SQL-01" "FAIL" "$(safe_sql_error "${output}")"
     exit 1
   fi
   result "TLS-INFO" "info" "$(printf '%s\n' "${output}" | grep -o 'SSL connection.*' | head -1)"
@@ -630,10 +649,14 @@ cmd_bootstrap_db() {
   # Agent C CT-02: the real columns of the mapping view, before they are used.
   result "CT-02a" "RECORDED" "$(run_sql admin "${admin_token}" "SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema = 'sys' AND table_name = 'iam_pg_role_mappings'")"
   # Agent C NI-01: is NOINHERIT accepted?
-  local ni_out ni_inherit
-  ni_out="$(try_sql admin "${admin_token}" "CREATE ROLE c_probe_ni WITH LOGIN NOINHERIT")"
-  ni_inherit="$(run_sql admin "${admin_token}" "SELECT rolinherit FROM pg_roles WHERE rolname = 'c_probe_ni'")"
-  run_sql admin "${admin_token}" "DROP ROLE IF EXISTS c_probe_ni" >/dev/null 2>&1 || true
+  local ni_out ni_inherit="" probe_role
+  probe_role="c_probe_ni_$(probe_suffix)"
+  ni_out="$(try_sql admin "${admin_token}" "CREATE ROLE ${probe_role} WITH LOGIN NOINHERIT")"
+  if [ "${ni_out}" = OK ]; then
+    ni_inherit="$(run_sql admin "${admin_token}" "SELECT rolinherit FROM pg_roles WHERE rolname = '${probe_role}'")"
+    run_sql admin "${admin_token}" "DROP ROLE ${probe_role}"
+    [ "$(run_sql admin "${admin_token}" "SELECT count(*) FROM pg_roles WHERE rolname = '${probe_role}'")" = 0 ] || fail "probe role cleanup failed"
+  fi
   if [ "${ni_out}" = "OK" ] && [ "$(bool_list "${ni_inherit}")" = "f" ]; then
     result "NI-01" "PASS" "NOINHERIT accepted, rolinherit=f"
   else
@@ -688,12 +711,12 @@ state_check_report() {
   # $1 admin token. Read-only catalog queries; prints the facts and returns 1
   # when the state differs from what bootstrap-db made.
   local token="$1" mappings owner privileges schema_create status=0
-  mappings="$(run_sql admin "${token}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE (pg_role_name = '${RUNTIME_DB_ROLE}' AND arn = '${RUNTIME_ROLE_ARN}') OR (pg_role_name = '${MIGRATOR_DB_ROLE}' AND arn = '${MIGRATOR_ROLE_ARN}')")"
+  mappings="$(run_sql admin "${token}" "SELECT count(*), count(*) FILTER (WHERE pg_role_name = '${RUNTIME_DB_ROLE}' AND arn = '${RUNTIME_ROLE_ARN}'), count(*) FILTER (WHERE pg_role_name = '${MIGRATOR_DB_ROLE}' AND arn = '${MIGRATOR_ROLE_ARN}') FROM sys.iam_pg_role_mappings WHERE (pg_role_name IN ('${RUNTIME_DB_ROLE}', '${MIGRATOR_DB_ROLE}') OR arn IN ('${RUNTIME_ROLE_ARN}', '${MIGRATOR_ROLE_ARN}'))")" || return 1
   owner="$(run_sql admin "${token}" "SELECT pg_get_userbyid(c.relowner) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '${SMOKE_SCHEMA}' AND c.relname = 'smoke_items'")"
   privileges="$(run_sql admin "${token}" "SELECT has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'SELECT') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'INSERT') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'UPDATE') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'DELETE') || '/' || has_table_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}.smoke_items', 'TRUNCATE')")"
   # Agent B: the migrator needs CREATE on the schema (live04 B-DDL, B-DG); the runtime never.
   schema_create="$(run_sql admin "${token}" "SELECT has_schema_privilege('${MIGRATOR_DB_ROLE}', '${SMOKE_SCHEMA}', 'CREATE') || '/' || has_schema_privilege('${RUNTIME_DB_ROLE}', '${SMOKE_SCHEMA}', 'CREATE')")"
-  if [ "${mappings}" = "2" ]; then result "STATE-MAP" "PASS" "both IAM mappings present"; else result "STATE-MAP" "FAIL" "${mappings} of 2 mappings"; status=1; fi
+  if [ "${mappings}" = "2|1|1" ]; then result "STATE-MAP" "PASS" "both IAM mappings present"; else result "STATE-MAP" "FAIL" "missing, duplicate or unexpected IAM mapping"; status=1; fi
   if [ "${owner}" = "${MIGRATOR_DB_ROLE}" ]; then result "STATE-OWNER" "PASS" "smoke_items owned by ${owner}"; else result "STATE-OWNER" "FAIL" "owner=${owner:-none}"; status=1; fi
   if [ "$(bool_list "${privileges}")" = "t/t/t/t/f" ]; then result "STATE-PRIV" "PASS" "runtime S/I/U/D/T=${privileges}"; else result "STATE-PRIV" "FAIL" "runtime S/I/U/D/T=${privileges} (expected t/t/t/t/f)"; status=1; fi
   if [ "$(bool_list "${schema_create}")" = "t/f" ]; then result "STATE-SCHEMA" "PASS" "CREATE on ${SMOKE_SCHEMA}: migrator/runtime=${schema_create}"; else result "STATE-SCHEMA" "FAIL" "CREATE on ${SMOKE_SCHEMA}: migrator/runtime=${schema_create} (expected t/f)"; status=1; fi
@@ -713,78 +736,81 @@ cmd_state_check() {
 }
 
 # ---------------------------------------------------------------- access checks
+probe_suffix() {
+  local value
+  value="$(cat /proc/sys/kernel/random/uuid)" || return 1
+  value="${value//-/}"
+  case "${value}" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#value}" = 32 ] || return 1
+  printf '%s' "${value}"
+}
+
+drop_fixture() {
+  run_sql "${MIGRATOR_DB_ROLE}" "$2" "DROP TABLE IF EXISTS $1" >/dev/null || return 1
+  [ "$(run_sql "${MIGRATOR_DB_ROLE}" "$2" "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='${SMOKE_SCHEMA}' AND c.relname='${1#*.}'")" = 0 ]
+}
+
+auth_refusal() {
+  local answer
+  if answer="$(PGPASSWORD="$3" psql "$(conninfo "$2")" "${PSQL_OPTIONS[@]}" -c "SELECT 1" 2>&1)"; then
+    result "$1" FAIL "unexpected authentication success"
+    return 1
+  fi
+  case "${answer}" in *$'\n'*) result "$1" FAIL "ambiguous refusal"; return 1 ;; esac
+  case "${answer}" in
+    *"FATAL:  28000"|*"FATAL:  28P01"|*"FATAL:  IAM authentication failed for user "*) result "$1" PASS "authentication refused" ;;
+    *) result "$1" FAIL "authentication refusal not proven"; return 1 ;;
+  esac
+}
+
 cmd_access_checks() {
   prepare_database_access
-  say "plan: IAM negative tests, a temporary REVOKE SELECT and a temporary AWS IAM REVOKE"
-  say "      of ${RUNTIME_DB_ROLE}; both are restored at the end (also on Ctrl-C)."
+  say "plan: authenticated controls and disposable table privilege checks only"
   need_apply
-
-  # ADMIN_TOKEN is global on purpose: the EXIT trap below still needs it.
   local runtime_token migrator_token wrong_token outcome
   runtime_token="$(make_token runtime user)"
   outcome="$(try_sql "${RUNTIME_DB_ROLE}" "${runtime_token}" "SELECT 1")"
   if [ "${outcome}" != "OK" ]; then fail "control: the runtime role cannot connect (${outcome})"; fi
   result "CTRL" "PASS" "runtime connects as ${RUNTIME_DB_ROLE}"
 
-  # The runtime role can sign an admin token locally, but IAM must refuse it.
-  wrong_token="$(make_token runtime admin)"
-  outcome="$(try_sql admin "${wrong_token}" "SELECT 1")"
-  if [ "${outcome}" = "OK" ]; then result "IAM-01" "FAIL" "runtime role connected as admin"; else result "IAM-01" "PASS" "runtime role cannot connect as admin"; fi
-  outcome="$(try_sql "${MIGRATOR_DB_ROLE}" "${runtime_token}" "SELECT 1")"
-  if [ "${outcome}" = "OK" ]; then result "IAM-02" "FAIL" "runtime role connected as ${MIGRATOR_DB_ROLE}"; else result "IAM-02" "PASS" "runtime role cannot use the migrator database role"; fi
   migrator_token="$(make_token migrator user)"
-  outcome="$(try_sql "${RUNTIME_DB_ROLE}" "${migrator_token}" "SELECT 1")"
-  if [ "${outcome}" = "OK" ]; then result "IAM-03" "FAIL" "migrator role connected as ${RUNTIME_DB_ROLE}"; else result "IAM-03" "PASS" "migrator role cannot use the runtime database role"; fi
-  outcome="$(try_sql "${RUNTIME_DB_ROLE}" "${runtime_token}X" "SELECT 1")"
-  if [ "${outcome}" = "OK" ]; then result "IAM-04" "FAIL" "a changed token was accepted"; else result "IAM-04" "PASS" "a changed token is refused"; fi
-  wrong_token=""
-  migrator_token=""
+  [ "$(run_sql "${MIGRATOR_DB_ROLE}" "${migrator_token}" "SELECT 1")" = 1 ] || fail "migrator control failed"
+  wrong_token="$(make_token runtime admin)"
+  auth_refusal IAM-01 admin "${wrong_token}"
+  auth_refusal IAM-02 "${MIGRATOR_DB_ROLE}" "${runtime_token}"
+  auth_refusal IAM-03 "${RUNTIME_DB_ROLE}" "${migrator_token}"
+  auth_refusal IAM-04 "${RUNTIME_DB_ROLE}" "${runtime_token}X"
 
   ADMIN_TOKEN="$(make_token owner admin)"
   # FIX-02: table privileges are granted and revoked by the table owner (the
   # migrator); the DSQL admin is not a superuser and gets 42501 on them.
   # Both tokens are global on purpose: the EXIT trap below still needs them.
   OWNER_TOKEN="$(make_token migrator user)"
-  if ! state_check_report "${ADMIN_TOKEN}"; then
+  local before
+  if ! before="$(state_check_report "${ADMIN_TOKEN}")"; then
+    say "${before}"
     fail "the state before the access checks differs from bootstrap-db: run bootstrap-db --apply"
   fi
+  PROBE_TABLE="${SMOKE_SCHEMA}.access_$(probe_suffix)"
+  run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "CREATE TABLE ${PROBE_TABLE} (id int PRIMARY KEY)"
+  # shellcheck disable=SC2317  # invoked by trap
   restore() {
-    local trap_status=$?
-    # Run once: an INT or TERM exit must not run the restore a second time.
+    local status=$?
     trap - EXIT INT TERM
-    run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "GRANT SELECT ON ${SMOKE_SCHEMA}.smoke_items TO ${RUNTIME_DB_ROLE}" >/dev/null 2>&1 || true
-    if [ "$(run_sql admin "${ADMIN_TOKEN}" "SELECT count(*) FROM sys.iam_pg_role_mappings WHERE pg_role_name = '${RUNTIME_DB_ROLE}'" 2>/dev/null || true)" = "0" ]; then
-      run_sql admin "${ADMIN_TOKEN}" "AWS IAM GRANT ${RUNTIME_DB_ROLE} TO '${RUNTIME_ROLE_ARN}'" >/dev/null 2>&1 || true
+    if ! drop_fixture "${PROBE_TABLE}" "${OWNER_TOKEN}" || ! state_check_report "${ADMIN_TOKEN}" >/dev/null; then
+      result RESTORE FAIL "cleanup or original state not proven"
+      exit 1
     fi
-    # The restore is proven, never assumed: a failed or unreadable check is reported.
-    if state_check_report "${ADMIN_TOKEN}" >/dev/null 2>&1; then
-      result "RESTORE" "PASS" "privileges and mappings are as bootstrap-db made them"
-    else
-      result "RESTORE" "FAIL" "not proven: run  state-check  and, if it fails, bootstrap-db --apply" >&2
-      trap_status=1
-    fi
-    exit "${trap_status}"
+    if [ "${status}" != 0 ] || [ "${CHECK_FAILED}" != 0 ]; then result RESTORE FAIL "access checks incomplete"; exit 1; fi
+    result RESTORE PASS "disposable table removed and original state verified"
   }
-  trap restore EXIT INT TERM
-
-  run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "REVOKE SELECT ON ${SMOKE_SCHEMA}.smoke_items FROM ${RUNTIME_DB_ROLE}"
-  outcome="$(try_sql "${RUNTIME_DB_ROLE}" "${runtime_token}" "SELECT count(*) FROM ${SMOKE_SCHEMA}.smoke_items")"
-  case "${outcome}" in
-    *42501*) result "REVOKE-01" "PASS" "SELECT refused after REVOKE (42501)" ;;
-    OK) result "REVOKE-01" "FAIL" "SELECT still allowed after REVOKE" ;;
-    *) result "REVOKE-01" "RECORDED" "${outcome}" ;;
-  esac
-  run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "GRANT SELECT ON ${SMOKE_SCHEMA}.smoke_items TO ${RUNTIME_DB_ROLE}"
-
-  run_sql admin "${ADMIN_TOKEN}" "AWS IAM REVOKE ${RUNTIME_DB_ROLE} FROM '${RUNTIME_ROLE_ARN}'"
-  runtime_token="$(make_token runtime user)"
-  outcome="$(try_sql "${RUNTIME_DB_ROLE}" "${runtime_token}" "SELECT 1")"
-  if [ "${outcome}" = "OK" ]; then result "REVOKE-02" "FAIL" "new connection allowed after AWS IAM REVOKE"; else result "REVOKE-02" "PASS" "new connection refused after AWS IAM REVOKE"; fi
-  run_sql admin "${ADMIN_TOKEN}" "AWS IAM GRANT ${RUNTIME_DB_ROLE} TO '${RUNTIME_ROLE_ARN}'"
-  runtime_token="$(make_token runtime user)"
-  outcome="$(try_sql "${RUNTIME_DB_ROLE}" "${runtime_token}" "SELECT 1")"
-  if [ "${outcome}" = "OK" ]; then result "RESTORED" "PASS" "runtime mapping restored"; else result "RESTORED" "FAIL" "${outcome}"; fi
-  say "Open-connection behaviour after a revoke is phase 0 evidence (RV probes); C-15 stays a BLOCKER."
+  trap restore EXIT
+  trap 'exit 1' INT TERM
+  run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "GRANT SELECT ON ${PROBE_TABLE} TO ${RUNTIME_DB_ROLE}"
+  [ "$(run_sql "${RUNTIME_DB_ROLE}" "${runtime_token}" "SELECT count(*) FROM ${PROBE_TABLE}")" = 0 ] || fail "missing SELECT control"
+  run_sql "${MIGRATOR_DB_ROLE}" "${OWNER_TOKEN}" "REVOKE SELECT ON ${PROBE_TABLE} FROM ${RUNTIME_DB_ROLE}"
+  expect_refused REVOKE-01 "${runtime_token}" "SELECT count(*) FROM ${PROBE_TABLE}"
+  say "IAM mapping revocation not tested. Requires isolated identities and separate approval."
   runtime_token=""
 }
 
@@ -796,9 +822,14 @@ expect_refused() {
   outcome="$(try_sql "${RUNTIME_DB_ROLE}" "$2" "$3")"
   case "${outcome}" in
     OK) result "$1" "FAIL" "the runtime role was allowed" ;;
-    *42501*) result "$1" "PASS" "42501" ;;
-    *) result "$1" "RECORDED" "refused: ${outcome}" ;;
+    "ERROR:  42501") result "$1" "PASS" "42501" ;;
+    *) result "$1" "FAIL" "privilege refusal not proven" ;;
   esac
+}
+
+clean_rows() {
+  run_sql "${RUNTIME_DB_ROLE}" "$1" "DELETE FROM ${SMOKE_SCHEMA}.smoke_items WHERE run_id = '$2'" >/dev/null || return 1
+  [ "$(run_sql "${RUNTIME_DB_ROLE}" "$1" "SELECT count(*) FROM ${SMOKE_SCHEMA}.smoke_items WHERE run_id = '$2'")" = 0 ]
 }
 
 cmd_smoke_sql() {
@@ -806,6 +837,7 @@ cmd_smoke_sql() {
   # smoke test (devtools/dsql_live_smoke.py) adds OCC and token checks where
   # Python 3.12 and the repository are available.
   prepare_database_access
+  need_apply
   local token run_id org_a org_b a1 a2 b1 out expired table
   table="${SMOKE_SCHEMA}.smoke_items"
   run_id="$(cat /proc/sys/kernel/random/uuid)"
@@ -813,10 +845,21 @@ cmd_smoke_sql() {
   org_b="$(cat /proc/sys/kernel/random/uuid)"
   SMOKE_TOKEN="$(make_token runtime user)"
   SMOKE_RUN_ID="${run_id}"
+  SMOKE_OWNER="$(make_token migrator user)"
+  SMOKE_FIXTURE="${SMOKE_SCHEMA}.denied_$(probe_suffix)"
+  run_sql "${MIGRATOR_DB_ROLE}" "${SMOKE_OWNER}" "CREATE TABLE ${SMOKE_FIXTURE} (id int PRIMARY KEY)"
+  # shellcheck disable=SC2317  # invoked by trap
   clean_smoke() {
-    run_sql "${RUNTIME_DB_ROLE}" "${SMOKE_TOKEN}" "DELETE FROM ${SMOKE_SCHEMA}.smoke_items WHERE run_id = '${SMOKE_RUN_ID}'" >/dev/null 2>&1 || true
+    local status=$? failed=0
+    trap - EXIT INT TERM
+    clean_rows "${SMOKE_TOKEN}" "${SMOKE_RUN_ID}" || failed=1
+    drop_fixture "${SMOKE_FIXTURE}" "${SMOKE_OWNER}" || failed=1
+    if [ "${failed}" != 0 ]; then result CLEAN-01 FAIL "cleanup not confirmed"; exit 1; fi
+    result CLEAN-01 PASS "run rows and disposable table absent"
+    exit "${status}"
   }
-  trap clean_smoke EXIT INT TERM
+  trap clean_smoke EXIT
+  trap 'exit 1' INT TERM
   token="${SMOKE_TOKEN}"
 
   out="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "SELECT current_user")"
@@ -846,58 +889,41 @@ cmd_smoke_sql() {
 
   # OCC: two writers on one row. The first session keeps its transaction open
   # while the second commits; DSQL must refuse the later commit with 40001.
-  local occ_dir occ_pid first_out second_out version
-  occ_dir="$(mktemp -d)"
-  {
-    printf 'BEGIN;\n'
-    printf "UPDATE %s SET version = version + 1 WHERE id = '%s' AND organization_id = '%s' AND version = 2;\n" "${table}" "${a1}" "${org_a}"
-    sleep 4
-    printf 'COMMIT;\n'
-  } | PGPASSWORD="${token}" psql "$(conninfo "${RUNTIME_DB_ROLE}")" "${PSQL_OPTIONS[@]}" >"${occ_dir}/first" 2>&1 &
-  occ_pid=$!
-  sleep 1
-  second_out="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${table} SET version = version + 1 WHERE id = '${a1}' AND organization_id = '${org_a}' AND version = 2")"
-  wait "${occ_pid}" || true
-  first_out="$(tail -1 "${occ_dir}/first" | cut -c1-90)"
-  rm -rf "${occ_dir}"
-  case "${first_out}" in
-    *40001*)
-      if [ "${second_out}" = "OK" ]; then
-        result "OCC-01" "PASS" "the later commit got 40001"
-      else
-        result "OCC-01" "FAIL" "second writer: ${second_out}"
-      fi
-      ;;
-    *) result "OCC-01" "FAIL" "first writer: ${first_out:-committed}; second: ${second_out}" ;;
+  local version
+  out="$(race "${RUNTIME_DB_ROLE}" "${token}" \
+    "BEGIN; UPDATE ${table} SET version=version+1 WHERE id='${a1}' AND version=2 RETURNING version;" \
+    "BEGIN; UPDATE ${table} SET version=version+1 WHERE id='${a1}' AND version=2 RETURNING version; COMMIT; \\echo fast-committed" \
+    "COMMIT;")"
+  case "${out}" in
+    *slow-commit*40001*fast=*fast-committed*) result OCC-01 PASS "later commit refused" ;;
+    *) fail "conflict not proven" ;;
   esac
   # The retry reads the row again and repeats the guarded update once.
   version="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "SELECT version FROM ${table} WHERE id = '${a1}'")"
   out="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${table} SET version = version + 1 WHERE id = '${a1}' AND organization_id = '${org_a}' AND version = ${version} RETURNING version")"
-  if [ "${out}" = "$((version + 1))" ]; then result "OCC-02" "PASS" "retry applied once"; else result "OCC-02" "FAIL" "retry version=${out}"; fi
+  if [ "${version}" = 3 ] && [ "${out}" = 4 ]; then result "OCC-02" "PASS" "retry applied once"; else result "OCC-02" "FAIL" "retry version=${out}"; fi
 
   out="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "INSERT INTO ${table} (run_id, organization_id, label) VALUES ('${run_id}', '${org_a}', '')")"
-  case "${out}" in *23514*) result "CONS-01" "PASS" "23514" ;; *) result "CONS-01" "FAIL" "${out}" ;; esac
+  case "${out}" in "ERROR:  23514") result "CONS-01" "PASS" "23514" ;; *) result "CONS-01" "FAIL" "${out}" ;; esac
 
-  expect_refused "PRIV-01" "${token}" "CREATE TABLE ${SMOKE_SCHEMA}.smoke_forbidden (id integer)"
-  expect_refused "PRIV-02" "${token}" "CREATE TABLE public.smoke_forbidden (id integer)"
-  expect_refused "PRIV-03" "${token}" "CREATE SCHEMA smoke_forbidden"
-  expect_refused "PRIV-04" "${token}" "DROP TABLE ${table}"
-  expect_refused "PRIV-05" "${token}" "ALTER TABLE ${table} ADD COLUMN forbidden integer"
-  expect_refused "PRIV-06" "${token}" "TRUNCATE ${table}"
-  expect_refused "PRIV-07" "${token}" "GRANT SELECT ON ${table} TO PUBLIC"
-  expect_refused "PRIV-08" "${token}" "SET ROLE ${MIGRATOR_DB_ROLE}"
-  expect_refused "PRIV-09" "${token}" "SET ROLE admin"
-  expect_refused "PRIV-10" "${token}" "AWS IAM GRANT ${RUNTIME_DB_ROLE} TO 'arn:aws:iam::000000000000:role/smoke-forbidden'"
-
-  # A token that expired must be refused by the server.
-  expired="$(make_token runtime user 1)"
-  sleep 5
-  out="$(try_sql "${RUNTIME_DB_ROLE}" "${expired}" "SELECT 1")"
+  # No destructive operation targets the shared fixture or any IAM mapping.
+  expect_refused PRIV-05 "${token}" "ALTER TABLE ${SMOKE_FIXTURE} ADD COLUMN forbidden integer"
+  expect_refused PRIV-06 "${token}" "TRUNCATE ${SMOKE_FIXTURE}"
+  expect_refused PRIV-07 "${token}" "GRANT SELECT ON ${SMOKE_FIXTURE} TO ${RUNTIME_DB_ROLE}"
+  expect_refused PRIV-04 "${token}" "DROP TABLE ${SMOKE_FIXTURE}"
+  expect_refused PRIV-08 "${token}" "SET ROLE ${MIGRATOR_DB_ROLE}"
+  expect_refused PRIV-09 "${token}" "SET ROLE admin"
+  out="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "SELECT has_schema_privilege('${SMOKE_SCHEMA}', 'CREATE') OR has_schema_privilege('public', 'CREATE') OR has_database_privilege(current_database(), 'CREATE')")"
+  [ "${out}" = f ] || fail "unexpected CREATE privilege"
+  result PRIV-CREATE PASS "no schema or database CREATE"
+  expired="$(make_token runtime user 15)"
+  [ "$(run_sql "${RUNTIME_DB_ROLE}" "${expired}" "SELECT 1")" = 1 ] || fail "initial token control"
+  sleep 20
+  auth_refusal TOKEN-01 "${RUNTIME_DB_ROLE}" "${expired}"
+  token="$(make_token runtime user)"
+  [ "$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "SELECT 1")" = 1 ] || fail "fresh token control"
   expired=""
-  if [ "${out}" = "OK" ]; then result "TOKEN-01" "FAIL" "an expired token was accepted"; else result "TOKEN-01" "PASS" "an expired token is refused"; fi
-
-  clean_smoke
-  result "CLEAN-01" "PASS" "rows of run ${run_id} removed"
+  say "Fixture scope only. Application isolation not established."
 }
 
 # ---------------------------------------------------------------- DSQL-LIVE-04 probes
@@ -911,18 +937,26 @@ session_sql() {
 }
 
 race() {
-  # $1 user, $2 token, $3 SQL of the slow session before its pause, $4 SQL of
-  # the fast session, $5 SQL of the slow session after the pause. The fast
-  # session commits while the slow one is open. Prints "slow=<output> fast=<output>".
-  local dir pid fast
-  dir="$(mktemp -d)"
-  { printf '%s\n' "$3"; sleep 4; printf '%s\n' "$5"; } | session_sql "$1" "$2" >"${dir}/slow" &
-  pid=$!
-  sleep 1
-  fast="$(printf '%s\n' "$4" | session_sql "$1" "$2")"
-  wait "${pid}" || true
-  printf 'slow=%s fast=%s' "$(cat "${dir}/slow")" "${fast}"
-  rm -rf "${dir}"
+  # Start the second transaction only after the first server acknowledged
+  # all statements before COMMIT. Never infer readiness from elapsed time.
+  local fast line pid input output ready=no transcript=""
+  coproc SLOW { PGPASSWORD="$2" timeout 60s stdbuf -oL psql "$(conninfo "$1")" "${PSQL_OPTIONS[@]}" 2>&1; }
+  pid="${SLOW_PID}"
+  exec {input}>&"${SLOW[1]}" {output}<&"${SLOW[0]}"
+  printf '%s\n' "$3" '\echo ready' >&"${input}"
+  while read -r -t 25 line <&"${output}"; do
+    if [ "${line}" = ready ]; then ready=yes; break; fi
+  done
+  if [ "${ready}" != yes ]; then exec {input}>&-; return 1; fi
+  fast="$(printf '%s\n' "$4" | PGPASSWORD="$2" timeout 25s psql "$(conninfo "$1")" "${PSQL_OPTIONS[@]}" 2>&1)" || { exec {input}>&-; return 1; }
+  printf '%s\n' "$5" >&"${input}"
+  exec {input}>&-
+  while read -r -t 25 line <&"${output}"; do
+    case "${line}" in *"ERROR:  40001") transcript=40001 ;; esac
+  done
+  exec {output}<&-
+  if wait "${pid}"; then transcript=committed; fi
+  case "${fast}" in *fast-committed) printf 'slow=slow-commit %s fast=fast-committed' "${transcript}" ;; *) return 1 ;; esac
 }
 
 cmd_live04_probes() {
@@ -940,19 +974,27 @@ cmd_live04_probes() {
   PROBE_RUNTIME_TOKEN="$(make_token runtime user)"
   PROBE_MIGRATOR_TOKEN="$(make_token migrator user)"
   PROBE_RUN_ID="${run_id}"
+  PROBE_SUFFIX="$(probe_suffix)"
+  # shellcheck disable=SC2317  # invoked by trap
   clean_probes() {
-    run_sql "${RUNTIME_DB_ROLE}" "${PROBE_RUNTIME_TOKEN}" "DELETE FROM ${SMOKE_SCHEMA}.smoke_items WHERE run_id = '${PROBE_RUN_ID}'" >/dev/null 2>&1 || true
-    run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe2" >/dev/null 2>&1 || true
-    run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_probe" >/dev/null 2>&1 || true
-    run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.b_digest" >/dev/null 2>&1 || true
+    local status=$? failed=0 object
+    trap - EXIT INT TERM
+    clean_rows "${PROBE_RUNTIME_TOKEN}" "${PROBE_RUN_ID}" || failed=1
+    for object in c_colpriv c_slots c_child c_parent b_probe2 b_probe b_digest; do
+      drop_fixture "${SMOKE_SCHEMA}.${object}_${PROBE_SUFFIX}" "${PROBE_MIGRATOR_TOKEN}" || failed=1
+    done
+    if [ "${failed}" != 0 ]; then result CLEAN-04 FAIL "probe cleanup not verified"; exit 1; fi
+    result CLEAN-04 PASS "disposable relations and run rows absent"
+    exit "${status}"
   }
-  trap clean_probes EXIT INT TERM
+  trap clean_probes EXIT
+  trap 'exit 1' INT TERM
   token="${PROBE_RUNTIME_TOKEN}"
 
   # B-CONN-01: the backend's connection options.
   out="$(PGPASSWORD="${token}" psql "$(conninfo "${RUNTIME_DB_ROLE}") ssl_min_protocol_version=TLSv1.2 keepalives=1 options='-c timezone=UTC'" \
     -X -q -A -t -v VERBOSITY=sqlstate -c 'SHOW timezone' -c 'SHOW ssl' 2>&1 | tr '\n' '|' | cut -c1-120)"
-  if [ "${out}" = "UTC|on|" ]; then result "B-CONN-01" "PASS" "${out}"; else result "B-CONN-01" "RECORDED" "${out}"; fi
+  if [ "${out}" = "UTC|on|" ]; then result B-CONN-01 PASS "${out}"; else result B-CONN-01 FAIL "unexpected session settings"; fi
 
   # B-TO-01: transaction-local timeouts (data for agent C's decision tree).
   result "TO-01a" "RECORDED" "$(printf '%s\n' "BEGIN;" "SELECT set_config('statement_timeout', '100ms', true);" \
@@ -965,7 +1007,7 @@ cmd_live04_probes() {
     "\\echo insert" "INSERT INTO ${table} (run_id, organization_id, label) VALUES ('${run_id}', '${org}', 'f8');" \
     "ROLLBACK;" | session_sql "${RUNTIME_DB_ROLE}" "${token}")"
   case "${out}" in
-    *insert*25006*) result "B-F8-01a" "PASS" "${out}" ;;
+    "t|insert|ERROR:  25006|") result "B-F8-01a" "PASS" "${out}" ;;
     *) result "B-F8-01a" "FAIL" "${out}" ;;
   esac
   result "B-F8-01b" "RECORDED" "$(printf '%s\n' "BEGIN;" "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;" \
@@ -990,34 +1032,40 @@ cmd_live04_probes() {
   # B-DDL-01: driver primitives, as the migrator.
   local mtoken job
   mtoken="${PROBE_MIGRATOR_TOKEN}"
-  result "B-DDL-01a" "RECORDED" "$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.b_probe (id int PRIMARY KEY, v text)")"
-  result "B-DDL-01b" "RECORDED" "repeat: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.b_probe (id int PRIMARY KEY, v text)")"
-  result "B-DDL-01c" "RECORDED" "$(printf '%s\n' "BEGIN;" "CREATE TABLE ${SMOKE_SCHEMA}.b_probe2 (id int);" \
-    "\\echo insert" "INSERT INTO ${SMOKE_SCHEMA}.b_probe VALUES (1, 'x');" "ROLLBACK;" | session_sql "${MIGRATOR_DB_ROLE}" "${mtoken}")"
-  job="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE UNIQUE INDEX ASYNC b_probe_v ON ${SMOKE_SCHEMA}.b_probe (v)" 2>&1 | tail -1 | cut -c1-90)"
+  result "B-DDL-01a" "RECORDED" "$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.b_probe_${PROBE_SUFFIX} (id int PRIMARY KEY, v text)")"
+  result "B-DDL-01b" "RECORDED" "repeat: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.b_probe_${PROBE_SUFFIX} (id int PRIMARY KEY, v text)")"
+  result "B-DDL-01c" "RECORDED" "$(printf '%s\n' "BEGIN;" "CREATE TABLE ${SMOKE_SCHEMA}.b_probe2_${PROBE_SUFFIX} (id int);" \
+    "\\echo insert" "INSERT INTO ${SMOKE_SCHEMA}.b_probe_${PROBE_SUFFIX} VALUES (1, 'x');" "ROLLBACK;" | session_sql "${MIGRATOR_DB_ROLE}" "${mtoken}")"
+  job="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE UNIQUE INDEX ASYNC b_probe_v_${PROBE_SUFFIX} ON ${SMOKE_SCHEMA}.b_probe_${PROBE_SUFFIX} (v)" 2>&1 | tail -1 | cut -c1-90)"
+  case "${job}" in ""|*[!0-9a-zA-Z_-]*) fail "invalid job identifier" ;; esac
   result "B-DDL-01d" "RECORDED" "job_id=${job}"
   local ddl_wait ddl_valid
   ddl_wait="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT sys.wait_for_job('${job}')")"
-  ddl_valid="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_probe_v'")"
+  ddl_valid="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_probe_v_${PROBE_SUFFIX}'")"
   # Agent B: the return type is proven, not assumed (the job is already done).
   out="wait_for_job=${ddl_wait} type=$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT pg_typeof(sys.wait_for_job('${job}'))::text") valid=${ddl_valid}"
   if [ "$(bool_list "${ddl_wait}")/$(bool_list "${ddl_valid}")" = "t/t" ]; then
     result "B-DDL-01e" "PASS" "${out}"
   else
-    result "B-DDL-01e" "RECORDED" "${out}"
+    result "B-DDL-01e" "FAIL" "${out}"
   fi
-  result "B-DDL-01f" "RECORDED" "drop index: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_probe_v"); drop table: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.b_probe")"
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_probe_v_${PROBE_SUFFIX}" >/dev/null
+  drop_fixture "${SMOKE_SCHEMA}.b_probe_${PROBE_SUFFIX}" "${mtoken}" || fail "fixture cleanup failed"
+  result B-DDL-01f PASS "probe removed"
 
   # B-DG-01: digest columns with CHECK constraints that use encode/decode.
   local dg_table dg_create dg_job dg_out dg_ok dg_dup dg_upper dg_bad dg_mix
-  dg_table="${SMOKE_SCHEMA}.b_digest"
+  dg_table="${SMOKE_SCHEMA}.b_digest_${PROBE_SUFFIX}"
   dg_create="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${dg_table} (id int PRIMARY KEY, d bytea NOT NULL, d_hex text NOT NULL, CHECK (char_length(d_hex) = 64 AND encode(decode(d_hex, 'hex'), 'hex') = d_hex), CHECK (d_hex = encode(d, 'hex')))")"
-  result "B-DG-01a" "RECORDED" "create with CHECK encode/decode: ${dg_create}"
+  [ "${dg_create}" = OK ] || fail "digest constraint creation failed"
   if [ "${dg_create}" = "OK" ]; then
-    dg_job="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE UNIQUE INDEX ASYNC b_digest_hex ON ${dg_table} (d_hex)" 2>&1 | tail -1 | cut -c1-90)"
+    dg_job="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE UNIQUE INDEX ASYNC b_digest_hex_${PROBE_SUFFIX} ON ${dg_table} (d_hex)" 2>&1 | tail -1 | cut -c1-90)"
+    case "${dg_job}" in ""|*[!0-9a-zA-Z_-]*) fail "invalid job identifier" ;; esac
     dg_out="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT sys.wait_for_job('${dg_job}')")"
-    dg_out="${dg_out} valid=$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_digest_hex'")"
-    result "B-DG-01b" "RECORDED" "job_id=${dg_job} wait=${dg_out}"
+    [ "$(bool_list "${dg_out}")" = t ] || fail "digest index job failed"
+    dg_out="$(try_sql_value_as "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'b_digest_hex_${PROBE_SUFFIX}'")"
+    [ "$(bool_list "${dg_out}")" = t ] || fail "digest index invalid"
+    result "B-DG-01b" "PASS" "digest index ready"
     dg_ok="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 1, d, encode(d, 'hex') FROM (SELECT decode(md5('a') || md5('b'), 'hex') AS d) s")"
     dg_dup="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 2, d, encode(d, 'hex') FROM (SELECT decode(md5('a') || md5('b'), 'hex') AS d) s")"
     dg_upper="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 3, d, upper(encode(d, 'hex')) FROM (SELECT decode(md5('c') || md5('d'), 'hex') AS d) s")"
@@ -1025,16 +1073,20 @@ cmd_live04_probes() {
     dg_mix="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${dg_table} SELECT 5, decode(md5('e') || md5('f'), 'hex'), encode(decode(md5('g') || md5('h'), 'hex'), 'hex')")"
     result "B-DG-01" "$(dg01_verdict "${dg_ok}" "${dg_dup}" "${dg_upper}" "${dg_bad}" "${dg_mix}")" \
       "valid=${dg_ok}; duplicate=${dg_dup}; upper=${dg_upper}; bad hex=${dg_bad}; mismatch=${dg_mix}"
-    result "B-DG-01c" "RECORDED" "drop index: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_digest_hex"); drop table: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${dg_table}")"
+    run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP INDEX ${SMOKE_SCHEMA}.b_digest_hex_${PROBE_SUFFIX}" >/dev/null
+  drop_fixture "${SMOKE_SCHEMA}.b_digest_${PROBE_SUFFIX}" "${mtoken}" || fail "fixture cleanup failed"
+  result B-DG-01c PASS "probe removed"
   fi
 
   # B-OCC-03: two inserts of one primary key; where and how does the loser fail?
   id="$(cat /proc/sys/kernel/random/uuid)"
-  result "B-OCC-03" "RECORDED" "$(race "${RUNTIME_DB_ROLE}" "${token}" \
+  out="$(race "${RUNTIME_DB_ROLE}" "${token}" \
     "BEGIN; INSERT INTO ${table} (id, run_id, organization_id, label) VALUES ('${id}', '${run_id}', '${org}', 'occ3-slow'); \\echo slow-inserted" \
     "BEGIN; INSERT INTO ${table} (id, run_id, organization_id, label) VALUES ('${id}', '${run_id}', '${org}', 'occ3-fast'); COMMIT; \\echo fast-committed" \
     "\\echo slow-commit
 COMMIT;")"
+  [ -n "${out}" ] || fail "missing primary-key race outcome"
+  result "B-OCC-03" "RECORDED" "${out}"
 
   # B-OCC-04: SELECT FOR UPDATE in two sessions; the later commit must get 40001.
   id="$(run_sql "${RUNTIME_DB_ROLE}" "${token}" "INSERT INTO ${table} (run_id, organization_id, label) VALUES ('${run_id}', '${org}', 'occ4') RETURNING id")"
@@ -1045,19 +1097,10 @@ COMMIT;")"
 COMMIT;")"
   case "${out}" in
     *slow-commit*40001*fast=*fast-committed*) result "B-OCC-04" "PASS" "${out}" ;;
-    *) result "B-OCC-04" "RECORDED" "${out}" ;;
+    *) result "B-OCC-04" "FAIL" "${out}" ;;
   esac
 
   # ---- agent C's list (contract chapter 7.4)
-  clean_c_probes() {
-    local probe_table
-    clean_probes
-    for probe_table in c_colpriv c_slots c_child c_parent; do
-      run_sql "${MIGRATOR_DB_ROLE}" "${PROBE_MIGRATOR_TOKEN}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.${probe_table}" >/dev/null 2>&1 || true
-    done
-  }
-  trap clean_c_probes EXIT INT TERM
-
   # CT-01: catalog sources of the L6 validator, as the runtime role.
   result "CT-01a" "RECORDED" "$(try_sql_value "${token}" "SELECT c.relname || ':' || c.relkind || ':' || c.relowner::regrole FROM pg_class c WHERE c.oid = '${table}'::regclass")"
   result "CT-01b" "RECORDED" "S/I/U/D/T/R: $(try_sql_value "${token}" "SELECT has_table_privilege('${table}', 'SELECT') || '/' || has_table_privilege('${table}', 'INSERT') || '/' || has_table_privilege('${table}', 'UPDATE') || '/' || has_table_privilege('${table}', 'DELETE') || '/' || has_table_privilege('${table}', 'TRUNCATE') || '/' || has_table_privilege('${table}', 'REFERENCES')")"
@@ -1081,38 +1124,39 @@ COMMIT;")"
   result "SQL-F" "RECORDED" "FOR UPDATE SKIP LOCKED: $(try_sql_value "${token}" "SELECT count(*) FROM (SELECT id FROM ${table} WHERE run_id = '${run_id}' FOR UPDATE SKIP LOCKED) s")"
 
   # PRIV-X: no truncate, no role switch.
-  expect_refused "PRIV-X1" "${token}" "TRUNCATE ${table}"
+
   expect_refused "PRIV-X2" "${token}" "SELECT set_config('role', '${MIGRATOR_DB_ROLE}', false)"
   expect_refused "PRIV-X3" "${token}" "SET SESSION AUTHORIZATION ${MIGRATOR_DB_ROLE}"
 
   # CP-01: column privileges (F34, C-16).
   local cp_grant cp_a cp_b cp_has
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_colpriv (id int PRIMARY KEY, a text, b text)" >/dev/null
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_colpriv VALUES (1, 'a', 'b')" >/dev/null
-  cp_grant="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "GRANT SELECT, UPDATE (a) ON ${SMOKE_SCHEMA}.c_colpriv TO ${RUNTIME_DB_ROLE}")"
-  cp_a="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${SMOKE_SCHEMA}.c_colpriv SET a = 'a2' WHERE id = 1")"
-  cp_b="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${SMOKE_SCHEMA}.c_colpriv SET b = 'b2' WHERE id = 1")"
-  cp_has="$(try_sql_value "${token}" "SELECT has_column_privilege('${SMOKE_SCHEMA}.c_colpriv', 'b', 'UPDATE')")"
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.c_colpriv" >/dev/null 2>&1 || true
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_colpriv_${PROBE_SUFFIX} (id int PRIMARY KEY, a text, b text)" >/dev/null
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_colpriv_${PROBE_SUFFIX} VALUES (1, 'a', 'b')" >/dev/null
+  expect_refused "PRIV-X1" "${token}" "TRUNCATE ${SMOKE_SCHEMA}.c_colpriv_${PROBE_SUFFIX}"
+  cp_grant="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "GRANT SELECT, UPDATE (a) ON ${SMOKE_SCHEMA}.c_colpriv_${PROBE_SUFFIX} TO ${RUNTIME_DB_ROLE}")"
+  cp_a="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${SMOKE_SCHEMA}.c_colpriv_${PROBE_SUFFIX} SET a = 'a2' WHERE id = 1")"
+  cp_b="$(try_sql "${RUNTIME_DB_ROLE}" "${token}" "UPDATE ${SMOKE_SCHEMA}.c_colpriv_${PROBE_SUFFIX} SET b = 'b2' WHERE id = 1")"
+  cp_has="$(try_sql_value "${token}" "SELECT has_column_privilege('${SMOKE_SCHEMA}.c_colpriv_${PROBE_SUFFIX}', 'b', 'UPDATE')")"
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.c_colpriv_${PROBE_SUFFIX}" >/dev/null
   case "${cp_grant}|${cp_a}|${cp_b}|$(bool_list "${cp_has}")" in
-    "OK|OK|"*42501*"|f") result "CP-01" "PASS" "column limit holds: a allowed, b 42501" ;;
+    "OK|OK|ERROR:  42501|f") result "CP-01" "PASS" "column limit holds: a allowed, b 42501" ;;
     *) result "CP-01" "FAIL" "grant=${cp_grant}; a=${cp_a}; b=${cp_b}; has b=${cp_has}" ;;
   esac
 
   # T-CON-04: two sessions take the same free slot; exactly one may commit.
   local lease_a lease_b out_slots leases
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_slots (pool text, slot_number int, lease_id uuid, expires_at timestamptz, PRIMARY KEY (pool, slot_number))" >/dev/null
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_slots VALUES ('p', 1, NULL, NULL), ('p', 2, NULL, NULL)" >/dev/null
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "GRANT SELECT, UPDATE ON ${SMOKE_SCHEMA}.c_slots TO ${RUNTIME_DB_ROLE}" >/dev/null
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX} (pool text, slot_number int, lease_id uuid, expires_at timestamptz, PRIMARY KEY (pool, slot_number))" >/dev/null
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX} VALUES ('p', 1, NULL, NULL), ('p', 2, NULL, NULL)" >/dev/null
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "GRANT SELECT, UPDATE ON ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX} TO ${RUNTIME_DB_ROLE}" >/dev/null
   lease_a="$(cat /proc/sys/kernel/random/uuid)"
   lease_b="$(cat /proc/sys/kernel/random/uuid)"
   out_slots="$(race "${RUNTIME_DB_ROLE}" "${token}" \
-    "BEGIN; SELECT slot_number FROM ${SMOKE_SCHEMA}.c_slots WHERE pool = 'p' AND (lease_id IS NULL OR expires_at < now()) ORDER BY slot_number LIMIT 1; UPDATE ${SMOKE_SCHEMA}.c_slots SET lease_id = '${lease_a}', expires_at = now() + interval '1 minute' WHERE pool = 'p' AND slot_number = 1 AND (lease_id IS NULL OR expires_at < now());" \
-    "BEGIN; SELECT slot_number FROM ${SMOKE_SCHEMA}.c_slots WHERE pool = 'p' AND (lease_id IS NULL OR expires_at < now()) ORDER BY slot_number LIMIT 1; UPDATE ${SMOKE_SCHEMA}.c_slots SET lease_id = '${lease_b}', expires_at = now() + interval '1 minute' WHERE pool = 'p' AND slot_number = 1 AND (lease_id IS NULL OR expires_at < now()); COMMIT; \\echo fast-committed" \
+    "BEGIN; SELECT slot_number FROM ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX} WHERE pool = 'p' AND (lease_id IS NULL OR expires_at < now()) ORDER BY slot_number LIMIT 1; UPDATE ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX} SET lease_id = '${lease_a}', expires_at = now() + interval '1 minute' WHERE pool = 'p' AND slot_number = 1 AND (lease_id IS NULL OR expires_at < now());" \
+    "BEGIN; SELECT slot_number FROM ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX} WHERE pool = 'p' AND (lease_id IS NULL OR expires_at < now()) ORDER BY slot_number LIMIT 1; UPDATE ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX} SET lease_id = '${lease_b}', expires_at = now() + interval '1 minute' WHERE pool = 'p' AND slot_number = 1 AND (lease_id IS NULL OR expires_at < now()); COMMIT; \\echo fast-committed" \
     "\\echo slow-commit
 COMMIT;")"
-  leases="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT count(*) FROM ${SMOKE_SCHEMA}.c_slots WHERE lease_id IS NOT NULL")"
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.c_slots" >/dev/null 2>&1 || true
+  leases="$(run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "SELECT count(*) FROM ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX} WHERE lease_id IS NOT NULL")"
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE ${SMOKE_SCHEMA}.c_slots_${PROBE_SUFFIX}" >/dev/null
   case "${out_slots}" in
     *slow-commit*40001*fast=*fast-committed*)
       if [ "${leases}" = "1" ]; then result "T-CON-04" "PASS" "one lease; ${out_slots}"; else result "T-CON-04" "FAIL" "leases=${leases}"; fi
@@ -1122,17 +1166,17 @@ COMMIT;")"
 
   # T-LIM-01 (last): does an ON DELETE CASCADE count against the row limit? (F36)
   local fk
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_parent (id int PRIMARY KEY)" >/dev/null
-  fk="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_child (id int PRIMARY KEY, parent_id int REFERENCES ${SMOKE_SCHEMA}.c_parent (id) ON DELETE CASCADE)")"
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_parent_${PROBE_SUFFIX} (id int PRIMARY KEY)" >/dev/null
+  fk="$(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "CREATE TABLE IF NOT EXISTS ${SMOKE_SCHEMA}.c_child_${PROBE_SUFFIX} (id int PRIMARY KEY, parent_id int REFERENCES ${SMOKE_SCHEMA}.c_parent_${PROBE_SUFFIX} (id) ON DELETE CASCADE)")"
   if [ "${fk}" = "OK" ]; then
-    run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_parent VALUES (1)" >/dev/null
-    result "T-LIM-01a" "RECORDED" "2999 children: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_child SELECT g, 1 FROM generate_series(1, 2999) g")"
-    result "T-LIM-01" "RECORDED" "DELETE parent: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DELETE FROM ${SMOKE_SCHEMA}.c_parent WHERE id = 1") (54000 = cascade counted)"
+    run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_parent_${PROBE_SUFFIX} VALUES (1)" >/dev/null
+    result "T-LIM-01a" "RECORDED" "2999 children: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "INSERT INTO ${SMOKE_SCHEMA}.c_child_${PROBE_SUFFIX} SELECT g, 1 FROM generate_series(1, 2999) g")"
+    result "T-LIM-01" "RECORDED" "DELETE parent: $(try_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DELETE FROM ${SMOKE_SCHEMA}.c_parent_${PROBE_SUFFIX} WHERE id = 1") (54000 = cascade counted)"
   else
     result "T-LIM-01" "RECORDED" "foreign key refused: ${fk}; cascade not applicable"
   fi
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.c_child" >/dev/null 2>&1 || true
-  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.c_parent" >/dev/null 2>&1 || true
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.c_child_${PROBE_SUFFIX}" >/dev/null
+  run_sql "${MIGRATOR_DB_ROLE}" "${mtoken}" "DROP TABLE IF EXISTS ${SMOKE_SCHEMA}.c_parent_${PROBE_SUFFIX}" >/dev/null
 }
 
 try_sql_value() {
@@ -1145,7 +1189,7 @@ try_sql_value_as() {
   if output="$(PGPASSWORD="$2" psql "$(conninfo "$1")" "${PSQL_OPTIONS[@]}" -c "$3" 2>&1)"; then
     printf '%s\n' "${output}" | tr '\n' ' ' | cut -c1-200
   else
-    printf 'refused: %s\n' "$(printf '%s\n' "${output}" | tail -1 | cut -c1-90)"
+    printf 'refused: %s\n' "$(safe_sql_error "${output}")"
   fi
 }
 
@@ -1474,19 +1518,19 @@ cmd_dpu_window() {
 
 cmd_dev_suite() {
   check_cluster_id
-  say "plan: connect-check, bootstrap-iam, bootstrap-db, access-checks, smoke-sql and live04-probes"
+  say "plan: connect-check, state-check, access-checks, smoke-sql and live04-probes; no bootstrap"
   say "      on ${ENDPOINT}, each as its own process; results (no secret) to \$HOME."
   say "      Every step is idempotent; bootstrap needs a CloudTrail trail (R1)."
   need_apply
   local log step started extra=() failures recorded passes
-  log="${HOME}/sujuvast-dsql-results-$(date -u +%Y%m%dT%H%M%SZ).txt"
+  log="$(mktemp "${HOME}/sujuvast-dsql-results-XXXXXXXX.txt")"
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [ "${CLOUDSHELL}" = "yes" ]; then extra+=(--cloudshell); fi
   # E4: passed on only when the owner gave it; never a default.
   if [ "${AUDIT_MODE}" = "event-history" ]; then extra+=(--event-history-only); fi
   # --from access-checks: resume after a verified state; connect-check and the
   # read-only state-check always run first, so no gate is skipped.
-  local steps=(connect-check bootstrap-iam bootstrap-db access-checks smoke-sql live04-probes)
+  local steps=(connect-check state-check access-checks smoke-sql live04-probes)
   case "${FROM_STEP}" in
     '') ;;
     access-checks) steps=(connect-check state-check access-checks smoke-sql live04-probes) ;;
@@ -1506,7 +1550,11 @@ cmd_dev_suite() {
   say "== summary: PASS=${passes} FAIL=${failures} RECORDED=${recorded}" | tee -a "${log}"
   say "window ${started} .. $(date -u +%Y-%m-%dT%H:%M:%SZ) UTC; results in ${log}" | tee -a "${log}"
   say "In 15 minutes: bash dsql_dev.sh after-run --cluster-id ${CLUSTER_ID} --since ${started} | tee -a ${log}"
-  if [ "${failures}" != "0" ]; then exit 1; fi
+  [ "${failures}" = 0 ] || exit 1
+  for step in TRAIL TCP-5432 TLS-01 TLS-HOST SQL-01 STATE-MAP STATE-OWNER STATE-PRIV STATE-SCHEMA CTRL IAM-01 IAM-02 IAM-03 IAM-04 REVOKE-01 RESTORE CONN-01 CRUD-01 CRUD-02 CRUD-03 ORG-01 ORG-02 OCC-01 OCC-02 CONS-01 PRIV-CREATE PRIV-04 PRIV-05 PRIV-06 PRIV-07 PRIV-08 PRIV-09 TOKEN-01 CLEAN-01 B-CONN-01 B-F8-01a B-CLK-01 B-DDL-01e B-DDL-01f B-DG-01b B-DG-01 B-DG-01c TT-01 B-OCC-04 PRIV-X1 CP-01 T-CON-04 CLEAN-04; do
+    [ "$(awk -v key="${step}" '$1==key && $2=="PASS"{n++} END{print n+0}' "${log}")" = 1 ] || fail "missing or duplicate check: ${step}"
+  done
+  say "Diagnostic suite only. No application GO. Review all recorded observations."
 }
 
 # ---------------------------------------------------------------- after-run
@@ -1580,7 +1628,6 @@ cmd_rollback() {
     done
     migrator_token=""
   fi
-  run_sql admin "${admin_token}" "DROP ROLE IF EXISTS c_probe_ni"
   run_sql admin "${admin_token}" "DROP SCHEMA IF EXISTS ${SMOKE_SCHEMA}"
   for role in "${RUNTIME_DB_ROLE}" "${MIGRATOR_DB_ROLE}"; do
     if [ "${role}" = "${RUNTIME_DB_ROLE}" ]; then arn="${RUNTIME_ROLE_ARN}"; else arn="${MIGRATOR_ROLE_ARN}"; fi
@@ -1634,9 +1681,19 @@ cmd_create_trail() {
   need_apply
   WORK_DIR="$(mktemp -d)"
   trap remove_work_dir EXIT
-  if ! aws_admin s3api head-bucket --bucket "${bucket}" >/dev/null 2>&1; then
-    aws_admin s3api create-bucket --bucket "${bucket}" --create-bucket-configuration "LocationConstraint=${REGION}" >/dev/null
-  fi
+  local trails buckets
+  trails="$(aws_admin cloudtrail list-trails --query "length(Trails[?Name=='${trail}'])" --output text)" || fail "trail inventory unavailable"
+  buckets="$(aws_admin s3api list-buckets --query "length(Buckets[?Name=='${bucket}'])" --output text)" || fail "bucket inventory unavailable"
+  case "${trails}:${buckets}" in
+    0:0) ;;
+    1:1)
+      [ "$(aws_admin cloudtrail get-trail --name "${trail}" --query 'Trail.[S3BucketName,IsMultiRegionTrail,LogFileValidationEnabled]' --output text)" = "${bucket}"$'\tTrue\tTrue' ] || fail "existing trail requires manual review"
+      [ "$(aws_admin cloudtrail get-trail-status --name "${trail}" --query IsLogging --output text)" = True ] || fail "existing trail stopped"
+      result TRAIL info "already exists; no settings changed; delivery and integrity need verification"
+      return ;;
+    *) fail "partial or ambiguous deployment; no settings changed" ;;
+  esac
+  aws_admin s3api create-bucket --bucket "${bucket}" --create-bucket-configuration "LocationConstraint=${REGION}" >/dev/null
   aws_admin s3api put-public-access-block --bucket "${bucket}" --public-access-block-configuration \
     BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
   aws_admin s3api put-bucket-encryption --bucket "${bucket}" --server-side-encryption-configuration \
@@ -1661,12 +1718,11 @@ cmd_create_trail() {
 }
 POLICY
   aws_admin s3api put-bucket-policy --bucket "${bucket}" --policy "file://${WORK_DIR}/bucket-policy.json"
-  if ! aws_admin cloudtrail get-trail --name "${trail}" >/dev/null 2>&1; then
-    aws_admin cloudtrail create-trail --name "${trail}" --s3-bucket-name "${bucket}" \
+  aws_admin cloudtrail create-trail --name "${trail}" --s3-bucket-name "${bucket}" \
       --is-multi-region-trail --enable-log-file-validation --tags-list "Key=project,Value=sujuvast" >/dev/null
-  fi
   aws_admin cloudtrail start-logging --name "${trail}"
-  result "TRAIL" "PASS" "$(aws_admin cloudtrail get-trail-status --name "${trail}" --query IsLogging --output text) logging to ${bucket}"
+  [ "$(aws_admin cloudtrail get-trail-status --name "${trail}" --query IsLogging --output text)" = True ] || fail "logging unverified"
+  result TRAIL PASS "logging enabled; delivery and integrity need verification"
 }
 
 # ---------------------------------------------------------------- network
@@ -1730,3 +1786,5 @@ case "${COMMAND}" in
   root-cert) cmd_root_cert ;;
   *) usage ;;
 esac
+
+exit "${CHECK_FAILED}"

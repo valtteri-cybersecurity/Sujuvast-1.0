@@ -78,6 +78,9 @@ from carelog.services.organizations import validate_industry
 from carelog.services.organizations import validate_organization_name
 
 PLATFORM_PERMISSION_PROVISIONING = "organization-provisioning"
+PLATFORM_PERMISSION_STANDALONE_PROVISIONING = (
+    "standalone-organization-provisioning"
+)
 
 ACCESS_DENIED = "Platform access denied"
 COLLABORATOR_ERROR = "invalid provisioning service collaborator"
@@ -200,9 +203,16 @@ def _provision_in_transaction(
         raise PlatformAccessDeniedError(ACCESS_DENIED)
 
     # 2. The platform permission, read after the fence in a new statement.
-    if not select_platform_authorization(
+    has_bootstrap_permission = select_platform_authorization(
         cursor, founder_id, context.session_id, PLATFORM_PERMISSION_PROVISIONING
-    ):
+    )
+    has_standalone_permission = select_platform_authorization(
+        cursor,
+        founder_id,
+        context.session_id,
+        PLATFORM_PERMISSION_STANDALONE_PROVISIONING,
+    )
+    if not has_bootstrap_permission and not has_standalone_permission:
         raise PlatformAccessDeniedError(ACCESS_DENIED)
 
     # The policy end of the session again, on a clock read after the fence

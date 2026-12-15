@@ -169,7 +169,7 @@ def check_operator_identity(caller_arn, approved_role, approved_account):
         raise DsqlAdminRefusedError(IDENTITY_ERROR)
 
     parts = caller_arn.split(":")
-    if len(parts) != 6 or parts[0] != "arn" or parts[2] != "sts":
+    if len(parts) != 6 or parts[:4] != ["arn", "aws", "sts", ""]:
         raise DsqlAdminRefusedError(IDENTITY_ERROR)
     if parts[4] != approved_account:
         raise DsqlAdminRefusedError(IDENTITY_ERROR)
