@@ -612,6 +612,11 @@ TIME_USES = {
     REPO + "update_expense.py": {
         "update_expense_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
     },
+    # RECEIPT-02: one module constant of the database clock, written into
+    # updated_at, deleted_at and stored_at of receipt rows. No decision reads it.
+    REPO + "receipts.py": {
+        "<module>": [("current_timestamp", 1, "STAMP", "updated_at, deleted_at, stored_at " + R_STAMP_DB)],
+    },
     REPO + "update_service.py": {
         "update_service_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
     },
@@ -874,6 +879,7 @@ TIME_USES = {
     },
     SEC + "postgres_rate_limit_store.py": {
         "PostgresRateLimitStore._reserve_in_transaction": [("to_database_time", 3, "RATE_WINDOW", "window ends and lease times of the rate limiter, from the limiter request")],
+        "PostgresRateLimitStore._reserve_counters_in_transaction": [("to_database_time", 1, "RATE_WINDOW", "window ends of the counters-only receipt limits (R7), from the limiter request")],
         "PostgresRateLimitMaintenance.purge_expired": [
             ("read_clock", 1, "CLEANUP", "retention cut of the purge"),
             ("to_database_time", 1, "CLEANUP", "retention cut of the purge"),
@@ -914,6 +920,10 @@ TIME_USES = {
         "context_has_expired": [("_now", 1, "DECISION_APP_IN_BODY", "context expiry judged by the caller after its fences")],
         "_session_is_current": [("_now", 1, "DECISION_APP_IN_BODY", "context expiry judged after the fences, next to the database state of the same statement")],
         "_now": [("datetime.now", 1, "PASS_THROUGH", "the application clock of the authorization")],
+    },
+    SVC + "receipts.py": {
+        "sweep_receipt_files": [("datetime.now", 1, "CLEANUP", "age cut of the sweep of unfinished receipt uploads; no access or session decision")],
+        "sweep_orphan_objects": [("datetime.now", 1, "CLEANUP", "age cut of the sweep of receipt objects without a row; no access or session decision")],
     },
     SVC + "expenses.py": {
         "validate_expense_date": [("datetime.now", 1, "BUSINESS", "business date check")],

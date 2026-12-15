@@ -9,3 +9,5 @@ export const previewVisitGateway = undefined as never;
 export const previewAliasClientGateway = undefined as never;
 export const previewHomeGateway = undefined as never;
 export const previewReportGateway = undefined as never;
+
+export const previewReceiptGateway = undefined as never;

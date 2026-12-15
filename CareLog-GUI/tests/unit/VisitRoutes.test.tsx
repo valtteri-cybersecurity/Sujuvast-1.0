@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReceiptGateway } from '../../src/features/receipts/receiptGateway';
 import { VisitPage } from '../../src/features/visits/VisitPage';
 import { VisitGatewayError } from '../../src/features/visits/visitGateway';
 import type { PlaceBook, VisitGateway } from '../../src/features/visits/visitGateway';
@@ -101,16 +102,29 @@ function createGateway(overrides: Partial<VisitGateway> = {}): VisitGateway {
 
 const notify = vi.fn();
 
-function renderPage(gateway: VisitGateway) {
+function renderPage(gateway: VisitGateway, receiptGateway?: ReceiptGateway) {
   render(
     <MemoryRouter>
       <Routes>
         <Route element={<Outlet context={{ notify }} />}>
-          <Route path="/" element={<VisitPage gateway={gateway} />} />
+          <Route path="/" element={<VisitPage gateway={gateway} receiptGateway={receiptGateway} />} />
         </Route>
       </Routes>
     </MemoryRouter>,
   );
+}
+
+function createReceiptGateway(overrides: Partial<ReceiptGateway> = {}): ReceiptGateway {
+  return {
+    isPreview: false,
+    protectedFieldsEnabled: false,
+    loadReceipts: vi.fn(),
+    loadClientOptions: vi.fn().mockResolvedValue([]),
+    createReceipt: vi.fn().mockResolvedValue({ id: 900 }),
+    uploadFile: vi.fn().mockResolvedValue(undefined),
+    deleteReceipt: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  };
 }
 
 async function chooseMode(user: User, name: string) {
@@ -185,6 +199,12 @@ function createPlaceBook(names: string[]): PlaceBook {
       return null;
     },
   };
+}
+
+async function addVisitReceipt(user: User, amount: string) {
+  await user.click(screen.getByRole('button', { name: 'Lisää kuitti' }));
+  await user.type(screen.getByLabelText('Summa (€)'), amount);
+  await user.click(screen.getByRole('button', { name: 'Lisää kuitti käynnille' }));
 }
 
 async function openCompletion(user: User) {
@@ -574,16 +594,15 @@ describe('manual route of the completion', () => {
 });
 
 describe('additional options of the completion', () => {
-  it('has the receipt in both flows, the extra costs only by hand, and no route controls', async () => {
+  it('has the receipts in both flows, the extra costs only by hand, and no route controls', async () => {
     const user = userEvent.setup();
-    renderPage(createGateway({ loadClientRoutes: vi.fn().mockResolvedValue([homeRoute]) }));
+    renderPage(createGateway({ loadClientRoutes: vi.fn().mockResolvedValue([homeRoute]) }), createReceiptGateway());
     await user.click(await openCompletion(user));
     await chooseManualRoute(user);
     await openOptions(user);
 
     const panel = within(completionOptions());
-    expect(panel.getByText('Kuvaa kuitti')).toBeVisible();
-    expect(panel.getByText('Liitä tiedosto')).toBeVisible();
+    expect(panel.getByRole('button', { name: 'Lisää kuitti' })).toBeVisible();
     expect(panel.queryByLabelText('Lisäkulu 1: summa euroina')).not.toBeInTheDocument();
     expect(panel.queryByLabelText('Kirjaa matka')).not.toBeInTheDocument();
     expect(panel.queryByLabelText('Reitti')).not.toBeInTheDocument();
@@ -593,14 +612,13 @@ describe('additional options of the completion', () => {
     await user.click(screen.getByLabelText('Täytä manuaalisesti'));
 
     const manualPanel = within(completionOptions());
-    expect(manualPanel.getByText('Kuvaa kuitti')).toBeVisible();
-    expect(manualPanel.getByText('Liitä tiedosto')).toBeVisible();
+    expect(manualPanel.getByRole('button', { name: 'Lisää kuitti' })).toBeVisible();
     expect(manualPanel.getByLabelText('Lisäkulu 1: summa euroina')).toBeVisible();
     expect(manualPanel.queryByLabelText('Reitti')).not.toBeInTheDocument();
     expect(manualPanel.queryByLabelText('Kirjaa matka')).not.toBeInTheDocument();
   });
 
-  it('forgets the receipt when the flow changes and says that the receipt of a visit by hand was not saved', async () => {
+  it('forgets the receipts when the flow changes and saves those of a visit by hand after it', async () => {
     const user = userEvent.setup();
     const gateway = createGateway({
       loadOptions: vi.fn().mockResolvedValue({
@@ -611,16 +629,16 @@ describe('additional options of the completion', () => {
         services: options.services,
       }),
     });
-    renderPage(gateway);
+    const receiptGateway = createReceiptGateway();
+    renderPage(gateway, receiptGateway);
     await user.click(await openCompletion(user));
     await openOptions(user);
-    const receipt = new File(['x'], 'kuitti.jpg', { type: 'image/jpeg' });
-    await user.upload(screen.getByLabelText('Kuvaa kuitti'), receipt);
-    expect(screen.getByText('kuitti.jpg')).toBeInTheDocument();
+    await addVisitReceipt(user, '3,00');
+    expect(screen.getByRole('list', { name: 'Käynnin kuitit' })).toHaveTextContent('3,00');
 
     await user.click(screen.getByLabelText('Täytä manuaalisesti'));
-    expect(screen.queryByText('kuitti.jpg')).not.toBeInTheDocument();
-    await user.upload(screen.getByLabelText('Liitä tiedosto'), receipt);
+    expect(screen.queryByRole('list', { name: 'Käynnin kuitit' })).not.toBeInTheDocument();
+    await addVisitReceipt(user, '8,10');
     await user.selectOptions(screen.getByLabelText('Asiakas'), '5');
     await typeTime(user, 'Alkamisaika', '0900');
     await typeTime(user, 'Päättymisaika', '1000');
@@ -628,8 +646,11 @@ describe('additional options of the completion', () => {
 
     await screen.findByRole('heading', { name: 'Käynti merkitty toteutuneeksi' });
     expect(gateway.createCompletedVisit).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(vi.mocked(gateway.createCompletedVisit).mock.calls)).not.toContain('kuitti');
-    expect(screen.getByRole('status')).toHaveTextContent('Kuittia ei tallennettu');
+    expect(JSON.stringify(vi.mocked(gateway.createCompletedVisit).mock.calls)).not.toContain('8.10');
+    const created = await vi.mocked(gateway.createCompletedVisit).mock.results[0].value;
+    expect(receiptGateway.createReceipt).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(receiptGateway.createReceipt).mock.calls[0][1]).toMatchObject({ amount: '8.10', visit_id: created.id });
+    expect(screen.getByRole('status')).toHaveTextContent('Kuitti tallennettu.');
   });
 });
 
@@ -717,9 +738,10 @@ describe('fixed completion defects', () => {
 
   it('forgets a receipt error when another visit is chosen', async () => {
     const user = userEvent.setup();
-    renderPage(createGateway());
+    renderPage(createGateway(), createReceiptGateway({ protectedFieldsEnabled: true }));
     await user.click(await openCompletion(user));
     await user.click(screen.getByRole('button', { name: 'Lisävalinnat' }));
+    await user.click(screen.getByRole('button', { name: 'Lisää kuitti' }));
     const tooLarge = new File(['x'], 'iso.jpg', { type: 'image/jpeg' });
     Object.defineProperty(tooLarge, 'size', { value: 10 * 1024 * 1024 + 1 });
     await user.upload(screen.getByLabelText('Kuvaa kuitti'), tooLarge);
@@ -913,7 +935,8 @@ describe('completion filled by hand', () => {
       loadOptions: vi.fn().mockResolvedValue(manualOptions),
       loadPlannedVisits: vi.fn().mockResolvedValue([]),
     });
-    renderPage(gateway);
+    const receiptGateway = createReceiptGateway();
+    renderPage(gateway, receiptGateway);
     await openManual(user);
     // A note written before any client is chosen stays with the first client, without a notice.
     await user.type(screen.getByLabelText('Muistiinpanot'), 'Kirjoitettu ensin');
@@ -922,11 +945,11 @@ describe('completion filled by hand', () => {
     expect(screen.queryByText(/tyhjennettiin/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Lisävalinnat' }));
-    await user.upload(screen.getByLabelText('Liitä tiedosto'), new File(['x'], 'kuitti.jpg', { type: 'image/jpeg' }));
-    expect(screen.getByText('kuitti.jpg')).toBeInTheDocument();
+    await addVisitReceipt(user, '2,00');
+    expect(screen.getByRole('list', { name: 'Käynnin kuitit' })).toHaveTextContent('2,00');
     await user.selectOptions(screen.getByLabelText('Asiakas'), '6');
     expect(screen.getByLabelText('Muistiinpanot')).toHaveValue('');
-    expect(screen.queryByText('kuitti.jpg')).not.toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Käynnin kuitit' })).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Edellisen käynnin muistiinpano ja kuitti tyhjennettiin.');
 
     await user.selectOptions(screen.getByLabelText('Palvelu'), '2');
@@ -942,6 +965,8 @@ describe('completion filled by hand', () => {
       price: '40.00',
     });
     expect(JSON.stringify(vi.mocked(gateway.createCompletedVisit).mock.calls)).not.toContain('Kirjoitettu ensin');
+    // The receipt of the previous client was never sent
+    expect(receiptGateway.createReceipt).not.toHaveBeenCalled();
   });
 
   it('says so when Täytä manuaalisesti empties a note', async () => {

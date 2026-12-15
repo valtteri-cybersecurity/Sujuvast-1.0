@@ -77,7 +77,7 @@ export function createEmptyCompletionDraft(now: Date): CompletionDraft {
     endInstant: '',
     endEdited: false,
     note: '',
-    receiptName: '',
+    receipts: [],
     route: createEmptyRouteSelection(),
     tripConfirmed: true,
     manual: false,

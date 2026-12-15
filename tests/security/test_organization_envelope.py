@@ -285,9 +285,31 @@ def test_version_2_approves_the_organization_fields_and_the_nickname_only():
     expected.discard(aad.USER_PROFILE_DISPLAY_NAME)
     expected.discard(aad.AUTHENTICATOR_TOTP_SEED)
     expected.add(aad.CLIENT_NICKNAME)
+    # Receipt storage (RECEIPT-SEC-01): version 2 only
+    expected.add(aad.EXPENSE_RECEIPT_DETAILS)
+    expected.add(aad.EXPENSE_ATTACHMENT_CONTENT)
 
     assert aad.APPROVED_FIELDS_V2 == expected
-    assert len(aad.APPROVED_FIELDS_V2) == 15
+    assert len(aad.APPROVED_FIELDS_V2) == 17
+
+
+@pytest.mark.parametrize("field", [aad.EXPENSE_RECEIPT_DETAILS, aad.EXPENSE_ATTACHMENT_CONTENT])
+def test_receipt_fields_are_refused_by_version_1_before_any_key_call(field):
+    provider = RecordingProvider()
+
+    assert field not in aad.APPROVED_FIELDS
+    with pytest.raises(ValueError) as raised:
+        env.seal_field(
+            provider,
+            scope_id=SCOPE_ID,
+            field=field,
+            record_id=RECORD_ID,
+            revision=REVISION,
+            plaintext=PLAINTEXT,
+        )
+
+    assert str(raised.value) == aad.FIELD_VALUE_ERROR
+    assert provider.create_contexts == []
 
 
 def test_the_nickname_is_refused_by_version_1_before_any_key_call():
@@ -1348,9 +1370,11 @@ def test_only_the_known_modules_use_seal_field():
 
 # The modules that may call seal_organization_field (version 2). Every new
 # caller is a new way to write version 2 data and needs a review.
+# RECEIPT-02: the receipt protection facade checks its write gate.
 SEAL_ORGANIZATION_FIELD_CALLERS = (
     "carelog/security/alias_nickname_protection.py",
     "carelog/security/envelope_reseal.py",
+    "carelog/security/receipt_protection.py",
 )
 
 

@@ -9,6 +9,7 @@ import { PublicHomePage } from '../features/public/PublicHomePage';
 import { PublicIntroPage } from '../features/public/PublicIntroPage';
 import { PublicPrivacyPage } from '../features/public/PublicPrivacyPage';
 import { PublicLayout } from '../features/public/PublicLayout';
+import { ReceiptsPage } from '../features/receipts/ReceiptsPage';
 import { ReportsPage } from '../features/reports/ReportsPage';
 import { RoutesPage } from '../features/routes/RoutesPage';
 import { ServicesPage } from '../features/services/ServicesPage';
@@ -24,6 +25,7 @@ import {
   previewAliasClientGateway,
   previewHomeGateway,
   previewReportGateway,
+  previewReceiptGateway,
 } from './previewGateways';
 import { isBusinessPreviewEnabled } from './clientProfile';
 import { isBackendMode, isDevPreviewEnabled } from './env';
@@ -67,12 +69,13 @@ function renderPreviewRoutes() {
       <Route path="/etusivu" element={<HomePage gateway={previewHomeGateway} />} />
       <Route
         path="/luo-kaynti"
-        element={<VisitPage gateway={previewVisitGateway} calendarGateway={previewVisitCalendarGateway} />}
+        element={<VisitPage gateway={previewVisitGateway} calendarGateway={previewVisitCalendarGateway} receiptGateway={previewReceiptGateway} />}
       />
       <Route path="/kaynnit" element={<VisitsPage gateway={previewVisitCalendarGateway} />} />
       <Route path="/asiakkaat/*" element={clientsElement} />
       <Route path="/palvelut/*" element={<ServicesPage gateway={previewServiceGateway} />} />
       <Route path="/reitit/*" element={<RoutesPage gateway={previewRouteGateway} />} />
+      <Route path="/kuitit" element={<ReceiptsPage gateway={previewReceiptGateway} />} />
       <Route path="/raportit" element={<ReportsPage gateway={previewReportGateway} />} />
     </Route>
   );

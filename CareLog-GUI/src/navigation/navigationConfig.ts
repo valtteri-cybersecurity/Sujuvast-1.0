@@ -7,6 +7,7 @@ import {
   Info,
   Layers3,
   LogOut,
+  ReceiptText,
   Route,
   Search,
   Settings,
@@ -14,6 +15,7 @@ import {
   Users,
   CalendarDays,
 } from 'lucide-react';
+import { isBackendMode, isDevPreviewEnabled } from '../app/env';
 import { visitsSectionLabel } from '../config/terminology';
 import type { NavigationItem } from '../types/navigation';
 
@@ -33,6 +35,14 @@ const visitItem: NavigationItem = {
   icon: CalendarPlus,
   implemented: true,
   path: '/luo-kaynti',
+};
+
+const receiptsItem: NavigationItem = {
+  id: 'receipts',
+  label: 'Kuittivarasto',
+  icon: ReceiptText,
+  implemented: true,
+  path: '/kuitit',
 };
 
 const reportsItem: NavigationItem = {
@@ -57,6 +67,7 @@ export const authenticatedPrimaryItems: NavigationItem[] = [
   { id: 'customers', label: 'Asiakkaat', icon: Users, implemented: true, path: '/asiakkaat' },
   { id: 'services', label: 'Palvelut', icon: Layers3, implemented: true, path: '/palvelut' },
   { id: 'routes', label: 'Reitit', icon: Route, implemented: true, path: '/reitit' },
+  ...(isDevPreviewEnabled() && !isBackendMode() ? [receiptsItem] : []),
   reportsItem,
 ];
 

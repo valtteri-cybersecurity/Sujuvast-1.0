@@ -78,6 +78,7 @@ from datetime import timedelta
 from typing import NoReturn
 from typing import Protocol
 
+from carelog.security.rate_limit_policy import BUSINESS_PURPOSES
 from carelog.security.rate_limit_policy import CAPACITY_POOLS
 from carelog.security.rate_limit_policy import DIMENSION_ACCOUNT
 from carelog.security.rate_limit_policy import DIMENSION_ACCOUNT_SOURCE
@@ -299,6 +300,66 @@ class RateLimitStore(Protocol):
     def reserve(self, request: ReservationRequest) -> StoreDecision: ...
 
     def release(self, pool: str, lease_id: bytes) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class CounterRequest:
+    """The counters of one business request: counted only, no lease.
+
+    Only a business purpose (BUSINESS_PURPOSES) may make one; the provider
+    checks the purpose again before it writes anything.
+    """
+
+    purpose: str
+    counters: tuple
+    now: datetime
+
+    def __post_init__(self) -> None:
+        valid = True
+        if self.purpose not in BUSINESS_PURPOSES:
+            valid = False
+        elif type(self.counters) is not tuple:
+            valid = False
+        elif len(self.counters) == 0:
+            valid = False
+        elif type(self.now) is not datetime:
+            valid = False
+        if valid:
+            for counter in self.counters:
+                if type(counter) is not CounterReservation:
+                    valid = False
+        if not valid:
+            raise ValueError(REQUEST_ERROR)
+
+
+@dataclass(frozen=True, slots=True)
+class CounterDecision:
+    """The result of admit_counters: allowed, rate limited or failure.
+
+    There is no lease, so nothing is ever released.
+    """
+
+    kind: str
+    event_code: str
+    retry_after_seconds: int | None = None
+
+    def __post_init__(self) -> None:
+        valid = True
+        if self.kind not in (KIND_ALLOWED, KIND_RATE_LIMITED, KIND_PROVIDER_FAILURE):
+            valid = False
+        elif self.event_code not in SECURITY_EVENT_CODES:
+            valid = False
+        elif self.kind == KIND_RATE_LIMITED:
+            if type(self.retry_after_seconds) is not int:
+                valid = False
+        elif self.retry_after_seconds is not None:
+            valid = False
+        if not valid:
+            raise ValueError(DECISION_ERROR)
+
+    @property
+    def allowed(self) -> bool:
+        return self.kind == KIND_ALLOWED
 
 
 # RESULTS OF THE LIMITER
@@ -533,6 +594,90 @@ class DistributedRateLimiter:
         except PROVIDER_ERRORS:
             return
 
+    def admit_counters(
+        self, *, account_key: str, source: TrustedSourceContext
+    ) -> CounterDecision:
+        """Count one business request in every dimension, all or nothing.
+
+        Only for a policy of a business purpose (counters only, no capacity
+        pool, no lease). A limiter of an authentication purpose refuses with
+        TypeError before any provider call, and admit refuses a business
+        policy (it has no pools). One reservation transaction per request.
+        """
+        if self._policy.purpose not in BUSINESS_PURPOSES:
+            raise TypeError(REQUEST_ERROR)
+        _check_counter_arguments(account_key, source)
+
+        now = self._read_now()
+        if now is None:
+            return CounterDecision(KIND_PROVIDER_FAILURE, EVENT_CLOCK_ERROR)
+
+        counters = self._build_counters(account_key, source, now)
+        request = CounterRequest(
+            purpose=self._policy.purpose, counters=tuple(counters), now=now
+        )
+        return self._reserve_counters_with_retries(request)
+
+    def _build_counters(
+        self, account_key: str, source: TrustedSourceContext, now: datetime
+    ) -> list:
+        epoch_seconds = int(now.timestamp())
+        counters = []
+        for rule in self._policy.rules:
+            window_index = epoch_seconds // rule.window_seconds
+            window_end_seconds = (window_index + 1) * rule.window_seconds
+            window_end = now + timedelta(seconds=window_end_seconds - epoch_seconds)
+            subjects = _get_subjects(rule.dimension, account_key, source)
+            bucket_id = self._pseudonymizer.bucket_id(
+                self._policy.purpose,
+                rule.dimension,
+                rule.window_seconds,
+                window_index,
+                subjects,
+            )
+            counters.append(
+                CounterReservation(
+                    dimension=rule.dimension,
+                    bucket_id=bucket_id,
+                    max_attempts=rule.max_attempts,
+                    window_end=window_end,
+                )
+            )
+        return _sort_by_bucket_id(counters)
+
+    def _reserve_counters_with_retries(self, request: CounterRequest) -> CounterDecision:
+        reserve_counters = getattr(self._store, "reserve_counters", None)
+        if not callable(reserve_counters):
+            return CounterDecision(KIND_PROVIDER_FAILURE, EVENT_PROVIDER_ERROR)
+
+        attempt = 0
+        while attempt < self._policy.max_store_attempts:
+            attempt += 1
+
+            store_decision = None
+            event_code = None
+            retry = False
+
+            try:
+                store_decision = reserve_counters(request)
+            except StoreConflictError:
+                retry = True
+            except StoreCommitUnknownError:
+                event_code = EVENT_COMMIT_UNKNOWN
+            except PROVIDER_ERRORS:
+                event_code = EVENT_PROVIDER_ERROR
+
+            if event_code is not None:
+                return CounterDecision(KIND_PROVIDER_FAILURE, event_code)
+
+            if not retry:
+                return _to_counter_decision(store_decision)
+
+            if attempt < self._policy.max_store_attempts:
+                self._wait_before_retry(attempt)
+
+        return CounterDecision(KIND_PROVIDER_FAILURE, EVENT_PROVIDER_CONFLICT)
+
     def lease_is_live(self, lease: AdmissionLease) -> bool:
         """Tell whether the lease has not ended yet.
 
@@ -690,6 +835,37 @@ def _check_admit_arguments(account_key: object, source: object, pool: object) ->
     # Raise here, outside of any except block.
     if not valid:
         raise TypeError(REQUEST_ERROR)
+
+
+def _check_counter_arguments(account_key: object, source: object) -> None:
+    valid = True
+    if type(account_key) is not str:
+        valid = False
+    elif len(account_key) == 0:
+        valid = False
+    elif len(account_key) > MAX_ACCOUNT_KEY_LENGTH:
+        valid = False
+    elif type(source) is not TrustedSourceContext:
+        valid = False
+
+    # Raise here, outside of any except block.
+    if not valid:
+        raise TypeError(REQUEST_ERROR)
+
+
+def _to_counter_decision(store_decision: object) -> CounterDecision:
+    if type(store_decision) is not StoreDecision:
+        return CounterDecision(KIND_PROVIDER_FAILURE, EVENT_PROVIDER_ERROR)
+    if store_decision.kind == STORE_ALLOWED:
+        return CounterDecision(KIND_ALLOWED, EVENT_ALLOWED)
+    if store_decision.kind == STORE_LIMITED:
+        return CounterDecision(
+            KIND_RATE_LIMITED,
+            _get_limited_event(store_decision.dimension),
+            retry_after_seconds=store_decision.retry_after_seconds,
+        )
+    # A counters-only request never asks for capacity
+    return CounterDecision(KIND_PROVIDER_FAILURE, EVENT_PROVIDER_ERROR)
 
 
 def _get_subjects(
