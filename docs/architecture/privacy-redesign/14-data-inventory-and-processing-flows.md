@@ -249,3 +249,58 @@ alikäsittelijäluettelon ja käsittelysopimuksen liitteen päivitystä:
 - kuittien tekstintunnistus tai tekoälyanalyysi;
 - tuotantodatan kopiointi kehitys- tai testiympäristöön;
 - tuotantodatan syöttäminen kehityksessä käytettäviin tekoälypalveluihin.
+
+## 7. Toteutustila 14.12.2026 (PRIV-GDPR-01)
+
+Tämä luku vertaa luvun 3 tietoryhmiä lähdekoodiin (`dsql-ci/run`
+`163c817`, Kuittivaraston haara `feature/receipt-storage` `4edfc08`). Se ei
+muuta lukujen 1–6 suunnitelmaa.
+
+Toteutusluokat:
+
+- **VERIFIED**: koodissa ja hyväksytyssä testiajossa;
+- **IMPLEMENTED**: koodissa, mutta ei käytössä tai ei hyväksytty
+  tuotantoon;
+- **PLANNED**: vain suunnitelma;
+- **UNKNOWN**: ei vahvistettu.
+
+Taulukon sarakkeet (luvun 4 kysymykset):
+
+- **Kenen**: rekisteröity;
+- **Lähde**: mistä tieto tulee;
+- **Missä**: tallennuspaikka;
+- **Suojaus nyt**: suojaus tällä hetkellä;
+- **Pääsy**: kenellä on pääsy;
+- **Haku**: miten tieto löydetään tietopyyntöä varten;
+- **Poisto nyt**: poistomahdollisuus tällä hetkellä;
+- **Luokka**: toteutusluokka.
+
+### 7.1 Henkilötietomatriisi
+
+| Tietoryhmä | Kenen | Lähde | Missä (taulu.kenttä) | Suojaus nyt | Pääsy | Haku | Poisto nyt | Luokka | Näyttö |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Käyttäjätili | käyttäjä | käyttäjä tai kutsu | `users.email`, `display_name`, `password_credentials` | Argon2id-tiiviste salasanalle; muut selväkielisinä tietokannan tallennussalauksen varassa | käyttäjä itse, organisaation admin (nimi), operaattori | `user_id` | elinkaari: deaktivointi, ei poistoa | VERIFIED (suojaus), PLANNED (poisto) | `v001`, `v017`, `carelog/security/password_*` |
+| Istunnot ja tunnistautuminen | käyttäjä | järjestelmä | `sessions.token_digest`, `mfa_*`, `one_time_tokens` | vain tiivisteet; TOTP-siemen KMS-envelopella (AAD v1) | ei kenelläkään selväkielisenä | `user_id` | vanhentuneiden siivous (`delete_expired_*`) | VERIFIED | `v017`, `v020`, `mfa_seed_protection.py`, `lifecycle_maintenance.py` (30 vrk) |
+| Nopeusrajoitus | käyttäjä, IP-lähde | järjestelmä | `rate_limit_counters.bucket_id` | avaimellinen pseudonyymi (HMAC), vanhenee | ei kenelläkään selväkielisenä | ei haettavissa | `delete_expired_rate_limit_counters` | VERIFIED | `rate_limiter.py` (`PSEUDONYM_LABEL`) |
+| Asiakas, Nimimalli | asiakas | käyttäjä | `clients.first_name`, `last_name`, `phone`, `email`, `street_address`, `postal_code`, `city` | **selväkielinen** | organisaation jäsenet profiiliportin mukaan | `client_id` | vain `archived_at`, ei poistoa | VERIFIED (tallennus), PLANNED (salaus, poisto) | `v002`, `archive_client.py`, `profile_gate.py` |
+| Asiakas, kutsumanimi | asiakas | käyttäjä | `alias_storage_candidate` (rekisteröimätön v027) | suunniteltu AAD v2 + blind index | – | blind index | arkistointi | IMPLEMENTED (fail closed, portti kiinni) | `alias_clients.py`, `alias_nickname_protection.py`, `ORGANIZATION_SEALING_ENABLED = False` |
+| Käynti | asiakas, käyttäjä | käyttäjä | `visits.*`, `visits.description` | **selväkielinen** | organisaatio, omistaja | `client_id` | ei | VERIFIED (tallennus), PLANNED (salaus) | `v005`, `v009` |
+| Muistiinpanot | asiakas (mahdollisesti terveystietoa) | käyttäjä | `visit_notes.content`, `visit_note_history.old_content` / `new_content` | **selväkielinen, myös vanhat versiot** | organisaatio, kirjoittaja | `visit_id` → `client_id` | ei | VERIFIED (tallennus), PLANNED (salaus, poisto) | `v006`, `v013` |
+| Matkat | asiakas (sijainti), käyttäjä | käyttäjä | `trips.start_location`, `destination`, `visit_trip_legs.*` | **selväkielinen** | organisaatio | `client_id`, `visit_id` | `delete_trip`, `delete_visit_trip_legs` | VERIFIED (tallennus), PLANNED (salaus) | `v004`, `v011` |
+| GPS-mittaus | käyttäjä, asiakkaan sijainti | laite | ei tallenneta (moottori ei kytketty backendiin) | – | – | – | – | NOT APPLICABLE nyt | APP-INT-01A X-havainnot |
+| Palvelut ja hinnat | ei henkilötieto | käyttäjä | `services.*`, `visits.price` | selväkielinen | organisaatio | – | – | VERIFIED | `v003` |
+| Kulut ja kuitit | asiakas, käyttäjä | käyttäjä | `expenses.*` (+ v028: details-envelope, `expense_attachments`, objektit) | kuvaus selväkielinen; kuitit AAD v2 + chunked AEAD | omistaja | `client_id`, `visit_id` | kuitit: soft delete ja sweep | VERIFIED (nykyiset kulut), IMPLEMENTED (kuitit, rekisteröimättä, portti kiinni) | `v007`, `RECEIPT-SEC-01` |
+| Raportit ja Excel | asiakas (nimi) | johdettu | muodostetaan pyynnöstä; `with_client_names` | ei tallenneta palvelimelle | organisaatio | – | – | VERIFIED | `services/reports.py` |
+| Sovelluslokit | käyttäjä (id), IP | järjestelmä | stdout/stderr; uvicornin access log (IP, polku ja id:t) | ei suodatusta | palvelimen ylläpito | – | lokikierto, ei määritelty | UNKNOWN (säilytys), VERIFIED (sisältö) | `services/receipts.py` (id-lokit), uvicornin oletusmuoto |
+| Evästeet | käyttäjä | järjestelmä | session- ja MFA-evästeet (HttpOnly), CSRF | vain satunnaiset tokenit | selain | – | vanhenevat | VERIFIED | `api/session_transport.py` |
+| Selaimen tallennus | – | – | ei käytössä | – | – | – | – | VERIFIED | GUI-testi "stores nothing in browser storage" |
+| Varmuuskopiot | kaikki | järjestelmä | dev-DSQL (PITR pois), paikalliset tmpfs-testikannat | – | – | – | – | NOT APPLICABLE (ei tuotantoa) | DSQL-LIVE-01 |
+| Pilvipalvelut | kaikki | – | vain `sujuvast-dev`-klusteri (eu-north-1), synteettinen data | AWS-hallittu avain | operaattori | – | – | VERIFIED (dev), PLANNED (tuotanto) | `docs/dsql/live` |
+
+### 7.2 Korjaus aiempaan raporttiin
+
+Tietokantaan ei tallenneta IP-osoitteita selväkielisinä. Nopeusrajoitus
+tallentaa kuitenkin IP-lähteestä avaimellisen pseudonyymin, joka vanhenee.
+Lisäksi uvicornin oletusmuotoinen access log käsittelee IP-osoitteita ja
+pyyntöpolkuja. Se on henkilötietojen käsittelyä, vaikka tieto ei päädy
+tietokantaan.

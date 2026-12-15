@@ -90,3 +90,96 @@ luku 13.
 | EDPB:n pseudonymisointi- ja anonymisointiohjeet ovat luonnoksia | Aliaksen asema voi tarkentua | OD-L-13 |
 | Security- ja Frontend-agenttien commitoimaton työ | Tiedostokohtaiset ohjeet voivat vanhentua | PRIV-02 |
 | AGENTS.md:tä ei voitu lukea | Projektin ohjeita voi puuttua vaihekorteista | PRIV-02 |
+
+## 6. Koottu päätöslista omistajalle (PRIV-GDPR-02, 14.12.2026)
+
+"Laki" tarkoittaa GDPR:n tai kansallisen lain velvoitetta. "Oma" tarkoittaa
+arkkitehtuurisuositusta. Juridiset tiedot ovat omistajan päätettäviä.
+Mitään ei ole keksitty.
+
+| # | Päätös | Laki / oma | Suositus | Perustelu |
+| --- | --- | --- | --- | --- |
+| P1 | Rekisterinpitäjän viralliset tiedot (nimi, Y-tunnus, osoite) | Laki (13–14 art.) | Omistaja antaa | Tietosuojaselosteen pakollinen sisältö; ei julkaista ennen tätä |
+| P2 | Käsittelyroolit | Laki (4 art. 7–8 k., 28 art.) | 1.0: käyttäjä on asiakkaidensa tietojen rekisterinpitäjä. Sujuvastin ylläpitäjä on käsittelijä, jos palvelu annetaan toiselle. Käyttäjätilien rekisterinpitäjä on Sujuvast. 2.0: yritysasiakas on rekisterinpitäjä, Sujuvast käsittelijä ja AWS alikäsittelijä | Pelkkä yhden käyttäjän malli tai perheenjäsenelle annettu ohjelmisto ei poista velvoitteita, jos käsittely ei ole puhtaasti henkilökohtaista (2 art. 2 c) [VERIFY] |
+| P3 | Käsittelyperusteet | Laki (6 art.) | Asiakastiedot: käyttäjän ja asiakkaan välisen sopimuksen täytäntöönpano (6.1 b) tai oikeutettu etu (6.1 f) [VERIFY]. Kuitit: lakisääteinen velvoite (6.1 c, kirjanpito). Käyttäjätili: sopimus (6.1 b). Turvalokit: oikeutettu etu (6.1 f) | Valinta riippuu käyttäjän sopimussuhteesta; juristin tarkistus |
+| P4 | Säilytysajat | Laki (5(1)(e)) + kirjanpitolaki | Asiakastiedot: asiakkuuden päättyminen + omistajan määräämä aika. Kuitit: kirjanpitolain mukainen aika [VERIFY]. Tunnistautumisen jäänteet: nykyiset siivoukset (esim. 30 vrk). Turvalokit: esim. 12 kk [oma ehdotus] | Ei lopullisia arvoja ilman omistajaa |
+| P5 | Erityiset henkilötietoryhmät | Laki (9 art.) | Ei tarkoituksellista tallennusta 1.0:ssa (dokumentti 20, luku 28.8). Ohjeistus ja salaus | Ei 9(2)-perustetta valmiina |
+| P6 | Tietosuojan yhteydenottokanava | Laki (13 art. 1 b, jos tietosuojavastaava; muuten yhteystiedot) | Erillinen sähköpostiosoite tai lomake; ei henkilökohtaista osoitetta | Omistaja antaa |
+| P7 | DPA | Laki (28 art. 3 k.) | Luonnos 2.0:n yritysasiakkaille (PRIV-GDPR-07). AWS:n DPA hyväksytään AWS-tilin ehdoissa [VERIFY] | Vain kun Sujuvast on käsittelijä |
+| P8 | DPIA | Laki (35 art.), tarve todennäköinen | Tee ennen tuotantoa (dokumentti 21) | Haavoittuvat rekisteröidyt, mahdollinen terveystieto, yhdistely |
+| P9 | Tietosuojavastaava | Laki (37 art.) | Todennäköisesti ei pakollinen 1.0:ssa (ei laajamittaista 9 art. -käsittelyä ydintoimintona) [VERIFY]; arvioidaan uudelleen 2.0:ssa | Pienimuotoinen käsittely |
+| P10 | SEC-V1-05 ja X3 (portin avaus, kutsumanimen aktivointi, KMS-avaimet) | Oma (tuotannon este) | Hyväksy, ja tee dokumentin 20 luvun 28.6 järjestyksessä | Tärkein yksittäinen riskin alentaja |
+| P11 | Muistiinpanohistoria 1.0:ssa | Oma | Ei sisältöhistoriaa, vain metatiedot | Minimointi; poisto ja oikaisu yksinkertaistuvat |
+| P12 | 1.0:n rajaus (ei potilas- eikä asiakastietojärjestelmä) | Oma + laki [VERIFY 703/2023] | Hyväksy rajaus ja käyttöehto | Dokumentti 21, luku 3 |
+
+**Tila:** P1–P12 ovat omistajan päätettäviä. PRIV-GDPR-01–02:n ehdollinen
+hyväksyntä suunnittelutasolla (14.12.2026) ei hyväksy yhtäkään niistä.
+
+| P13 | Oma KMS-KEK audit-pseudonyymeille | Oma | **Omistajan linjaus 14.12.: ei uutta maksullista avainta ilman perusteltua tarvetta, eikä IP:tä tai IP-pseudonyymejä pitkäaikaisessa auditissa** (dokumentti 22, luku 7) | – |
+| P14 | Lyhytaikaisten pseudonyymien säilytys | Laki (5(1)(e)) | Omistajan alustava ehdotus 30 päivää, ei lopullinen; sovitetaan GDPR-BE-02:een | Minimointi |
+| P15 | IP:n karkeistus ennen pseudonymisointia (/24, /48) | Oma | Hyväksy | Pienentää tunnistettavuutta |
+| P16 | Nopeusrajoituksen pseudonyymiavaimen tuotantolähde | Oma (ajonaikainen avoin kohta) | Päätetään erikseen, audit-avaimesta riippumatta | Nykyinen avain on prosessikohtainen ja vain kehityskäyttöön |
+
+| P17 | Kuitin details (ostopaikka + notes) `retain_financial_records`-tilassa | Oma + laki (KPL) | (ii): koko details-arvo poistetaan; summa, päivä, luokka ja tiedosto säilyvät, jos kuitti on tosite | Yksi envelope; ei KMS-kutsuja (dokumentti 16, luku 11.16 F2) |
+| P18 | Kuittikuvan säilytys poistossa | Laki (KPL 2:10, GDPR 17(3)(b)) | Vain yrityksen kirjanpitotositteet, kuitti kerrallaan; rajoitettu pääsy; säilytyksen päättymispäivä | Kuva on korkean riskin henkilötietoa (F3) |
+| P19 | `privacy_erasure`-tietokantarooli ja IAM | Oma | Hyväksy F6:n minimi; DSQL:n sarakekohtaisten granttien puute hyväksytään jäännösriskinä vain proben jälkeen | Ylläpitoroolin vaikutusalue |
+
+| P20 | Step-up keskeneräisen poiston jatkamisessa | Oma | Vaaditaan jokaisessa jatkamisessa (C:n N4) | Tuhoava toiminto, edullinen kontrolli |
+| P21 | Ledgerin jäännösriskit: ylipoisto palautusikkunassa (N1), väärennetty koodi 4 (N3) ja vahvempi attestointi | Oma | Hyväksy dokumentoituina; operaattori vahvistaa reapply-listan; harkitse pyyntökohtaista attestointia | Ledger on palautettavan kannan ulkopuolella |
+
+| P22 | Tositteeksi merkityn kuitin poisto säilytysaikana | Laki (KPL 2:10) | Estetään; käyttäjälle selitys, ja poisto siirtyy säilytysajan päättymiseen | Lakisääteinen vähimmäisaika |
+| P23 | Organisaation tilikausi kirjanpitoaineiston säilytyslaskentaan | Laki (KPL) | Organisaatioasetus, oletuksena kalenterivuosi | Säilytyksen alkamishetki |
+
+| P24 | Palautuksen jälkeinen tunnistetietojen suojaus (S1) | Oma (tietoturva) | Uudet ledger-tapahtumat tunnisteen kierrolle, autentikaattorin poistolle ja palautuskoodien korvaukselle; palautuksen jälkeen kaikille uudelleentunnistautuminen ja muuttuneille tileille pakotettu nollaus | Vaarantunut vanha salasana ei saa palata voimaan |
+| P25 | Säilytyspoiston ajokohtainen katto ja toisen adminin vahvistus katon ylittyessä (S5) | Oma | Katto ja esikatselu pakollisia; toinen vahvistaja valinnainen organisaatiopolitiikka | Massapoiston riski |
+
+### 6.1 Omistajan päätökset 14.12.2026 (vain annettujen tietojen osalta)
+
+| # | Tila | Mitä on päätetty | Avoinna |
+| --- | --- | --- | --- |
+| P1 | **päätetty 1.0:aa varten** | Palvelu: Sujuvast. Palveluntarjoaja: Valtteri Virtanen (yksityishenkilö). Toimintamaa: Suomi. Verkkosivusto: sujuvast.fi. Omistajan sitova tuotepäätös (luku 6.2) | Yritystiedot täydennetään ennen 2.0:aa |
+| P4 | **päätetty lähtöarvoina** | Dokumentin 15 luvun 11.10 taulukko | Juristin tarkistus käsittelyperusteista (P3); DSQL:n varmuuskopiosäilytyksen toteutus |
+| P6 | **päätetty** | Tietosuojayhteyshenkilö Valtteri Virtanen, valtteri_cybersecurity@proton.me | Suositus (valinnainen): erillinen tietosuojaosoite myöhemmin |
+| P14 | **päätetty** | Epäonnistuneiden kirjautumisten tapahtumat 30 vrk | – |
+
+Kaikki muut kohdat (P2, P3, P5, P7–P13, P15–P25) ovat edelleen avoimia.
+
+### 6.2 Omistajan sitova tuotepäätös: yritystiedot (14.12.2026)
+
+- Sujuvast 1.0 on yksityishenkilön kehittämä ohjelmisto. Yritystä ei vielä
+  ole. Yritys perustetaan ennen Sujuvast 2.0:n julkaisua.
+- Sisäisessä dokumentaatiossa yrityksen nimi, Y-tunnus, yritysmuoto,
+  osoite ja kotipaikka jätetään **tarkoituksellisesti tyhjiksi**
+  (merkintä `[2.0: täydennetään]`). Mitään ei keksitä.
+- Julkisissa asiakirjoissa tyhjiä yrityskenttiä ei näytetä. Käytetään
+  omistajan antamia nimi- ja yhteystietoja (P6).
+- Yrityksen puuttuminen **ei** vapauta GDPR-velvoitteista. Roolit
+  määritellään todellisen käsittelyn perusteella (luku 7):
+  - Valtteri Virtanen on rekisterinpitäjä niissä käsittelyissä, joiden
+    tarkoituksen ja keinot hän määrittää: käyttäjätilit, tietoturva,
+    julkinen sivusto ja tietopyyntöjen käsittely;
+  - kun Sujuvastia käytetään toisen henkilön tai yrityksen toiminnassa,
+    käyttäjä on asiakastietojensa rekisterinpitäjä ja Valtteri Virtanen
+    käsittelijä (P2 ja P7: DPA);
+  - 2 art. 2 c:n kotitalouspoikkeus soveltuu vain puhtaasti
+    henkilökohtaiseen käyttöön [VERIFY].
+- **Rakenne:** rekisterinpitäjän ja palveluntarjoajan tiedot ovat yhdessä
+  kohdassa kussakin asiakirjassa (tietosuojaseloste luku 4, DPA:n
+  osapuolet, ROPA:n otsake), jotta ne voidaan täydentää ennen 2.0:aa ilman
+  muun tekstin uudelleenkirjoittamista.
+- Yritystietojen puuttuminen ei estä 1.0:n dokumentaation valmistelua.
+
+## 7. DPA:n tarve 1.0:ssa (28 artikla) ja roolit käyttötarkoituksittain
+
+| Käyttötarkoitus | Sujuvastin rooli | Toisen osapuolen rooli | DPA tarvitaan? | Peruste |
+| --- | --- | --- | --- | --- |
+| Käyttäjätilit, tunnistautuminen, tietoturva ja palvelun ylläpito | rekisterinpitäjä | – | ei (oma käsittely) | 4 art. 7 k. |
+| Käyttäjän asiakkaiden tietojen käsittely käyttäjän puolesta (asiakkaat, käynnit, muistiinpanot, matkat, kuitit), kun Sujuvast annetaan toiselle henkilölle tai yritykselle | **käsittelijä** | käyttäjä on rekisterinpitäjä | **kyllä**, jo 1.0:ssa, jos käyttäjä on eri henkilö tai yritys kuin Sujuvastin ylläpitäjä [VERIFY] | 28 art. 3 k. edellyttää sopimusta tai muuta oikeudellista asiakirjaa; maksuttomuus tai perhesuhde ei poista velvoitetta, ellei kyse ole puhtaasti henkilökohtaisesta toiminnasta (2 art. 2 c) |
+| Sama, kun Sujuvastin ylläpitäjä käyttää ohjelmistoa omassa toiminnassaan | rekisterinpitäjä (sama taho) | – | ei | ei erillistä käsittelijää |
+| Infrastruktuuri (AWS: DSQL, KMS, myöhemmin S3, Lambda, CloudWatch) | rekisterinpitäjä tai käsittelijä yllä olevan mukaan | AWS on käsittelijä tai alikäsittelijä | AWS:n DPA (AWS:n palveluehtojen osa) hyväksytään ja dokumentoidaan [VERIFY: voimassa oleva versio] | 28 art. 2 ja 4 k.: alikäsittelijöistä ilmoitetaan rekisterinpitäjälle |
+| Julkinen verkkosivu (palvelinlokit) | rekisterinpitäjä | hosting on käsittelijä | hosting-palvelun DPA | IP-osoitteet lokeissa (dokumentti 22) |
+
+Suositus (oma): laadi yksinkertainen käsittelysopimuspohja jo 1.0:aan
+siltä varalta, että Sujuvast annetaan perheenjäsenen tai muun henkilön
+liiketoimintaan. Laajempi 2.0-versio tehdään yritysasiakkaille
+(PRIV-GDPR-07).

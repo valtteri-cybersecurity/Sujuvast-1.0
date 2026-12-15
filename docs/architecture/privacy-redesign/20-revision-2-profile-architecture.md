@@ -1107,3 +1107,169 @@ leipäteksti kokonaisuudessaan.
 pakollisia lähteitä (AGENTS.md, PRIV-01R, PROFILE-01, SEC-V1-05, ADR:t,
 uhkamalli, tietoluokitus, muiden työpuiden commitoimattomat muutokset) ei
 voitu tarkastaa.
+
+## 28. SEC-V1-05 ja X3: yhteinen kriittinen polku (PRIV-GDPR-01R, 14.12.2026)
+
+### 28.1 Mitä on valmiina
+
+- AES-256-GCM (`aead.py`) ja envelope (`envelope.py`): yksi DEK jokaista
+  tallennettua arvoa kohden, ei DEK-välimuistia pyyntöjen välillä.
+- AAD v2 (111 tavua, `aad.py`), joka sitoo organisaation, asiakkaan,
+  profiilityypin ja revision. Hyväksytyt kentät (`APPROVED_FIELDS_V2`):
+  - muistiinpano;
+  - asiakkaan nimi- ja yhteystietokentät;
+  - kutsumanimi;
+  - käynnin kuvaus;
+  - kulun kuvaus;
+  - matkojen paikat;
+  - lisäksi kuittien kentät `feature/receipt-storage`-haarassa.
+- Key Registry, `business-field`-tarkoitus ja runtime-grantit
+  (`key_registry.py`); reseal, rekey ja rewrap (`key_rotation.py`,
+  `envelope_reseal.py`).
+- Kutsumanimen suojaus ja lookup digest (`alias_nickname_protection.py`)
+  sekä alias-palvelu (`alias_clients.py`). Molemmat ovat fail closed.
+
+### 28.2 Mitä käyttöönotosta puuttuu
+
+1. Omistajan päätös: SEC-V1-05 ja X3, eli kirjoitusportti
+   `ORGANIZATION_SEALING_ENABLED` avataan ja kutsumanimimalli otetaan
+   käyttöön.
+2. `alias-lookup-digest` rekisteröidään avaintarkoitukseksi, ja sille luodaan
+   KEK. AWS:ssä tämä tarkoittaa uutta KMS-avainta (1 USD/kk/avain/ympäristö),
+   joten tarvitaan omistajan hyväksyntä. `business-field`-KEK:n luomista
+   AWS:ssä ei ole vahvistettu: UNKNOWN, ja vaatii A:n tarkistuksen ja
+   omistajan hyväksynnän.
+3. Migraatiot aukottomana jonona: v026 `profile_type` rekisteröidään,
+   v027 kutsumanimen tallennus, v028 kuitit, v029 vara ja liiketoimintakenttien
+   envelope-sarakkeet. **Numeroita ei lukita**: niistä päätetään vasta, kun
+   Security-agentti (C) ja DSQL-agentti (B) ovat yhdessä varmentaneet ne.
+   Tässä esitetty järjestys on ehdotus.
+4. Palveluiden kytkentä seal- ja open-kutsuihin: muistiinpanot, käynnin
+   kuvaus, kulun kuvaus ja matkojen paikat. Kutsumanimi on jo kytketty.
+5. Selväkielisten sarakkeiden käyttö estetään. Tuotantodataa ei ole, joten
+   olemassa olevaa dataa ei tarvitse salata uudelleen. Selväkieliset
+   sarakkeet pakotetaan NULLiksi CHECK-ehdolla (DSQL: NOT VALID + VALIDATE).
+   Kehitysdatan käsittely (tyhjennys tai synteettisen datan uudelleenluonti)
+   edellyttää omistajan erillistä päätöstä, eikä sitä tehdä tässä vaiheessa.
+
+### 28.3 Kenttäkohtainen linjaus
+
+| Kenttä | Henkilötieto | Ratkaisu 1.0:ssa | Peruste |
+| --- | --- | --- | --- |
+| Nimimallin `first_name`, `last_name`, `phone`, `email`, osoite | kyllä | **ei kerätä 1.0:ssa**: profiiliportti sallii vain kutsumanimimallin, ja sarakkeet jäävät tyhjiksi | minimointi; Nimimalli tulee aikaisintaan 2.0:ssa |
+| `distance_from_home_km` | epäsuora sijainti | säilyy selväkielisenä (numero, välttämätön matkakorvaukselle) | oma riskiarvio: matala |
+| Kutsumanimi | pseudonyymi | AAD v2 + blind index (yksilöllisyys organisaatiossa) | valmis |
+| `visit_notes.content` | voi sisältää terveystietoa | AAD v2, yksi envelope muistiinpanoa kohden | oma vaatimus; GDPR 32 riskiperusteisesti |
+| `visit_note_history` | sama | **suositus: 1.0:ssa ei sisältöhistoriaa** (vain `edited_at` ja `edited_by`). Vaihtoehto: kukin versio omana envelopenaan (`RESOURCE_VISIT_NOTE_REVISION`) | minimointi; poisto ja oikaisu yksinkertaistuvat |
+| `visits.description` | voi sisältää henkilötietoa | AAD v2 | oma |
+| `expenses.description` | voi sisältää | siirtyy kuittien details-envelopeen (`EXPENSE_RECEIPT_DETAILS`) | Kuittivarasto |
+| Matkojen paikat | sijainti | AAD v2, **yksi envelope** lähtö- ja määränpään paria kohden (uusi kenttä), ei kahta | KMS-säästö |
+| `users.email`, `display_name` | käyttäjän omat tiedot | selväkielinen (kirjautumishaku) | sovelluksen toiminnan edellytys |
+
+### 28.4 Vaikutus hakuihin, raportteihin ja vientiin
+
+- Asiakaslista: kutsumanimet puretaan vain näkyvältä sivulta (≤ 50).
+  Tarkka haku tehdään blind indexillä; osittaishakua ei ole.
+- Raportit: koostetaan SQL:ssä `client_id`:n mukaan, ja kutsumanimi puretaan
+  kerran kutakin vastauksessa näkyvää asiakasta kohden (pyynnön sisäinen
+  arvo, ei välimuistia pyyntöjen välillä).
+- Excel: sama sääntö, rivikatto ja nopeusrajoitus (OPT-10).
+- Muistiinpanot puretaan vain avattaessa, ei listauksissa.
+
+### 28.5 KMS-kutsujen minimointi turvallisuudesta tinkimättä
+
+- Yksi envelope tietuetta kohden, jos samaan tietueeseen kuuluvat kentät
+  luetaan aina yhdessä. Malli: kuittien details-envelope ja matkan
+  paikkapari.
+- Puretaan vain näytettävä. Rajatut sivut. Ei pyyntöjen välistä välimuistia.
+- KMS-budjettitestit jokaiselle operaatiolle (malli: `ca870d8` ja
+  RECEIPT-SEC-01 C7).
+- Kustannusmalli: DSQL-COST-01 (KEK 3–4, OPT-02–05).
+
+### 28.6 Lyhin toteutusjärjestys
+
+1. Omistajan päätökset: kohdan 28.2 kohdat 1–2, muistiinpanohistoria ja
+   KMS-avaimet.
+2. Rekisteröintihaara yhteisestä integraatiopohjasta: v026 → v027 → v028 →
+   liiketoimintakenttien envelope-migraatio (numero varmennetaan C:n ja B:n
+   kanssa). Lisäksi grantit ja DSQL-baseline-askeleet (B katselmoi).
+3. Portin avaus erillisenä commitina; C katselmoi, omistaja hyväksyy.
+4. Palveluiden kytkentä kenttä kerrallaan. Jokaiselle KMS-budjettitesti ja
+   negatiiviset AAD-testit. Toteuttaja ei katselmoi itse.
+5. Selväkielisten sarakkeiden estävät CHECK-ehdot.
+6. PG-yhteisajo, DSQL-probet ja CloudShell-mittaus (KMS + DPU).
+
+### 28.7 GDPR ja Sujuvastin oma vaatimus
+
+GDPR 32 edellyttää riskiin nähden asianmukaista turvallisuutta. Se ei vaadi
+nimenomaan sovellustason salausta. Liiketoimintakenttien sovellustason
+salaus on **Sujuvastin oma, tiukempi vaatimus** ja tuotannon este omistajan
+linjauksen mukaan. Organisaatioeristys, pääsynhallinta, TLS ja tallennuksen
+salaus ovat riskiperusteisen vaatimuksen perustaso.
+
+### 28.8 1.0:n tietojen minimointi (omistajan hyväksyttäväksi)
+
+Rajaukset ja niiden toteutus:
+
+| Rajaus | Tekninen toimenpide | Organisatorinen toimenpide |
+| --- | --- | --- |
+| Sujuvast ei ole potilastietojärjestelmä eikä sosiaalihuollon asiakastietojärjestelmä | ei terveys- tai hoitokenttiä; käyttöehdot ja ohjeet | käyttöehdot kieltävät käytön lakisääteisenä asiakasasiakirjana [VERIFY: laki 703/2023 ja sen asiakastietojärjestelmävaatimukset] |
+| Erityisten henkilötietoryhmien tarkoituksellista tallentamista ei tueta | ei rakenteisia kenttiä; ohjeteksti muistiinpanokentän yhteydessä (lyhyt, senioriystävällinen) | käyttäjäohje |
+| Kutsumanimimalli on ensisijainen | profiiliportti: 1.0-organisaatiot vain alias | – |
+| Ei tarpeettomia tunnistetietoja | Nimimallin kentät tyhjinä (CHECK) | – |
+| GPS minimoidaan | GPS-01: osoitteeton malli, mittaus vain laitteessa ja vain matkan pituus backendiin | – |
+| Vapaatekstin ja kuittien riski | salaus, pääsy vain omistajalle, ei listauspurkua, EXIF-poisto | ohje: älä kirjaa terveystietoja |
+
+Automaattinen terveystietojen tunnistus vapaatekstistä ei ole luotettava,
+eikä sitä luvata.
+
+### 28.9 Ehdotettu uusi KMS-avain: `alias-lookup-digest`-KEK
+
+- **Käyttötarkoitus:** salaa (wrap) organisaatiokohtaisen HMAC-avaimen.
+  Avaimella lasketaan kutsumanimen hakutiiviste (blind index), joka
+  mahdollistaa organisaatiokohtaisen yksilöllisyyden ja tarkan haun ilman
+  selväkielistä nimeä tietokannassa.
+- **Välttämättömyys nykyisellä arkkitehtuurilla:** `key_registry.py` hylkää
+  saman KEK:n käytön useaan tarkoitukseen (`SHARED_KEK_ID_ERROR`), ja
+  `alias-lookup-digest` on oma tarkoituksensa (`key_management.py`). Tällä
+  rakenteella HMAC-avain tarvitsee oman KEK:n.
+- **Vaihtoehdot:**
+
+  | Vaihtoehto | Arvio |
+  | --- | --- |
+  | (a) Uusi KMS-avain | Suositus. Tarkoitukset pysyvät erillään, ja vaarantumisen vaikutusalue rajautuu |
+  | (b) `business-field`-KEK:n yhteiskäyttö | Vaatisi registry-säännön heikentämistä. Ei suositella (turvallisuusportti) |
+  | (c) Hakutiiviste ilman KMS:ää (ohjelmistoavain) | Heikompi suojaus, eikä ole linjassa avainhallintamallin kanssa. Ei suositella |
+  | (d) Ei hakutiivistettä | Yksilöllisyys ja haku vaatisivat jokaisen nimen purkamisen. KMS-kustannus kasvaa ja OCC-yksilöllisyys katoaa. Ei suositella |
+
+- **Todellinen kustannus** (DSQL-COST-01 ja dokumentti 04-aws-pricing):
+  - 1,00 USD/kk avainta kohden kussakin ympäristössä. Esimerkiksi dev ja
+    tuotanto = 2 USD/kk.
+  - Automaattinen tai pyydetty kierto lisää 1 USD/kk ensimmäisestä ja
+    toisesta kierrosta, eli enintään 3 USD/kk/avain/ympäristö.
+  - Pyynnöt 0,03 USD / 10 000. Hakutiivisteen avain puretaan kerran
+    tarvitsevaa pyyntöä kohden, ja määrä mahtuu tilin 20 000 pyynnön
+    kuukausittaiseen ilmaiskiintiöön pienillä käyttäjämäärillä.
+- **Tila:** ei luotu. Luonti vaatii omistajan hyväksynnän (P10) ja A:n
+  AWS-muutoksen.
+
+### 28.10 Kutsumanimen yksilöllisyys samanaikaisissa kirjoituksissa
+
+- Tietokantatakuu on `UNIQUE (organization_id, alias_lookup_digest_hex)`:
+  PostgreSQL:ssä unique-rajoite, DSQL:ssä `CREATE UNIQUE INDEX ASYNC`
+  (`alias_storage_candidate.py`). Tarkistusta ei tehdä pelkästään
+  sovelluksessa ennen kirjoitusta, koska se ei kestä kilpatilanteita.
+- Kaksi samanaikaista luontia tai uudelleennimeämistä samalla nimellä:
+  toinen saa 23505:n (PG) tai commit-konfliktin (DSQL 40001 tai
+  unique-virhe). 23505 → 409 "Kutsumanimi on jo käytössä". 40001 → rajattu
+  uudelleenyritys, joka johtaa 409:ään, jos nimi on varattu.
+- Arkistoitu asiakas pitää nimensä varattuna (PROFILE-ALIAS-02-päätös).
+- Hakutiivisteen avaimen kierto ei saa rikkoa yksilöllisyyttä. Kierto tehdään
+  laskemalla tiiviste uudelleen organisaatio kerrallaan yhdessä
+  transaktiossa tai uuden avainversion sarakkeella. Suunnitellaan ennen
+  kiertoa.
+- Testit:
+  - rinnakkaiset luonnit ja uudelleennimeämiset samalla nimellä
+    (PostgreSQL + DSQL-probe);
+  - normalisointi (alias-unique-v1, Unicode 15.0.0);
+  - eri organisaatiot saavat käyttää samaa nimeä.
