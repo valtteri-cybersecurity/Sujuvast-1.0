@@ -80,6 +80,11 @@ const demoMarkers = [
   'Vie Exceliin',
   'Esikatselu: luvut ovat synteettistä esimerkkidataa',
   'Kuukausittain',
+  // SST-DEMO: the entry button and the notice of the static demo build.
+  'Tutustu esittelyversioon',
+  'Esittelyversio – vain esimerkkitietoja',
+  'demo-entry-button',
+  'demo-notice',
 ];
 
 const textExtensions = ['.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt'];
