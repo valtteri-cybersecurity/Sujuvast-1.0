@@ -46,6 +46,7 @@ ENVIRONMENTS = {
     # APP-INT-01 (agent B): frontend-backend integration worktree.
     "app-int": {"port": 5439, "container": "carelog-postgres-app-int", "worktree": "CareLog-APP-INT"},
     "codex": {"port": 5440, "container": "carelog-postgres-codex", "worktree": "CareLog-CODEX"},
+    "github-final": {"port": 5441, "container": "carelog-postgres-github-final", "worktree": "CareLog-GITHUB-FINAL"},
 }
 
 TEST_HOST = "127.0.0.1"
