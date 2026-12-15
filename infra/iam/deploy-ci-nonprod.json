@@ -177,6 +177,67 @@
         "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-api-activation",
         "arn:aws:lambda:${Region}:${AccountId}:function:sujuvast-${Stage}-scheduled-cleanup"
       ]
+    },
+    {
+      "Sid": "FunctionsOnlyInTheStageVpc",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {
+          "lambda:VpcIds": "${VpcId}"
+        }
+      }
+    },
+    {
+      "Sid": "FunctionsNeverWithoutVpc",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "Null": {
+          "lambda:VpcIds": "true"
+        }
+      }
+    },
+    {
+      "Sid": "FunctionsOnlyInPrivateSubnets",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "lambda:SubnetIds": [
+            "${PrivateSubnetIdA}",
+            "${PrivateSubnetIdB}"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "FunctionsOnlyWithTheLambdaSecurityGroup",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringNotEquals": {
+          "lambda:SecurityGroupIds": [
+            "${LambdaSecurityGroupId}"
+          ]
+        }
+      }
     }
   ]
 }

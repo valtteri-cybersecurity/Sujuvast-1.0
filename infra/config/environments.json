@@ -24,7 +24,8 @@
       "deployFrom": [],
       "apiThrottle": null,
       "functionConcurrency": {},
-      "auroraMaxAcu": 0
+      "auroraMaxAcu": 0,
+      "network": null
     },
     "development": {
       "aws": true,
@@ -62,7 +63,19 @@
         "envelope-verifier-business-field": 1,
         "envelope-verifier-authenticator-seed": 1
       },
-      "auroraMaxAcu": 1
+      "auroraMaxAcu": 1,
+      "network": {
+        "privateSubnetAzCount": 2,
+        "internetGateway": false,
+        "natGateway": false,
+        "ipv6Egress": false,
+        "interfaceEndpoints": [
+          "kms",
+          "email"
+        ],
+        "endpointAzCount": 1,
+        "dnsFirewall": "allowlist-only"
+      }
     },
     "test": {
       "aws": true,
@@ -100,7 +113,19 @@
         "envelope-verifier-business-field": 1,
         "envelope-verifier-authenticator-seed": 1
       },
-      "auroraMaxAcu": 1
+      "auroraMaxAcu": 1,
+      "network": {
+        "privateSubnetAzCount": 2,
+        "internetGateway": false,
+        "natGateway": false,
+        "ipv6Egress": false,
+        "interfaceEndpoints": [
+          "kms",
+          "email"
+        ],
+        "endpointAzCount": 1,
+        "dnsFirewall": "allowlist-only"
+      }
     },
     "demo": {
       "aws": true,
@@ -123,7 +148,8 @@
       ],
       "apiThrottle": null,
       "functionConcurrency": {},
-      "auroraMaxAcu": 0
+      "auroraMaxAcu": 0,
+      "network": null
     },
     "production": {
       "aws": true,
@@ -161,7 +187,19 @@
         "envelope-verifier-business-field": 1,
         "envelope-verifier-authenticator-seed": 1
       },
-      "auroraMaxAcu": 2
+      "auroraMaxAcu": 2,
+      "network": {
+        "privateSubnetAzCount": 2,
+        "internetGateway": false,
+        "natGateway": false,
+        "ipv6Egress": false,
+        "interfaceEndpoints": [
+          "kms",
+          "email"
+        ],
+        "endpointAzCount": 1,
+        "dnsFirewall": "allowlist-only"
+      }
     }
   }
 }

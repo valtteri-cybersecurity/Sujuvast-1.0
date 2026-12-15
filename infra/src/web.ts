@@ -1,10 +1,10 @@
 // Static React frontend of one stage (DEPLOY-01, DEPLOY-02).
 // production, development and test are built with "vite build" (no mocks).
-// Only the demo stage gets the demo build; see D1-architecture.md.
+// Only the demo stage gets the demo build; see infra/design/architecture.md.
 import type { StagePolicy } from './stages';
 
 export interface StageWeb {
-  readonly url: $util.Output<string>;
+  readonly url: string;
 }
 
 export function createWeb(policy: StagePolicy, apiUrl: string | null): StageWeb {
