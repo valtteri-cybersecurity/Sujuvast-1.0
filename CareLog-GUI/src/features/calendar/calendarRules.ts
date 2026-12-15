@@ -28,6 +28,10 @@ function validInstant(value: string | null): Date | null {
 /** The calendar day of a visit, or null when it has none (a visit planned only for a week). */
 export function visitDay(visit: VisitRecord): string | null {
   if (visit.status === 'completed') {
+    // The day the backend gives a completed visit comes first, as its date search uses it too.
+    if (visit.completedDate && isCalendarDate(visit.completedDate)) {
+      return visit.completedDate;
+    }
     const started = validInstant(visit.startedAt);
     if (started) {
       return dateInVisitZone(started);

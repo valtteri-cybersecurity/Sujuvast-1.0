@@ -97,7 +97,12 @@ export function extrasFromVisit(visit: VisitRecord): Partial<PlanExtras> {
   if (visit.description) {
     description = visit.description;
   }
-  return { priority: visit.priority, description };
+  // A visit whose priority is not known starts from the usual one in the form.
+  let priority = NORMAL_PRIORITY;
+  if (visit.priority !== null) {
+    priority = visit.priority;
+  }
+  return { priority, description };
 }
 
 /** The completed details of a visit as a draft of the manual completion. */

@@ -115,6 +115,13 @@ export function addDays(date: string, days: number): string {
   return moved.toISOString().slice(0, 10);
 }
 
+/** How many days the second YYYY-MM-DD date is after the first; negative when it is before. */
+export function daysBetween(from: string, to: string): number {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  return Math.round((end - start) / 86400000);
+}
+
 /**
  * Converts a local day and time to a UTC instant. Returns null for a time that
  * does not exist because the clocks move forward over it. A time that occurs twice
