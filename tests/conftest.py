@@ -95,11 +95,12 @@ def use_the_postgres_engine_of_the_test_server(monkeypatch):
     from carelog.security import postgres_rate_limit_store
     from carelog.security import session_service
     from carelog.services import authorization
+    from carelog.services import alias_clients
 
     def postgres_engine():
         return ENGINE_POSTGRES
 
-    for module in (authorization, session_service, postgres_rate_limit_store, password_authentication):
+    for module in (authorization, session_service, postgres_rate_limit_store, password_authentication, alias_clients):
         monkeypatch.setattr(module, "get_database_engine", postgres_engine)
 
 

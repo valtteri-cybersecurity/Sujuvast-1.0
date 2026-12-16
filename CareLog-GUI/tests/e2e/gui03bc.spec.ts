@@ -404,22 +404,28 @@ test('the completion view validates times, extra options and completes a visit',
     await expect(page.getByLabel('Kirjaa matka')).toBeChecked();
     await expect(page.getByLabel('Kirjaa matka')).toHaveAccessibleDescription('17,1 km');
 
-    // Lisävalinnat has the receipt photo and the file upload.
+    // VisitReceiptsSection opens the current ReceiptForm from Lisää kuitti.
     await page.getByRole('button', { name: /Lisävalinnat/ }).click();
-    await page.locator('#complete-receipt-camera').setInputFiles({
-      name: 'kuitti.jpg',
-      mimeType: 'image/jpeg',
-      buffer: Buffer.from('synthetic'),
-    });
-    await expect(page.getByText('kuitti.jpg')).toBeVisible();
-    await page.getByRole('button', { name: 'Poista kuitti' }).click();
-    await expect(page.getByText('kuitti.jpg')).toHaveCount(0);
-    await page.locator('#complete-receipt-file').setInputFiles({
-      name: 'kuitti.pdf',
-      mimeType: 'application/pdf',
-      buffer: Buffer.from('synthetic'),
-    });
-    await expect(page.getByText('kuitti.pdf')).toBeVisible();
+    await page.getByRole('button', { name: 'Lisää kuitti', exact: true }).click();
+
+    // Protected receipt fields are unavailable in the preview.
+    await expect(page.getByLabel('Ostopaikka')).toHaveCount(0);
+    await expect(page.locator('#receipt-camera')).toHaveCount(0);
+    await expect(page.locator('#receipt-file')).toHaveCount(0);
+
+    await page.getByLabel('Summa (€)').fill('12,50');
+    await page.getByRole('button', { name: 'Lisää kuitti käynnille', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'Käynnin kuitit' })).toContainText('12,50');
+
+    // Removing a draft receipt must not leave it linked.
+    await page.getByRole('button', { name: 'Poista kuitti 1' }).click();
+    await expect(page.getByRole('list', { name: 'Käynnin kuitit' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Lisää kuitti', exact: true }).click();
+    await page.getByLabel('Summa (€)').fill('12,50');
+    await page.getByRole('button', { name: 'Lisää kuitti käynnille', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'Käynnin kuitit' })).toContainText('12,50');
+
     await page.getByRole('button', { name: /Lisävalinnat/ }).click();
 
     // A manual route copied from the planned one: an empty stop and wrong kilometres are
@@ -441,7 +447,7 @@ test('the completion view validates times, extra options and completes a visit',
     await expect(page.getByRole('heading', { name: 'Käynti merkitty toteutuneeksi' })).toBeFocused();
     const status = page.getByRole('status');
     await expect(status).toContainText('tietoja ei tallennettu palvelimelle');
-    await expect(status).toContainText('Kuittia ei tallennettu');
+    await expect(status).toContainText('Kuitti tallennettu.');
     // 4,8 km typed for the first leg, the other legs as planned: 3,1 + 3,4 + 5,4 km.
     await expect(status).toContainText(
       'Matka kirjattiin: Koti → Esimerkkiasiakas 1 → Hilman apteekki → Esimerkkiasiakas 1 → Koti · 16,7 km.',
@@ -777,11 +783,16 @@ test('capture screenshots of both modes', async ({ page }) => {
     await saveButton(page, 'Merkitse toteutuneeksi').scrollIntoViewIfNeeded();
     await capture(`complete-save-visible-${size}`);
     await page.getByRole('button', { name: /Lisävalinnat/ }).click();
-    await page.locator('#complete-receipt-camera').setInputFiles({
-      name: 'kuitti.jpg',
-      mimeType: 'image/jpeg',
-      buffer: Buffer.from('synthetic'),
-    });
+    await page.getByRole('button', { name: 'Lisää kuitti', exact: true }).click();
+
+    // Protected receipt fields are unavailable in the preview.
+    await expect(page.getByLabel('Ostopaikka')).toHaveCount(0);
+    await expect(page.locator('#receipt-camera')).toHaveCount(0);
+    await expect(page.locator('#receipt-file')).toHaveCount(0);
+
+    await page.getByLabel('Summa (€)').fill('12,50');
+    await page.getByRole('button', { name: 'Lisää kuitti käynnille', exact: true }).click();
+    await expect(page.getByRole('list', { name: 'Käynnin kuitit' })).toContainText('12,50');
     await routeMenu(page).selectOption({ label: 'Manuaalinen reitti' });
     await page.getByLabel('Osuus 1: kilometrit').fill('4,8');
     await capture(`complete-options-${size}`, true);
