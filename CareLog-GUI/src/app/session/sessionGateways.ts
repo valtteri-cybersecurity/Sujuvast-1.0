@@ -3,7 +3,7 @@
 import { createContext, useContext } from 'react';
 import { createHttpAliasClientGateway } from '../../api/aliasClientApi';
 import { createHttpCalendarGateway } from '../../api/calendarApi';
-import { createHttpHomeGateway } from '../../api/homeApi';
+import { createHttpAliasHomeGateway } from '../../api/homeApi';
 import { createHttpReportGateway } from '../../api/reportApi';
 import { createHttpRouteGateway } from '../../api/routeApi';
 import { createHttpServiceGateway } from '../../api/serviceApi';
@@ -11,7 +11,7 @@ import { createHttpVisitGateway } from '../../api/visitApi';
 
 export interface SessionGateways {
   organizationId: number;
-  home: ReturnType<typeof createHttpHomeGateway>;
+  home: ReturnType<typeof createHttpAliasHomeGateway>;
   visit: ReturnType<typeof createHttpVisitGateway>;
   calendar: ReturnType<typeof createHttpCalendarGateway>;
   aliasClients: ReturnType<typeof createHttpAliasClientGateway>;
@@ -23,7 +23,7 @@ export interface SessionGateways {
 export function createSessionGateways(organizationId: number): SessionGateways {
   return {
     organizationId,
-    home: createHttpHomeGateway(organizationId),
+    home: createHttpAliasHomeGateway(organizationId),
     visit: createHttpVisitGateway(organizationId),
     calendar: createHttpCalendarGateway(organizationId),
     aliasClients: createHttpAliasClientGateway(organizationId),

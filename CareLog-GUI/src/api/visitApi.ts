@@ -3,6 +3,7 @@
 import { VisitGatewayError } from '../features/visits/visitGateway';
 import { decimalInCents } from '../features/visits/visitRules';
 import type { VisitGateway } from '../features/visits/visitGateway';
+import { createHttpAliasClientGateway } from './aliasClientApi';
 import type {
   ClientOption,
   CompletedVisitRequest,
@@ -81,6 +82,24 @@ function toClientRoute(row: TripRow): SavedRoute {
   };
 }
 
+/** Service options are profile independent; the Alias backend has no visit contract yet. */
+async function loadServiceOptions(requests: OrganizationRequests): Promise<ServiceOption[]> {
+  const serviceRows = asRows(await requests.read<unknown>('/v1/services'));
+  const services: ServiceOption[] = [];
+  for (const row of serviceRows) {
+    const rate = row.default_hourly_rate;
+    if (!isValidId(row.id) || typeof row.name !== 'string' || (rate !== null && typeof rate !== 'string')) {
+      throw new VisitGatewayError('unavailable');
+    }
+    services.push({ id: row.id, name: row.name, defaultHourlyRate: textOrNull(rate) });
+  }
+  return services;
+}
+
+function unsupportedAliasVisitOperation(): never {
+  throw new VisitGatewayError('forbidden');
+}
+
 /** The saved trips of a client as one-leg routes. Shared with the client views. */
 export async function loadClientTrips(
   requests: OrganizationRequests,
@@ -113,7 +132,7 @@ export function createHttpVisitGateway(organizationId: number): VisitGateway {
 
     async loadOptions() {
       const clientRows = asRows(await requests.read<unknown>('/v1/clients'));
-      const serviceRows = asRows(await requests.read<unknown>('/v1/services'));
+      const services = await loadServiceOptions(requests);
 
       // Only what the forms show is kept; contact details are dropped here.
       const clients: ClientOption[] = [];
@@ -122,14 +141,6 @@ export function createHttpVisitGateway(organizationId: number): VisitGateway {
           throw new VisitGatewayError('unavailable');
         }
         clients.push({ id: row.id, name: `${row.first_name} ${row.last_name}` });
-      }
-      const services: ServiceOption[] = [];
-      for (const row of serviceRows) {
-        const rate = row.default_hourly_rate;
-        if (!isValidId(row.id) || typeof row.name !== 'string' || (rate !== null && typeof rate !== 'string')) {
-          throw new VisitGatewayError('unavailable');
-        }
-        services.push({ id: row.id, name: row.name, defaultHourlyRate: textOrNull(rate) });
       }
       return { clients, services };
     },
@@ -190,6 +201,65 @@ export function createHttpVisitGateway(organizationId: number): VisitGateway {
 
     async loadPlannedRoute() {
       return null;
+    },
+  };
+}
+
+/**
+ * Alias has protected nickname storage, but the backend visit and trip contract is still
+ * Business-only. Reads clients through the Alias gateway; all visit and route actions fail
+ * closed until the backend provides profile-aware Alias visit support.
+ */
+export function createHttpAliasVisitGateway(organizationId: number): VisitGateway {
+  const aliasClients = createHttpAliasClientGateway(organizationId);
+  const requests = createOrganizationRequests(organizationId);
+
+  return {
+    isPreview: false,
+    errandSearch: null,
+    places: null,
+
+    async loadOptions() {
+      const records = await aliasClients.loadClients();
+      const services = await loadServiceOptions(requests);
+      const clients: ClientOption[] = [];
+      for (const record of records) {
+        if (!record.archived) {
+          clients.push({ id: record.id, name: record.nickname });
+        }
+      }
+      return { clients, services };
+    },
+
+    async createPlannedVisit() {
+      return unsupportedAliasVisitOperation();
+    },
+    async loadPlannedVisits() {
+      return unsupportedAliasVisitOperation();
+    },
+    async completeVisit() {
+      return unsupportedAliasVisitOperation();
+    },
+    async createCompletedVisit() {
+      return unsupportedAliasVisitOperation();
+    },
+    async saveVisitTrip() {
+      return unsupportedAliasVisitOperation();
+    },
+    async loadClientRoutes(clientId: number) {
+      if (!isValidId(clientId)) {
+        throw new VisitGatewayError('invalid');
+      }
+      return unsupportedAliasVisitOperation();
+    },
+    async loadOwnRoutes() {
+      return unsupportedAliasVisitOperation();
+    },
+    async rememberPlannedRoute() {
+      return unsupportedAliasVisitOperation();
+    },
+    async loadPlannedRoute() {
+      return unsupportedAliasVisitOperation();
     },
   };
 }
