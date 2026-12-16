@@ -4,19 +4,9 @@ import { VisitGatewayError } from '../features/visits/visitGateway';
 import type { VisitErrorKind } from '../features/visits/visitGateway';
 import { ApiError, apiClient, apiDownload } from './client';
 
-const CSRF_COOKIE_NAME = '__Host-carelog_csrf';
+import { ensureCsrfToken } from './csrf';
 // The largest id the backend accepts in a path.
 const MAXIMUM_ID = 2147483647;
-
-function readCookie(name: string): string {
-  for (const part of document.cookie.split(';')) {
-    const cookie = part.trim();
-    if (cookie.startsWith(`${name}=`)) {
-      return cookie.slice(name.length + 1);
-    }
-  }
-  return '';
-}
 
 export function errorKind(error: unknown, isWrite: boolean): VisitErrorKind {
   if (error instanceof ApiError) {
@@ -79,7 +69,9 @@ export interface OrganizationRequests {
   /** Reads a resource. A failure is never a save, so it is unavailable unless refused. */
   read<T>(path: string): Promise<T>;
   /** Sends a state-changing request with the CSRF token. */
-  write<T>(path: string, method: string, body: unknown): Promise<T>;
+  write<T>(path: string, method: string, body: unknown, extraHeaders?: Record<string, string>): Promise<T>;
+  /** Sends a file as the raw body of a state-changing request, with the CSRF token. */
+  upload(path: string, body: Blob, contentType: string): Promise<void>;
   /** Downloads a file. A failure is never a save, so it is unavailable unless refused. */
   download(path: string): Promise<Blob>;
 }
@@ -94,12 +86,28 @@ export function createOrganizationRequests(organizationId: number): Organization
   }
   const headers = { 'X-Organization-Id': String(organizationId) };
 
-  async function ensureCsrfToken(): Promise<string> {
-    if (!readCookie(CSRF_COOKIE_NAME)) {
-      await apiClient<void>('/v1/auth/csrf');
+  async function writeWithToken<T>(path: string, init: RequestInit, extraHeaders: Record<string, string>): Promise<T> {
+    let token = '';
+    try {
+      token = await ensureCsrfToken();
+    } catch (error) {
+      // Nothing was sent yet, so this failure cannot have saved anything.
+      throw new VisitGatewayError(errorKind(error, false));
     }
-    return readCookie(CSRF_COOKIE_NAME);
+    if (!token) {
+      throw new VisitGatewayError('unavailable');
+    }
+
+    try {
+      return await apiClient<T>(path, {
+        ...init,
+        headers: { ...extraHeaders, ...headers, 'X-CSRF-Token': token },
+      });
+    } catch (error) {
+      throw new VisitGatewayError(errorKind(error, true));
+    }
   }
+
 
   return {
     headers,
@@ -112,27 +120,12 @@ export function createOrganizationRequests(organizationId: number): Organization
       }
     },
 
-    async write<T>(path: string, method: string, body: unknown): Promise<T> {
-      let token = '';
-      try {
-        token = await ensureCsrfToken();
-      } catch (error) {
-        // Nothing was sent yet, so this failure cannot have saved anything.
-        throw new VisitGatewayError(errorKind(error, false));
-      }
-      if (!token) {
-        throw new VisitGatewayError('unavailable');
-      }
+    async write<T>(path: string, method: string, body: unknown, extraHeaders: Record<string, string> = {}): Promise<T> {
+      return writeWithToken<T>(path, { method, body: JSON.stringify(body) }, extraHeaders);
+    },
 
-      try {
-        return await apiClient<T>(path, {
-          method,
-          headers: { ...headers, 'X-CSRF-Token': token },
-          body: JSON.stringify(body),
-        });
-      } catch (error) {
-        throw new VisitGatewayError(errorKind(error, true));
-      }
+    async upload(path: string, body: Blob, contentType: string): Promise<void> {
+      await writeWithToken<unknown>(path, { method: 'PUT', body }, { 'Content-Type': contentType });
     },
 
     async download(path: string): Promise<Blob> {

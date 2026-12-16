@@ -3,6 +3,7 @@ import pytest
 from psycopg import sql
 
 from carelog.database import postgres_permissions
+from tests.document_support import install_test_documents, PINS
 from tests.legacy_activation_matrix import LEGACY_ACTIVATION
 from tests.legacy_activation_matrix import legacy_activation_registered
 from tests.postgres_helpers import assert_postgres_error
@@ -991,8 +992,9 @@ def test_the_definer_functions_belong_to_a_role_that_cannot_log_in(
 
 
 def test_the_legacy_functions_are_refused_and_redemption_needs_the_token(
-    migrated_cursor, runtime_roles
+    migrated_cursor, runtime_roles, monkeypatch
 ):
+    install_test_documents(migrated_cursor, monkeypatch)
     # v025 (F-03): neither activation login can execute the legacy acceptance
     # or completion of v024. Redemption belongs to the verifier, and without a
     # valid raw token it returns NULL and writes nothing.
@@ -1008,13 +1010,16 @@ def test_the_legacy_functions_are_refused_and_redemption_needs_the_token(
                 role_cursor, psycopg.errors.InsufficientPrivilege, statement
             )
 
-    redemption = DEFINER_CALLS[0]
+    redemption = (
+        "SELECT carelog_definer.redeem_documented_invitation("
+        "%s::bytea, %s::text, %s::text, %s::bytea, %s::integer, %s::text, %s::text, %s::text, %s::text)"
+    )
     connection = connect_as_verifier()
     connection.autocommit = True
     with connection, connection.cursor() as role_cursor:
-        role_cursor.execute(redemption)
+        role_cursor.execute(redemption, (b"invalid", "A", "x", b"invalid", 1, *PINS))
         assert role_cursor.fetchone() == (None,)
-        for statement in DEFINER_CALLS[1:]:
+        for statement in DEFINER_CALLS:
             assert_postgres_error(
                 role_cursor, psycopg.errors.InsufficientPrivilege, statement
             )

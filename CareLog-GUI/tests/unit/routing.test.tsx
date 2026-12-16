@@ -32,10 +32,11 @@ describe('application routing and navigation', () => {
     await user.click(screen.getByTestId('dev-preview-button'));
     expect(screen.getByRole('heading', { name: 'Tervetuloa' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Luo matka' }));
-    await user.click(screen.getByRole('button', { name: 'Luo käynti' }));
-    expect(screen.queryByText(/Toiminto 'Luo matka'/)).not.toBeInTheDocument();
+    // Luo käynti is in the sidebar right under Etusivu; it opens the visit view and is marked.
+    const sidebar = screen.getByLabelText('Päänavigaatio');
+    await user.click(within(sidebar).getByRole('button', { name: 'Luo käynti' }));
     expect(screen.getByRole('heading', { name: 'Luo käynti' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: 'Luo käynti' })).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByRole('form', { name: 'Pikamerkintä' })).toBeInTheDocument();
   });
 

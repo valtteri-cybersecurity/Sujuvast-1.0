@@ -400,12 +400,23 @@ def kms_recovery_entry():
     )
 
 
+def kms_alias_entry():
+    return kms_entry(
+        kek_id="rot-alias-kek",
+        kek_version=1,
+        key_state="active",
+        backend_reference="arn:aws:kms:eu-north-1:000000000000:key/FAKE-rot-alias-1",
+        key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+    )
+
+
 def kms_before_registry():
     """The registry before the move: the old business key is active."""
     entries = [
         kms_entry(kek_id=KEK_ID, kek_version=1, key_state="active", backend_reference=ARN_OLD),
         kms_mfa_entry(),
         kms_recovery_entry(),
+        kms_alias_entry(),
     ]
     return kr.KeyRegistry(environment="test", entries=entries)
 
@@ -422,7 +433,7 @@ def kms_after_registry():
     )
     registry = kr.KeyRegistry(
         environment="test",
-        entries=[old_entry, new_entry, kms_mfa_entry(), kms_recovery_entry()],
+        entries=[old_entry, new_entry, kms_mfa_entry(), kms_recovery_entry(), kms_alias_entry()],
     )
     policy = privileged.PrivilegedKeyPolicy(
         registry=registry,

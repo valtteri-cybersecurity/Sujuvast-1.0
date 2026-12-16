@@ -1,27 +1,17 @@
-import { House } from 'lucide-react';
+import { House, Sun } from 'lucide-react';
 import { GoldSwoop } from '../../assets/decorations/GoldSwoop';
-import desktopWelcomeHeadingUrl from '../../assets/decorations/desktop-tervetuloa-heading.webp';
 import { LilyDecoration } from '../../components/LilyDecoration';
 
+/** The greeting of the home page, as in the laptop screen of the public home page. */
 export function WelcomeSection() {
   return (
     <>
-      <section className="welcome-hero" aria-labelledby="desktop-welcome-title">
-        <LilyDecoration variant="desktop-left" className="welcome-hero__lily welcome-hero__lily--left" />
-        <div className="welcome-hero__content">
-          <h1 id="desktop-welcome-title">
-            <span className="sr-only">Tervetuloa</span>
-            <img
-              className="welcome-hero__heading-image"
-              src={desktopWelcomeHeadingUrl}
-              alt=""
-              aria-hidden="true"
-              decoding="async"
-            />
-          </h1>
-          <p>Sujuvampaa arkea joka päivään.</p>
+      <section className="home-greeting" aria-labelledby="desktop-welcome-title">
+        <Sun className="home-greeting__icon" aria-hidden="true" />
+        <div className="home-greeting__text">
+          <h1 id="desktop-welcome-title">Tervetuloa</h1>
+          <p>Tässä päivän tilanne yhdellä silmäyksellä.</p>
         </div>
-        <LilyDecoration variant="desktop-right" className="welcome-hero__lily welcome-hero__lily--right" />
       </section>
 
       <div className="mobile-home-heading">

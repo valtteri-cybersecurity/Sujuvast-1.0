@@ -6,11 +6,20 @@ def reserve_client_id(cursor: Cursor) -> int:
     # of an alias nickname binds the client id, so it is needed before the
     # encryption. A reserved id that is never inserted is only a gap.
     # Aurora DSQL has BIGINT sequences, and nextval() needs USAGE or UPDATE on
-    # the sequence there too; pg_get_serial_sequence is not probed on DSQL.
-    # ACTIVATION BLOCKER: the runtime account has no USAGE on any sequence.
-    # Agent A's decision (owner approval pending): an explicit permission
-    # matrix entry, USAGE on the clients id sequence for the client-writing
-    # capability only.
-    cursor.execute("SELECT nextval(pg_get_serial_sequence('clients', 'id'))")
+    # the sequence there too. The baseline pins this name and its validator
+    # requires USAGE on this sequence only, never UPDATE/setval. The same
+    # name is used by the PostgreSQL identity and the Profile ACL candidate.
+    cursor.execute("SELECT nextval('public.clients_id_seq'::regclass)")
 
-    return cursor.fetchone()[0]
+    row = cursor.fetchone()
+    # Customer API paths and service checks use the signed 32-bit ID range.
+    # DSQL's identity sequence is BIGINT, so refuse exhaustion past the range
+    # the application can safely address instead of creating an unusable row.
+    if (
+        row is None
+        or type(row[0]) is not int
+        or row[0] < 1
+        or row[0] > 2147483647
+    ):
+        raise RuntimeError("Invalid reserved client identity")
+    return row[0]

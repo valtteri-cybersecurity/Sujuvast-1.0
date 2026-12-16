@@ -7,8 +7,14 @@ def select_client(
     client_id: int,
     for_update: bool = False
 ) -> dict | None:
+    # Named columns, never SELECT *: a column added later (for example an
+    # encrypted alias field) is not read without a review (OPT-02). These
+    # are all the columns of the person client that the callers use.
     sql = """
-        SELECT *
+        SELECT id, organization_id, first_name, last_name, phone, email,
+               street_address, postal_code, city, distance_from_home_km,
+               archived_at, created_at, updated_at,
+               created_by_user_id, updated_by_user_id
         FROM clients
         WHERE id = %s
         AND organization_id = %s

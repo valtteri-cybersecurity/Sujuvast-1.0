@@ -159,3 +159,41 @@ class OrganizationKeyPreparationError(RuntimeError):
 # The message is fixed and never holds the driver error.
 class TransactionRolledBackError(RuntimeError):
     pass
+
+
+# Receipt storage (RECEIPT-02). The messages are fixed and never hold a
+# merchant, a note, an amount or file content.
+
+# Raised when a receipt does not exist, is deleted, or belongs to another
+# organization or worker. The three cases give the same error.
+class ReceiptNotFoundError(ValueError):
+    pass
+
+
+# Raised when a receipt write could not be applied because the row changed
+# at the same time (a revision or state check refused it). The client may
+# read the receipt again and retry.
+class ReceiptConflictError(ValueError):
+    pass
+
+
+# Raised when the merchant, the notes or a file of a receipt cannot be
+# protected: the organization write gate of the Security Layer is closed or
+# no key is available. Nothing was saved.
+class ReceiptProtectionUnavailableError(RuntimeError):
+    pass
+
+
+# Raised when the file of a receipt cannot be given: none is stored, its row
+# is not in the stored state, or its object failed the integrity checks. No
+# partial content is ever given.
+class ReceiptFileUnavailableError(RuntimeError):
+    pass
+
+
+# Raised when a receipt request is over a rate limit (R7). retry_after_seconds
+# tells only when to try again, never which limit applied.
+class ReceiptRateLimitedError(RuntimeError):
+    def __init__(self, retry_after_seconds: int):
+        super().__init__("Too many requests")
+        self.retry_after_seconds = retry_after_seconds

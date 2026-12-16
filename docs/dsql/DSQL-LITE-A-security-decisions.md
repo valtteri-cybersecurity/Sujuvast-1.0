@@ -140,14 +140,23 @@ per request (the organization's lookup key): a single read goes from 1 to 2, a
 page of N from N to N+1. Decision for 1.0: do not recalculate on read; an
 offline consistency check can do it when needed.
 
-### Activating alias-lookup-digest (not done)
+### Alias lookup purpose registered in code; runtime activation pending
 
-The constant exists in `key_management.py`; the purpose is refused. Activation
-needs, in one approved step: the purpose in `APPROVED_KEY_PURPOSES` and runtime
-grants; a new KEK and one active entry in **every** registry, including the
-development keys (a KMS key costs money: owner approval);
-`create_alias_lookup_key` and `lookup_key_context` passing `organization_id`;
-rotation targets; then v027, grants and the client id privilege.
+The purpose is in `APPROVED_KEY_PURPOSES` and requires its own active registry
+entry. The `alias-runtime` capability can decrypt its wrapped key but cannot
+create a new one. No production key or runtime credential was created. The
+organization sealing gate remains closed.
+
+Earlier activation
+preparation now binds the lookup key's `KeyContext` to the authorized
+organization id at creation, unwrap and rewrap. Moving a wrapped key row and
+changing its stored organization id cannot make it usable for another
+organization; a missing or wrong key still fails closed. This change does not
+register the purpose or open the organization sealing gate.
+
+Production activation still needs an approved KEK and active entry in every
+registry, real IAM/key policies, rotation targets, v027, its grants and the
+client id privilege. A KMS key costs money and requires owner approval.
 
 ## 3. Runtime
 

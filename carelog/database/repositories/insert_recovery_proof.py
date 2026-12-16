@@ -26,6 +26,8 @@ def insert_recovery_proof(
     # Returns the id of the proof, or None if the account is not active, the
     # credential or the generation is not the expected one, or the digest
     # exists already.
+    # The named constraint covers BYTEA on PostgreSQL and the generated
+    # hex key on DSQL. The open connection already selects the database.
     execute_auth_statement(
         cursor,
         """
@@ -53,7 +55,8 @@ def insert_recovery_proof(
                 AND c.user_id = %s
                 AND c.version = %s
           )
-        ON CONFLICT (challenge_digest) DO NOTHING
+        ON CONFLICT ON CONSTRAINT uq_mfa_challenges_challenge_digest
+        DO NOTHING
         RETURNING id
         """,
         (

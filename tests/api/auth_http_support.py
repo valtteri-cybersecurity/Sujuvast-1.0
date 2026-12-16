@@ -77,6 +77,7 @@ from carelog.services.trips import add_trip
 from carelog.services.visit_notes import add_visit_note
 from carelog.services.visits import add_planned_visit
 from carelog.services.visits import complete_visit
+from tests.document_support import install_test_documents
 from tests.postgres_helpers import insert_invitation
 from tests.postgres_helpers import insert_membership
 from tests.postgres_helpers import insert_organization
@@ -531,6 +532,7 @@ def http_env(
     # The recovery digester of the runtime has material version 1, and a set of
     # recovery codes is stored only under the current key version.
     insert_recovery_digest_key_row(cursor)
+    install_test_documents(cursor, monkeypatch)
 
     env = HttpEnv(
         cursor,

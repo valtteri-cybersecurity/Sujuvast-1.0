@@ -154,6 +154,27 @@ def check_production_startup(
     if mode is None:
         raise StartupSecurityError((BLOCKER_RUNTIME_MODE,))
 
+    dsql_selected = environ.get("CARELOG_DB_ENGINE") == "dsql"
+    if not is_production_mode(mode):
+        from dotenv import dotenv_values
+        from carelog.database.postgres_connection import ENV_FILE
+
+        if ENV_FILE.is_file():
+            local_settings = dotenv_values(ENV_FILE)
+            if local_settings.get("CARELOG_DB_ENGINE") == "dsql":
+                dsql_selected = True
+    if dsql_selected:
+        from carelog.database.dsql_acl_validator import require_dsql_activation
+        from carelog.database.dsql_acl_validator import DsqlSecurityValidationError
+
+        refused = False
+        try:
+            require_dsql_activation()
+        except DsqlSecurityValidationError:
+            refused = True
+        if refused:
+            raise StartupSecurityError(("dsql-live-security-unverified",))
+
     if not is_production_mode(mode):
         return mode
 

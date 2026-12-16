@@ -217,6 +217,25 @@ def test_provider_credential_lives_15_minutes_and_passes_the_dsql_check(
     )
 
 
+def test_provider_caps_token_expiry_to_aws_environment_expiry(restore_botocore_logger):
+    environ = make_aws_environ({
+        "AWS_CREDENTIAL_EXPIRATION": "2026-12-12T12:04:00Z",
+    })
+    provider = DsqlCredentialProvider(hostname=DSQL_HOST, environ=environ)
+
+    credential = provider.get_credential(NOW)
+
+    assert credential.expires_at == NOW + timedelta(minutes=4)
+
+
+def test_provider_fails_closed_for_invalid_aws_environment_expiry():
+    environ = make_aws_environ({"AWS_CREDENTIAL_EXPIRATION": "invalid"})
+    provider = DsqlCredentialProvider(hostname=DSQL_HOST, environ=environ)
+
+    with pytest.raises(CredentialError):
+        provider.get_credential(NOW)
+
+
 def test_asked_token_lifetime_is_the_limit_of_the_connection_code():
     assert dsql_credentials.TOKEN_LIFETIME == timedelta(minutes=15)
     assert dsql_credentials.TOKEN_LIFETIME == workload_credentials.DSQL_MAX_CREDENTIAL_LIFETIME

@@ -1,9 +1,11 @@
 """Parameterized calls to the candidate's bound activation MFA operations."""
 
+from datetime import datetime
 from datetime import timezone
 
 from psycopg import Cursor
 
+from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.database.repositories.auth_statement import execute_auth_statement
 
 
@@ -25,8 +27,12 @@ def start_activation_enrollment(
         ),
     )
     row = cursor.fetchone()
-    if row is None or row[0] is None:
+    if row is None or len(row) != 1:
+        raise AuthStatementError(None)
+    if row[0] is None:
         return None
+    if type(row[0]) is not datetime or row[0] == datetime.min:
+        raise AuthStatementError(None)
     return row[0].replace(tzinfo=timezone.utc)
 
 
@@ -66,6 +72,8 @@ def complete_verified_activation(
         (token, authenticator_id, authenticator_version, time_step, material_version, code_digests),
     )
     row = cursor.fetchone()
-    if row is None:
-        return None
+    if row is None or len(row) != 1:
+        raise AuthStatementError(None)
+    if row[0] is not None and (type(row[0]) is not int or row[0] < 1):
+        raise AuthStatementError(None)
     return row[0]

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from carelog.services.clients import (
     get_clients,
@@ -25,9 +25,20 @@ from carelog.api.v1.schemas.clients import (
 router = APIRouter()
 
 @router.get("/clients", response_model=list[ClientResponse])
-def list_clients(access: OrganizationAccess = Depends(get_current_access)):
-    clients = get_clients(access)
-    return clients
+def list_clients(
+    access: OrganizationAccess = Depends(get_current_access),
+    after_id: int | None = Query(default=None, ge=0, le=2147483647),
+    limit: int | None = Query(default=None, ge=1, le=50),
+):
+    # Without paging parameters the whole list, as before. With limit (and
+    # optionally after_id, default 0) one page in id order.
+    if limit is None and after_id is None:
+        return get_clients(access)
+    if after_id is None:
+        after_id = 0
+    if limit is None:
+        limit = 50
+    return get_clients(access, after_id=after_id, limit=limit)
 
 @router.post(
     "/clients",

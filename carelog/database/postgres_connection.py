@@ -13,6 +13,7 @@ from carelog.config.runtime_mode import is_production_mode
 from carelog.database.database_settings import AUTH_MODE_IAM_TOKEN
 from carelog.database.database_settings import AUTH_MODE_SETTING
 from carelog.database.database_settings import DSQL_AUTH_MODE_ERROR
+from carelog.database.database_settings import DSQL_LIBPQ_VARIABLE_ERROR
 from carelog.database.database_settings import DSQL_TLS_ERROR
 from carelog.database.database_settings import ENGINE_DSQL
 from carelog.database.database_settings import ENGINE_SETTING
@@ -20,6 +21,9 @@ from carelog.database.database_settings import ENGINES
 from carelog.database.database_settings import INVALID_SETTING_ERROR
 from carelog.database.database_settings import PRODUCTION_SSLMODE
 from carelog.database.database_settings import build_development_settings
+from carelog.database.database_settings import check_root_certificate_file
+from carelog.database.database_settings import contains_libpq_variables
+from carelog.database.database_settings import get_dsql_endpoint_region
 from carelog.database.database_settings import load_production_database_settings
 from carelog.database.workload_credentials import DSQL_MAX_CREDENTIAL_LIFETIME
 from carelog.database.workload_credentials import MAX_CREDENTIAL_LIFETIME
@@ -38,6 +42,9 @@ TOKEN_TLS_ERROR = (
     "the auth mode iam-token needs sslmode verify-full and a root certificate file"
 )
 CONNECTION_FAILED_ERROR = "the database connection failed"
+TOKEN_LIBPQ_VARIABLE_ERROR = (
+    "PG environment variables are not allowed with the auth mode iam-token"
+)
 
 # TCP keepalive and user timeout of every connection (SEC-V1-04D-R4B, H2). A
 # peer that stops answering (a network black hole) fails the socket after
@@ -140,7 +147,25 @@ def get_postgres_connection(
     from the settings here and is not checked by the callers.
     """
     settings = load_database_settings()
+    return open_database_connection(
+        settings,
+        database=database,
+        user=user,
+        password=password,
+        credential_provider=credential_provider,
+    )
 
+
+def open_database_connection(
+    settings, database=None, user=None, password=None, *, credential_provider=None
+):
+    """Open a connection from settings that a settings loader has checked.
+
+    get_postgres_connection uses this with the injected settings. The Aurora
+    DSQL development tool (devtools/dsql_live_smoke.py) uses it with settings
+    that build_development_settings has checked, so both use the same rules
+    for the token, TLS and the connection arguments.
+    """
     production = is_production_mode(settings.runtime_mode)
     uses_token = settings.auth_mode == AUTH_MODE_IAM_TOKEN
 
@@ -151,22 +176,39 @@ def get_postgres_connection(
     uses_dsql = settings.engine == ENGINE_DSQL
 
     if uses_dsql:
-        # The settings loader already refuses these. The token, the verified
-        # TLS mode and the overrides are checked again here, whatever built
-        # the settings. The host and the root certificate file are checked by
-        # the settings loader only.
+        # The settings loader already refuses these. Everything is checked
+        # again here, whatever built the settings (S1/S2 of the security
+        # contract v2): open_database_connection accepts a settings object
+        # from its caller, so the token, the verified TLS mode, the
+        # overrides, the endpoint host and the root certificate file must
+        # never depend on the loader alone.
         if not uses_token:
             raise ConfigurationError(DSQL_AUTH_MODE_ERROR)
         if settings.sslmode != PRODUCTION_SSLMODE or settings.sslrootcert is None:
             raise ConfigurationError(DSQL_TLS_ERROR)
         if database is not None or user is not None or password is not None:
             raise ConfigurationError(DSQL_OVERRIDE_ERROR)
+        # Raises ConfigurationError unless the host is a cluster endpoint
+        # in an approved region.
+        get_dsql_endpoint_region(settings.host)
 
     if uses_token:
         # A token is sent only over a verified TLS connection, in every
         # runtime mode and with every engine.
         if settings.sslmode != PRODUCTION_SSLMODE or settings.sslrootcert is None:
             raise ConfigurationError(TOKEN_TLS_ERROR)
+        # The root certificate file is read and checked again (path, type,
+        # owner, permissions, size, certificate markers), so a hand-built
+        # settings object cannot point libpq at an unchecked trust store.
+        # The production fingerprint stays the loader's check.
+        check_root_certificate_file(settings.sslrootcert)
+        # libpq reads PG* variables of the process itself (for example
+        # PGSSLMAXPROTOCOLVERSION or PGSERVICEFILE), so the loader's check
+        # is repeated here for a settings object built by hand.
+        if contains_libpq_variables(os.environ):
+            if uses_dsql:
+                raise ConfigurationError(DSQL_LIBPQ_VARIABLE_ERROR)
+            raise ConfigurationError(TOKEN_LIBPQ_VARIABLE_ERROR)
 
     if production:
         if database is not None or user is not None or password is not None:
@@ -203,10 +245,54 @@ def get_postgres_connection(
     if budget is not None:
         connect_timeout = budget.get_connect_timeout_seconds(settings.connect_timeout)
 
+    arguments = build_connection_arguments(
+        host=settings.host,
+        port=settings.port,
+        dbname=database,
+        user=user,
+        password=password,
+        connect_timeout=connect_timeout,
+        sslmode=settings.sslmode,
+        sslrootcert=settings.sslrootcert,
+        strict_transport=production or uses_token,
+    )
+
+    # The values are in the arguments now. The local names are cleared, so
+    # that a traceback or a debugger does not show the secrets.
+    password = None
+    credential = None
+
+    if production or uses_token:
+        return _connect_with_fixed_error(arguments)
+
+    connection = psycopg.connect(**arguments)
+
+    return connection
+
+
+def build_connection_arguments(
+    *,
+    host,
+    port,
+    dbname,
+    user,
+    password,
+    connect_timeout,
+    sslmode,
+    sslrootcert,
+    strict_transport,
+):
+    """Return the psycopg arguments of a connection.
+
+    The runtime connection and the Aurora DSQL administrator connection
+    (dsql_admin_connection) both use this, so their TLS and socket rules can
+    never drift apart. strict_transport is True in production and for every
+    token connection: no Kerberos encryption and no TLS older than 1.2.
+    """
     arguments = {
-        "host": settings.host,
-        "port": settings.port,
-        "dbname": database,
+        "host": host,
+        "port": port,
+        "dbname": dbname,
         "user": user,
         "password": password,
         "connect_timeout": connect_timeout,
@@ -220,28 +306,27 @@ def get_postgres_connection(
 
     # These TLS settings go to psycopg (libpq) unchanged. Production always
     # has sslmode verify-full and a root certificate file.
-    if settings.sslmode is not None:
-        arguments["sslmode"] = settings.sslmode
-    if settings.sslrootcert is not None:
-        arguments["sslrootcert"] = settings.sslrootcert
+    if sslmode is not None:
+        arguments["sslmode"] = sslmode
+    if sslrootcert is not None:
+        arguments["sslrootcert"] = sslrootcert
 
     # Production and every connection with a token (so also Aurora DSQL)
     # never try Kerberos encryption and never accept an old TLS version.
-    if production or uses_token:
+    if strict_transport:
         arguments["gssencmode"] = "disable"
         arguments["ssl_min_protocol_version"] = "TLSv1.2"
 
-    # The values are in the arguments now. The local names are cleared, so
-    # that a traceback or a debugger does not show the secrets.
-    password = None
-    credential = None
+    return arguments
 
-    if production or uses_token:
-        return _connect_with_fixed_error(arguments)
 
-    connection = psycopg.connect(**arguments)
+def connect_with_fixed_error(arguments):
+    """Open a connection; a failure raises the fixed connection error.
 
-    return connection
+    For the administrator connection of Aurora DSQL, which must hide the
+    driver error like the runtime does.
+    """
+    return _connect_with_fixed_error(arguments)
 
 
 def _get_dsql_runtime_provider(host):
@@ -275,6 +360,14 @@ def _get_dsql_runtime_provider(host):
     return provider
 
 
+class DatabaseAuthenticationError(DatabaseConnectionError):
+    """The database explicitly rejected authentication."""
+
+
+class DatabaseCertificateError(DatabaseConnectionError):
+    """TLS certificate validation failed."""
+
+
 def _connect_with_fixed_error(arguments):
     """Open a connection and hide the driver error if it fails.
 
@@ -283,8 +376,20 @@ def _connect_with_fixed_error(arguments):
     the password, are cleared before the new error is raised.
     """
     connection = None
+    failure = DatabaseConnectionError(CONNECTION_FAILED_ERROR)
     try:
         connection = psycopg.connect(**arguments)
+    except psycopg.OperationalError as error:
+        # libpq can omit the SQLSTATE during connection establishment.
+        # Only a fixed classification can cross the driver boundary.
+        message = str(error).strip()
+        if "certificate verify failed" in message:
+            failure = DatabaseCertificateError(CONNECTION_FAILED_ERROR)
+        elif len(message.splitlines()) == 1 and (
+            error.sqlstate in ("28000", "28P01")
+            or 'FATAL:  IAM authentication failed for user "' in message
+        ):
+            failure = DatabaseAuthenticationError(CONNECTION_FAILED_ERROR)
     except Exception:
         # The new error is raised below, outside this block, so that the
         # driver error is not attached to it in the exception chain. A
@@ -293,6 +398,6 @@ def _connect_with_fixed_error(arguments):
 
     if connection is None:
         arguments.clear()
-        raise DatabaseConnectionError(CONNECTION_FAILED_ERROR)
+        raise failure
 
     return connection

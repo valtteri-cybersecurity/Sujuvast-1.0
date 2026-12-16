@@ -871,6 +871,103 @@ class DeployGateTest(unittest.TestCase):
         self.assertEqual(infra_checks.strip_comments("a = '//x'; // y"), "a = '//x'; ")
 
 
+
+DSQL_LIVE_PATH = infra_checks.WORKFLOWS_DIR / "dsql-live.yml"
+
+
+class DsqlLiveWorkflowTest(unittest.TestCase):
+    """DSQL-AUTO-01R: the exception is exact and bound to one file name."""
+
+    def setUp(self):
+        self.text = DSQL_LIVE_PATH.read_text(encoding="utf-8")
+
+    def check(self, text, name="dsql-live.yml"):
+        return infra_checks.check_workflow(name, text)
+
+    def changed(self, old, new):
+        self.assertEqual(self.text.count(old), 1, old)
+        return self.text.replace(old, new)
+
+    def test_approved_workflow_passes(self):
+        self.assertEqual(self.check(self.text), [])
+
+    def test_same_file_under_other_names_is_refused(self):
+        for name in ("x.yml", "ci.yml", "cloud-checks.yml", "dsql-live.yaml", "dsql-live-2.yml"):
+            findings = self.check(self.text, name)
+            self.assertTrue(any_contains(findings, "OIDC token"), name)
+            self.assertTrue(any_contains(findings, "deployment tool in a run step (aws)"), name)
+            self.assertTrue(any_contains(findings, "AWS credential variable AWS_ROLE_ARN"), name)
+
+    def test_other_triggers_are_refused(self):
+        variants = (
+            self.changed("on:\n  push:\n", "on:\n  workflow_dispatch:\n  push:\n"),
+            self.changed("      - dsql-ci/run\n", "      - dsql-ci/run\n      - development\n"),
+            self.changed("      - dsql-ci/run\n", "      - dsql-ci/*\n"),
+            self.changed("on:\n  push:\n", "on:\n  pull_request:\n  push:\n"),
+        )
+        for text in variants:
+            self.assertTrue(any_contains(self.check(text), "only trigger"))
+
+    def test_other_aws_commands_are_refused(self):
+        variants = (
+            self.changed("aws dsql generate-db-connect-auth-token", "aws dsql generate-db-connect-admin-auth-token"),
+            self.changed("aws sts get-caller-identity --query Arn --output text)\"\n          if [ \"${arn}\" = ",
+                         "aws sts assume-role --role-arn x)\"\n          if [ \"${arn}\" = "),
+            self.changed("aws cloudwatch get-metric-statistics", "aws iam list-roles; aws cloudwatch get-metric-statistics"),
+            self.changed("aws dsql generate-db-connect-auth-token", "aws dsql delete-cluster --identifier x; aws dsql generate-db-connect-auth-token"),
+        )
+        for text in variants:
+            self.assertTrue(any_contains(self.check(text), "deployment tool in a run step (aws)"))
+
+    def test_aws_call_of_another_job_is_refused(self):
+        text = self.changed("          echo \"ROOT-CERT   PASS     Amazon Root CA 1, SHA-256 checked\"\n",
+                            "          aws sts get-caller-identity\n")
+        self.assertTrue(any_contains(self.check(text), "job network step"))
+
+    def test_id_token_in_network_job_is_refused(self):
+        text = self.changed("    timeout-minutes: 5\n    permissions: {}\n",
+                            "    timeout-minutes: 5\n    permissions:\n      id-token: write\n")
+        self.assertTrue(any_contains(self.check(text), "job network: permissions differ"))
+
+    def test_wider_permissions_are_refused(self):
+        text = self.changed("    permissions:\n      contents: read\n      id-token: write\n    steps:",
+                            "    permissions:\n      contents: write\n      id-token: write\n    steps:")
+        self.assertTrue(any_contains(self.check(text), "job runtime: permissions differ"))
+        text = self.changed("permissions: {}\n\nconcurrency:", "permissions:\n  id-token: write\n\nconcurrency:")
+        self.assertTrue(any_contains(self.check(text), "top-level permissions must be empty"))
+
+    def test_tag_pins_are_refused(self):
+        text = self.changed("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                            "actions/upload-artifact@v7")
+        self.assertTrue(any_contains(self.check(text), "pinned to a commit SHA"))
+
+    def test_kill_switch_and_branch_condition_are_required(self):
+        text = self.text.replace(" && vars.DSQL_CI_ENABLED == 'true'", "", 1)
+        self.assertTrue(any_contains(self.check(text), "kill switch condition"))
+
+    def test_environment_file_secrets_and_xtrace_are_refused(self):
+        marker = "          now=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"\n"
+        for added in ("echo x >> \"${GITHUB_ENV}\"", "set -x", "echo ${{ secrets.X }}"):
+            text = self.changed(marker, "          " + added + "\n" + marker)
+            self.assertNotEqual(self.check(text), [], added)
+
+    def test_long_timeout_concurrency_and_extra_job_are_refused(self):
+        text = self.changed("    timeout-minutes: 15\n", "    timeout-minutes: 60\n")
+        self.assertTrue(any_contains(self.check(text), "timeout-minutes"))
+        text = self.changed("  cancel-in-progress: false\n", "  cancel-in-progress: true\n")
+        self.assertTrue(any_contains(self.check(text), "one run at a time"))
+        text = self.changed("jobs:\n", "jobs:\n  extra:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo\n")
+        self.assertTrue(any_contains(self.check(text), "exactly gate, network and runtime"))
+
+    def test_other_workflows_keep_the_d1_rules(self):
+        text = SAFE_WORKFLOW.replace("contents: read", "contents: read\n  id-token: write")
+        self.assertTrue(any_contains(self.check(text, "x.yml"), "OIDC token"))
+        self.assertTrue(any_contains(self.check(self_with_aws(), "x.yml"), "deployment tool"))
+
+
+def self_with_aws() -> str:
+    return SAFE_WORKFLOW.replace("python3 -I infra/checks/infra_checks.py", "aws sts get-caller-identity")
+
 def any_contains(findings: list, text: str) -> bool:
     for finding in findings:
         if text in finding:

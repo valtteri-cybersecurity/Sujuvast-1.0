@@ -20,7 +20,8 @@ ACTIVATION_PROCESS_KEYS = ("user_id", "is_open")
 
 KIND_BOOTSTRAP = "bootstrap"
 KIND_MEMBER = "member"
-INVITATION_KINDS = (KIND_BOOTSTRAP, KIND_MEMBER)
+KIND_STANDALONE = "standalone"
+INVITATION_KINDS = (KIND_BOOTSTRAP, KIND_MEMBER, KIND_STANDALONE)
 
 # NULL unless the invitation is open.
 INVITATION_DETAIL_KEYS = (
@@ -89,9 +90,9 @@ def read_invitation_summary(cursor: Cursor, invitation_token: bytes) -> dict | N
             "account_is_active": None,
         }
 
-    # A bootstrap invitation has no organization. A member invitation always
-    # tells whether its organization is active.
-    if stored["kind"] == KIND_BOOTSTRAP:
+    # Bootstrap and standalone invitations have no organization. A member
+    # invitation always tells whether its organization is active.
+    if stored["kind"] in (KIND_BOOTSTRAP, KIND_STANDALONE):
         if stored["organization_is_active"] is not None:
             raise AuthStatementError(None)
     else:

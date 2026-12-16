@@ -1388,6 +1388,16 @@ def test_import_detector_finds_each_import_form(source):
 # code shape only through carelog.security.mfa_policy. Each entry is one exact
 # (file, name) pair, so a new use needs its own reviewed line.
 APPROVED_APPLICATION_LAYER_REFERENCES = [
+    # The repository requires the exact immutable event type. The Alias
+    # service receives only the protect/reveal facade, never a cipher.
+    (
+        "carelog/database/repositories/insert_acceptance_event.py",
+        "carelog.security.acceptance_events.AcceptanceEvent",
+    ),
+    (
+        "carelog/services/alias_clients.py",
+        "carelog.security.alias_nickname_protection.EnvelopeNicknameProtector",
+    ),
     # DSQL-LITE-02A: the application start installs the local security
     # runtime of development and test on request. The API keeps the parts
     # opaque: it names no key, provider or primitive, only the builder and its
@@ -1517,6 +1527,42 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
     (
         "carelog/api/session_transport.py",
         "carelog.security.csrf_token.is_well_formed_csrf_token",
+    ),
+    # RECEIPT-02 (A's S1): the receipt service names only the receipt
+    # protection facade: gate check, seal and open functions that build the
+    # organization binding themselves, and three error classes. No key,
+    # provider type, AAD, binding or primitive is named.
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.ReceiptDataRejectedError",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.ReceiptKeyUnavailableError",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.ReceiptProtectionClosedError",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.open_receipt_details",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.open_receipt_file",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.require_receipt_sealing",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.seal_receipt_details",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.seal_receipt_file",
     ),
     # Shape of the MFA code in the request schema (policy values).
     (

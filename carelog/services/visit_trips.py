@@ -48,8 +48,10 @@ def save_visit_trip(access, visit_id: int, legs: list[dict]) -> bool:
     # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
     # work. No value of a failed attempt is used by the next one, and an
     # unknown commit result is never retried.
-    def work(cursor):
-        actor = authorize_write(cursor, access)
+    def authorize(cursor):
+        return authorize_write(cursor, access)
+
+    def work(cursor, actor):
         require_business_profile(actor["organization_id"], CustomerOperation.WRITE_ROUTE_TEXT)
         owner_user_id = get_owner_filter(actor, None)
 
@@ -97,7 +99,12 @@ def save_visit_trip(access, visit_id: int, legs: list[dict]) -> bool:
 
         return True
 
-    return run_protected_transaction(get_postgres_connection, work)
+    return run_protected_transaction(
+        get_postgres_connection,
+        work,
+        authorize=authorize,
+        dsql_safe=True,
+    )
 
 
 def get_visit_trip(access, visit_id: int) -> list[dict]:

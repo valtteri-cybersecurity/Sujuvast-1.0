@@ -1175,6 +1175,87 @@ def test_purge_removes_only_ended_records_after_the_grace_time(env, clock):
     assert count_rows(env.cursor, "mfa_authenticators") == 1
 
 
+# F36 (DSQL-LIVE-03R): the TOTP steps of a removed authenticator are removed
+# first and in bounded batches; the steps of a usable factor never are.
+
+
+def insert_totp_steps(cursor, authenticator_id, first_step, count):
+    cursor.execute(
+        "INSERT INTO mfa_totp_steps (authenticator_id, time_step) "
+        "SELECT %s, g FROM generate_series(%s::bigint, %s::bigint) AS g",
+        (authenticator_id, first_step, first_step + count - 1),
+    )
+
+
+def revoke_long_ago(env, clock, authenticator_id):
+    # A revocation that ended before the cutoff of a purge at clock()
+    revoked_at = clock() - mfa_service.MFA_RETENTION_GRACE - timedelta(hours=1)
+    env.cursor.execute(
+        "INSERT INTO mfa_authenticator_revocations (authenticator_id, revoked_at) "
+        "VALUES (%s, %s)",
+        (authenticator_id, revoked_at.astimezone(timezone.utc).replace(tzinfo=None)),
+    )
+
+
+def steps_of(cursor, authenticator_id):
+    cursor.execute(
+        "SELECT COUNT(*) FROM mfa_totp_steps WHERE authenticator_id = %s",
+        (authenticator_id,),
+    )
+    return cursor.fetchone()[0]
+
+
+def test_purge_removes_a_revoked_authenticator_with_many_steps_in_bounded_calls(env, clock):
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    insert_totp_steps(env.cursor, authenticator_id, 10**6, 1200)
+    revoke_long_ago(env, clock, authenticator_id)
+    before = steps_of(env.cursor, authenticator_id)
+
+    first = mfa_service.purge_expired_mfa_records(env.maintenance, clock)
+
+    # The steps go first, at most TOTP_STEP_LIMIT of them; the authenticator
+    # stays while a step of it is left.
+    assert first["totp_steps"] == 1000
+    assert first["revoked_authenticators"] == 0
+    assert steps_of(env.cursor, authenticator_id) == before - 1000
+    assert count_rows(env.cursor, "mfa_authenticators", user_id) == 1
+
+    second = mfa_service.purge_expired_mfa_records(env.maintenance, clock)
+
+    assert second["totp_steps"] == before - 1000
+    assert second["revoked_authenticators"] == 1
+    assert count_rows(env.cursor, "mfa_authenticators", user_id) == 0
+    assert steps_of(env.cursor, authenticator_id) == 0
+
+
+def test_purge_never_removes_a_step_of_an_active_authenticator(env, clock):
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    insert_totp_steps(env.cursor, authenticator_id, 10**6, 50)
+    before = steps_of(env.cursor, authenticator_id)
+    clock.advance(timedelta(days=400))
+
+    counts = mfa_service.purge_expired_mfa_records(env.maintenance, clock)
+
+    # The replay records of a usable factor stay whole
+    assert counts["totp_steps"] == 0
+    assert steps_of(env.cursor, authenticator_id) == before
+    assert count_rows(env.cursor, "mfa_authenticators", user_id) == 1
+
+
+def test_maintenance_role_cannot_read_or_write_a_time_step(env, clock):
+    user_id, seed, authenticator_id = prepared_user(env, clock)
+    connection = env.maintenance()
+    connection.autocommit = True
+    with connection, connection.cursor() as cursor:
+        for statement in (
+            "SELECT time_step FROM mfa_totp_steps",
+            "SELECT accepted_at FROM mfa_totp_steps",
+            "INSERT INTO mfa_totp_steps (authenticator_id, time_step) VALUES (1, 1)",
+            "UPDATE mfa_totp_steps SET time_step = 0",
+        ):
+            assert_postgres_error(cursor, psycopg.errors.InsufficientPrivilege, statement)
+
+
 # RECOVERY CODES
 
 

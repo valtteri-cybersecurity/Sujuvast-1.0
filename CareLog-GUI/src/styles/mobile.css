@@ -54,7 +54,9 @@
 
   .bottom-nav__list {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    /* One equal column per action, whatever their number. */
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
     height: var(--bottom-nav-height);
     max-width: 680px;
     margin: 0 auto;
@@ -284,6 +286,27 @@
     padding-bottom: 0.35rem;
   }
 
+  .login-profile {
+    margin-top: 12px;
+  }
+
+  .login-profile__title {
+    margin-bottom: 6px;
+    font-size: var(--font-size-md);
+    line-height: 1.25;
+  }
+
+  .login-profile__options {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .login-profile__option {
+    min-height: 48px;
+    column-gap: 8px;
+    padding: 5px 12px;
+  }
+
   .auth-page__lily {
     width: 110px;
   }
@@ -473,7 +496,27 @@
   }
 
   .login-card__mobile-heading-image {
-    width: min(46%, 180px);
+    width: min(40%, 160px);
+  }
+
+  /* The 18 px profile texts need height; the form gives a few pixels back. */
+  .login-form {
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .login-profile {
+    margin-top: 8px;
+  }
+
+  .login-profile__title {
+    margin-bottom: 4px;
+  }
+
+  .login-profile__option {
+    min-height: 48px;
+    padding-top: 2px;
+    padding-bottom: 2px;
   }
 
   .auth-page__lily {

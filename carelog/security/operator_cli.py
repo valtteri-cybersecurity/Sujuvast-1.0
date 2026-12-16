@@ -54,22 +54,34 @@ OPERATOR_PASSWORD_VARIABLE = "CARELOG_OPERATOR_DB_PASSWORD"
 DEFAULT_PERMISSION = "organization-provisioning"
 
 COMMAND_BOOTSTRAP = "bootstrap-platform-user"
+COMMAND_INVITE_PLATFORM = "invite-platform-user"
+COMMAND_RESEND_PLATFORM_INVITATION = "resend-platform-invitation"
+COMMAND_STATUS_PLATFORM_INVITATION = "status-platform-invitation"
 COMMAND_GRANT = "grant-platform-permission"
 COMMAND_REVOKE_PERMISSION = "revoke-platform-permission"
 COMMAND_DEACTIVATE = "deactivate-account"
 COMMAND_REACTIVATE = "reactivate-account"
 COMMAND_REVOKE_INVITATION = "revoke-invitation"
 COMMAND_PROVISION_KEY = "provision-recovery-digest-key"
+COMMAND_PROVISION_ALIAS_KEY = "provision-alias-lookup-key"
+COMMAND_GRANT_ALIAS = "grant-alias-profile"
+COMMAND_REVOKE_ALIAS = "revoke-alias-profile"
 COMMAND_QUARANTINE = "quarantine-lifecycle-after-restore"
 
 COMMANDS = (
     COMMAND_BOOTSTRAP,
+    COMMAND_INVITE_PLATFORM,
+    COMMAND_RESEND_PLATFORM_INVITATION,
+    COMMAND_STATUS_PLATFORM_INVITATION,
     COMMAND_GRANT,
     COMMAND_REVOKE_PERMISSION,
     COMMAND_DEACTIVATE,
     COMMAND_REACTIVATE,
     COMMAND_REVOKE_INVITATION,
     COMMAND_PROVISION_KEY,
+    COMMAND_PROVISION_ALIAS_KEY,
+    COMMAND_GRANT_ALIAS,
+    COMMAND_REVOKE_ALIAS,
     COMMAND_QUARANTINE,
 )
 
@@ -103,6 +115,12 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", parser_class=_QuietParser)
 
     _add_command(commands, COMMAND_BOOTSTRAP, email=True)
+    _add_command(commands, COMMAND_INVITE_PLATFORM, email=True)
+
+    resend_platform = _add_command(commands, COMMAND_RESEND_PLATFORM_INVITATION)
+    resend_platform.add_argument("--invitation-id", type=int, required=True)
+    status_platform = _add_command(commands, COMMAND_STATUS_PLATFORM_INVITATION)
+    status_platform.add_argument("--invitation-id", type=int, required=True)
     _add_command(commands, COMMAND_GRANT, email=True, permission=True)
     _add_command(commands, COMMAND_REVOKE_PERMISSION, email=True, permission=True)
     _add_command(commands, COMMAND_DEACTIVATE, email=True)
@@ -113,6 +131,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     provision_key = _add_command(commands, COMMAND_PROVISION_KEY)
     provision_key.add_argument("--new-material", action="store_true")
+
+    for name in (COMMAND_PROVISION_ALIAS_KEY, COMMAND_GRANT_ALIAS, COMMAND_REVOKE_ALIAS):
+        profile_command = _add_command(commands, name)
+        profile_command.add_argument("--organization-id", type=int, required=True)
 
     _add_command(commands, COMMAND_QUARANTINE)
     return parser
@@ -247,6 +269,12 @@ def _dispatch(commands: object, arguments: argparse.Namespace) -> object:
 
     if command == COMMAND_BOOTSTRAP:
         return commands.bootstrap_platform_user(reference, arguments.email)
+    if command == COMMAND_INVITE_PLATFORM:
+        return commands.invite_platform_user(reference, arguments.email)
+    if command == COMMAND_RESEND_PLATFORM_INVITATION:
+        return commands.resend_platform_invitation(reference, arguments.invitation_id)
+    if command == COMMAND_STATUS_PLATFORM_INVITATION:
+        return commands.status_platform_invitation(reference, arguments.invitation_id)
     if command == COMMAND_GRANT:
         return commands.grant_platform_permission(
             reference, arguments.email, arguments.permission
@@ -263,6 +291,12 @@ def _dispatch(commands: object, arguments: argparse.Namespace) -> object:
         return commands.revoke_invitation(reference, arguments.invitation_id)
     if command == COMMAND_PROVISION_KEY:
         return commands.provision_recovery_digest_key(reference, arguments.new_material)
+    if command == COMMAND_PROVISION_ALIAS_KEY:
+        return commands.provision_alias_lookup_key(reference, arguments.organization_id)
+    if command == COMMAND_GRANT_ALIAS:
+        return commands.grant_alias_profile(reference, arguments.organization_id)
+    if command == COMMAND_REVOKE_ALIAS:
+        return commands.revoke_alias_profile(reference, arguments.organization_id)
     if command == COMMAND_QUARANTINE:
         return commands.quarantine_lifecycle_after_restore(reference)
     return None

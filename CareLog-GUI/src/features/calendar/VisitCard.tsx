@@ -25,14 +25,15 @@ export function VisitCard({ visit, options, actions, showDay = false }: VisitCar
   }
 
   let editButton = null;
-  if (visit.status !== 'cancelled') {
+  const edit = actions.edit;
+  if (edit && visit.status !== 'cancelled') {
     editButton = (
       <button
         type="button"
         className="calendar-icon-button"
         aria-label={`Muokkaa: ${name}`}
         title="Muokkaa"
-        onClick={() => actions.edit(visit)}
+        onClick={() => edit(visit)}
       >
         <Pencil aria-hidden="true" />
       </button>
@@ -41,6 +42,7 @@ export function VisitCard({ visit, options, actions, showDay = false }: VisitCar
 
   let removeButton = null;
   const remove = actions.remove;
+  const cancel = actions.cancel;
   if (remove) {
     removeButton = (
       <button
@@ -53,14 +55,14 @@ export function VisitCard({ visit, options, actions, showDay = false }: VisitCar
         <Trash2 aria-hidden="true" />
       </button>
     );
-  } else if (visit.status === 'planned') {
+  } else if (cancel && visit.status === 'planned') {
     removeButton = (
       <button
         type="button"
         className="calendar-icon-button"
         aria-label={`Peru: ${name}`}
         title="Peru käynti"
-        onClick={() => actions.cancel(visit)}
+        onClick={() => cancel(visit)}
       >
         <XCircle aria-hidden="true" />
       </button>

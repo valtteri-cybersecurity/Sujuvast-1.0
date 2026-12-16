@@ -593,7 +593,44 @@ TIME_USES = {
         ],
     },
     REPO + "archive_client.py": {
-        "archive_client_record": [("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB)],
+        "archive_client_record": [
+            ("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB),
+            ("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB),
+        ],
+    },
+    # F15-F24 (Aurora DSQL has no trigger): the business UPDATE statements
+    # set updated_at from the database clock. No decision reads it.
+    REPO + "cancel_visit.py": {
+        "cancel_visit_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "complete_visit.py": {
+        "complete_visit_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_client.py": {
+        "update_client_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_expense.py": {
+        "update_expense_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    # RECEIPT-02: one module constant of the database clock, written into
+    # updated_at, deleted_at and stored_at of receipt rows. No decision reads it.
+    REPO + "receipts.py": {
+        "<module>": [("current_timestamp", 1, "STAMP", "updated_at, deleted_at, stored_at " + R_STAMP_DB)],
+    },
+    REPO + "update_service.py": {
+        "update_service_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_trip.py": {
+        "update_trip_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_visit.py": {
+        "update_visit_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_visit_distance.py": {
+        "update_visit_distance": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
+    },
+    REPO + "update_visit_worker.py": {
+        "update_visit_worker_record": [("current_timestamp", 1, "STAMP", "updated_at " + R_STAMP_DB)],
     },
     REPO + "set_alias_client_archived.py": {
         "set_alias_client_archived": [("current_timestamp", 1, "STAMP", "archived_at " + R_STAMP_DB)],
@@ -606,6 +643,21 @@ TIME_USES = {
     },
     REPO + "consume_step_up_proof.py": {
         "consume_step_up_proof": [("clock_timestamp", 1, "DECISION_DB_FRESH", R_FRESH)],
+    },
+    REPO + "count_open_bootstrap_invitations_of_email.py": {
+        "count_open_bootstrap_invitations_of_email": [("current_timestamp", 2, "FAIL_CLOSED_STALE", R_CAP_STALE)],
+    },
+    REPO + "count_open_standalone_invitations_of_email.py": {
+        "count_open_standalone_invitations_of_email": [("current_timestamp", 2, "FAIL_CLOSED_STALE", R_CAP_STALE)],
+    },
+    REPO + "insert_standalone_invitation.py": {
+        "insert_standalone_invitation": [("current_timestamp", 1, "STAMP", "expiry of a new invitation " + R_STAMP_DB)],
+    },
+    REPO + "select_bootstrap_invitation.py": {
+        "select_bootstrap_invitation": [("clock_timestamp", 1, "DECISION_DB_FRESH", R_FRESH)],
+    },
+    REPO + "select_standalone_invitation.py": {
+        "select_standalone_invitation": [("clock_timestamp", 1, "DECISION_DB_FRESH", R_FRESH)],
     },
     REPO + "count_open_bootstrap_invitations.py": {
         "count_open_bootstrap_invitations": [("current_timestamp", 2, "FAIL_CLOSED_STALE", "open invitations for a cap: " + R_CAP_STALE)],
@@ -627,7 +679,9 @@ TIME_USES = {
         "reactivate_account": [("current_timestamp", 1, "STAMP", "users.updated_at " + R_STAMP_DB)],
     },
     REPO + "delete_expired_auth_records.py": {
-        "delete_expired_auth_records": [("current_timestamp", 2, "CLEANUP", "retention cut of the cleanup of expired sessions and one-time tokens")],
+        # F36: the third use selects the step-up proofs of expired sessions,
+        # which are removed before their session (same expiry cut).
+        "delete_expired_auth_records": [("current_timestamp", 3, "CLEANUP", "retention cut of the cleanup of expired sessions, their step-up proofs and one-time tokens")],
     },
     REPO + "insert_authenticated_session.py": {
         "insert_authenticated_session": [("current_timestamp", 1, "FAIL_CLOSED_STALE", "unexpired sessions for the soft session cap: " + R_CAP_STALE)],
@@ -726,6 +780,9 @@ TIME_USES = {
         "LifecycleApi.complete_recovery": [("read_clock", 1, "PRE_READ_NOT_AUTHORITATIVE", "reads the owner of the proof for the notice; the service decides again")],
     },
     SEC + "lifecycle_support.py": {
+        "approved_documents": [
+            ("read_clock", 1, "PRE_READ_NOT_AUTHORITATIVE", "release metadata preflight, checked again against the owner policy on the fresh database clock after locking"),
+        ],
         "verify_active_totp": [
             ("read_clock", 1, "PRE_READ_NOT_AUTHORITATIVE", "finds the step of the code; the recording statement re-checks the window with the in-body clock"),
             ("find_matching_step", 1, "PRE_READ_NOT_AUTHORITATIVE", "finds the step of the code; the recording statement re-checks the window with the in-body clock"),
@@ -822,6 +879,7 @@ TIME_USES = {
     },
     SEC + "postgres_rate_limit_store.py": {
         "PostgresRateLimitStore._reserve_in_transaction": [("to_database_time", 3, "RATE_WINDOW", "window ends and lease times of the rate limiter, from the limiter request")],
+        "PostgresRateLimitStore._reserve_counters_in_transaction": [("to_database_time", 1, "RATE_WINDOW", "window ends of the counters-only receipt limits (R7), from the limiter request")],
         "PostgresRateLimitMaintenance.purge_expired": [
             ("read_clock", 1, "CLEANUP", "retention cut of the purge"),
             ("to_database_time", 1, "CLEANUP", "retention cut of the purge"),
@@ -862,6 +920,10 @@ TIME_USES = {
         "context_has_expired": [("_now", 1, "DECISION_APP_IN_BODY", "context expiry judged by the caller after its fences")],
         "_session_is_current": [("_now", 1, "DECISION_APP_IN_BODY", "context expiry judged after the fences, next to the database state of the same statement")],
         "_now": [("datetime.now", 1, "PASS_THROUGH", "the application clock of the authorization")],
+    },
+    SVC + "receipts.py": {
+        "sweep_receipt_files": [("datetime.now", 1, "CLEANUP", "age cut of the sweep of unfinished receipt uploads; no access or session decision")],
+        "sweep_orphan_objects": [("datetime.now", 1, "CLEANUP", "age cut of the sweep of receipt objects without a row; no access or session decision")],
     },
     SVC + "expenses.py": {
         "validate_expense_date": [("datetime.now", 1, "BUSINESS", "business date check")],

@@ -63,10 +63,11 @@ test('login and home have no horizontal overflow at required viewports', async (
     await expectNoHorizontalOverflow(page);
     await expect(page.getByRole('button', { name: 'Luo käynti' })).toBeVisible();
 
-    if (viewport.width < 1024) {
-      await expect(page.getByRole('heading', { name: 'Tulevat käynnit' })).toBeVisible();
-    } else {
-      await expect(page.getByRole('heading', { name: 'Tulevat käynnit' })).toBeHidden();
+    // The upcoming visits show on every size; on a wide screen beside the week summary, as on
+    // the laptop screen of the public home page.
+    await expect(page.getByRole('heading', { name: 'Tulevat käynnit' })).toBeVisible();
+    if (viewport.width >= 1024) {
+      await expect(page.locator('.today-tile')).toHaveCount(3);
       if (viewport.width === 1440) {
         const summaryBox = await page.locator('.home-page__daily-summaries').boundingBox();
         expect(summaryBox).not.toBeNull();
@@ -128,10 +129,20 @@ test('mobile drawer supports Escape and restores trigger focus', async ({ page }
 
 test('unavailable actions provide visible Finnish feedback', async ({ page }) => {
   await page.goto('/etusivu');
-  await page.getByRole('button', { name: 'Luo matka' }).click();
+  // Luo matka was removed (trips are kept in Reitit); Asetukset is still to come.
+  await expect(page.getByRole('button', { name: 'Luo matka' })).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Asetukset ja uloskirjautuminen' }).getByRole('button', { name: 'Asetukset' }).click();
   await expect(page.getByRole('status')).toContainText(
-    "Toiminto 'Luo matka' otetaan käyttöön seuraavassa kehitysvaiheessa.",
+    "Toiminto 'Asetukset' otetaan käyttöön seuraavassa kehitysvaiheessa.",
   );
+  // The feedback is brought into view, also on a phone where the menu offers the action.
+  await expect(page.getByRole('status')).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/etusivu');
+  await page.getByRole('button', { name: 'Avaa valikko' }).click();
+  await page.getByRole('dialog', { name: 'Päävalikko' }).getByRole('button', { name: 'Asetukset' }).click();
+  await expect(page.getByRole('status')).toContainText("Toiminto 'Asetukset' otetaan käyttöön");
+  await expect(page.getByRole('status')).toBeInViewport();
 });
 
 test('capture approved desktop and mobile views', async ({ page }) => {

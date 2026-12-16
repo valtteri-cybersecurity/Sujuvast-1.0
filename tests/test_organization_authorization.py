@@ -721,6 +721,62 @@ def test_other_errors_are_not_retried():
     assert calls == ["work", "rollback", "close"]
 
 
+def test_protected_adapter_authorizes_on_same_cursor_before_each_retry(monkeypatch):
+    monkeypatch.setattr(authorization, "get_database_engine", lambda: authorization.ENGINE_POSTGRES)
+    events = []
+
+    class FakeConnection:
+        def cursor(self):
+            return NoopCursor()
+
+        def rollback(self):
+            events.append("rollback")
+
+        def commit(self):
+            events.append("commit")
+
+        def close(self):
+            pass
+
+    def authorize(cursor):
+        events.append(("authorize", cursor))
+        return {"attempt": events.count("rollback") + 1}
+
+    def work(cursor, actor):
+        events.append(("work", cursor, actor))
+        if actor["attempt"] == 1:
+            raise psycopg.errors.SerializationFailure()
+        return "ok"
+
+    def no_sleep(seconds):
+        pass
+
+    assert authorization.run_protected_transaction(
+        FakeConnection, work, 2, no_sleep, authorize=authorize
+    ) == "ok"
+    authorized = [event for event in events if isinstance(event, tuple) and event[0] == "authorize"]
+    worked = [event for event in events if isinstance(event, tuple) and event[0] == "work"]
+    assert len(authorized) == 2
+    assert len(worked) == 2
+    assert authorized[0][1] is worked[0][1]
+    assert authorized[1][1] is worked[1][1]
+    assert events.index(authorized[0]) < events.index(worked[0])
+    assert events.index(authorized[1]) < events.index(worked[1])
+
+
+def test_protected_adapter_fails_closed_for_dsql_without_approval(monkeypatch):
+    monkeypatch.setattr(authorization, "get_database_engine", lambda: authorization.ENGINE_DSQL)
+    calls = []
+
+    def connect():
+        calls.append("connect")
+
+    with pytest.raises(authorization.DatabaseConnectionError):
+        authorization.run_protected_transaction(connect, lambda cursor, actor: None,
+                                                authorize=lambda cursor: None)
+    assert calls == []
+
+
 # 6. SECURITY CHANGES IN ONE ORGANIZATION STOP WRITES IN ANOTHER
 
 

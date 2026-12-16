@@ -24,6 +24,10 @@ from psycopg import pq
 CONNECT_TIMEOUT_SECONDS = 10
 TOKEN_EXPIRES_SECONDS = 900
 TOKEN_CACHE_SECONDS = 600
+# Admin tokens live 5 minutes (agent C, CloudShell condition); a cached admin
+# token is reused for 4 minutes at most, so it never reaches a connect expired.
+ADMIN_TOKEN_EXPIRES_SECONDS = 300
+ADMIN_TOKEN_CACHE_SECONDS = 240
 ASSUME_ROLE_SECONDS = 3600
 CREDENTIAL_CACHE_SECONDS = 1800
 ADMIN_CONNECTION_MAX_SECONDS = 2700
@@ -427,12 +431,19 @@ def run_aws(arguments, extra_env=None, label="aws"):
     return completed.stdout.strip()
 
 
+def profile_arguments(profile):
+    """Return ["--profile", P], or [] in CloudShell where the console session is the identity."""
+    if profile == "":
+        return []
+    return ["--profile", profile]
+
+
 def get_caller_account(profile):
-    """Return the Account value of `aws sts get-caller-identity --profile P`."""
-    text = run_aws(
-        ["sts", "get-caller-identity", "--profile", profile, "--output", "json"],
-        label="sts get-caller-identity",
-    )
+    """Return the Account value of `aws sts get-caller-identity` (with --profile P unless in CloudShell)."""
+    arguments = ["sts", "get-caller-identity", "--output", "json"]
+    for item in profile_arguments(profile):
+        arguments.append(item)
+    text = run_aws(arguments, label="sts get-caller-identity")
     try:
         data = json.loads(text)
     except ValueError:
@@ -442,25 +453,23 @@ def get_caller_account(profile):
 
 def assume_role_environment(profile, region, role_arn):
     """Assume the role and return the child-process environment for it."""
-    text = run_aws(
-        [
-            "sts",
-            "assume-role",
-            "--profile",
-            profile,
-            "--region",
-            region,
-            "--role-arn",
-            role_arn,
-            "--role-session-name",
-            "dsql-phase0-probe",
-            "--duration-seconds",
-            str(ASSUME_ROLE_SECONDS),
-            "--output",
-            "json",
-        ],
-        label="sts assume-role",
-    )
+    arguments = [
+        "sts",
+        "assume-role",
+        "--region",
+        region,
+        "--role-arn",
+        role_arn,
+        "--role-session-name",
+        "dsql-phase0-probe",
+        "--duration-seconds",
+        str(ASSUME_ROLE_SECONDS),
+        "--output",
+        "json",
+    ]
+    for item in profile_arguments(profile):
+        arguments.append(item)
+    text = run_aws(arguments, label="sts assume-role")
     try:
         data = json.loads(text)
         credentials = data["Credentials"]
@@ -491,10 +500,10 @@ def generate_token(profile, region, endpoint, role_environment):
             "--region",
             region,
             "--expires-in",
-            str(TOKEN_EXPIRES_SECONDS),
-            "--profile",
-            profile,
+            str(ADMIN_TOKEN_EXPIRES_SECONDS),
         ]
+        for item in profile_arguments(profile):
+            arguments.append(item)
         token = run_aws(arguments, label="dsql admin token")
     else:
         arguments = [
@@ -1050,12 +1059,14 @@ class ProbeContext:
     def get_token(self, db_role):
         """Return a token for db_role, or the admin token when db_role is None."""
         cache_key = "admin"
+        cache_seconds = ADMIN_TOKEN_CACHE_SECONDS
         if db_role is not None:
             cache_key = db_role
+            cache_seconds = TOKEN_CACHE_SECONDS
         with self._cache_lock:
             cached = self._token_cache.get(cache_key)
             if cached is not None:
-                if time.monotonic() - cached[0] < TOKEN_CACHE_SECONDS:
+                if time.monotonic() - cached[0] < cache_seconds:
                     return cached[1]
         role_environment = None
         if db_role is not None:

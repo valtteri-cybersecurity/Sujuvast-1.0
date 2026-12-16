@@ -224,7 +224,8 @@ def test_migration_is_not_registered():
     assert 24 in versions
     assert 25 in versions
     assert v026_customer_profile_type.upgrade not in upgrades
-    assert max(versions) == 25
+    assert max(versions) == 28
+    assert 27 not in versions
 
 
 def test_registered_schema_has_no_profile_type(migrated_cursor):

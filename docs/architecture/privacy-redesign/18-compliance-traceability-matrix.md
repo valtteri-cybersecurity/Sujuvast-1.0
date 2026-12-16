@@ -199,3 +199,28 @@ Näiden peruste on Sujuvastin oma päätös (luonne SUJUVAST). Sarake
   (dokumentti 19).
 - Toteutettu rivi ei tarkoita, että velvoite on oikeudellisesti
   täytetty.
+
+## 7. Toteutustilanne 14.12.2026 (PRIV-GDPR-01)
+
+Luokat ovat samat kuin dokumentin 14 luvussa 7. "Laki" tarkoittaa
+GDPR:n velvoitetta. "Oma" tarkoittaa Sujuvastin omaa, tiukempaa
+arkkitehtuurivaatimusta.
+
+| Velvoite | Laki / oma | Tila | Puute | Vaihe |
+| --- | --- | --- | --- | --- |
+| 5(1)(c) minimointi | Laki | PLANNED | Nimimallin tunnistekentät ovat käytössä, kutsumanimimalli on suljettu | SEC-V1-05 + X3 |
+| 5(1)(e) säilytyksen rajoittaminen | Laki | PLANNED | liiketoimintatiedoille ei ole säilytysaikoja eikä poistoa | PRIV-GDPR-05 |
+| 12–14 informointi | Laki | PLANNED | ei tietosuojaselostetta | GUI-PUBLIC-03A/B |
+| 15 pääsy | Laki | PLANNED | ei kartoitus- eikä vientipalvelua | PRIV-GDPR-03 |
+| 16 oikaisu | Laki | VERIFIED (osin) | muokkaus on olemassa, mutta muistiinpanohistoria säilyttää vanhan sisällön | PRIV-GDPR-03/04 |
+| 17 poisto | Laki | PLANNED | vain arkistointi | PRIV-GDPR-04 |
+| 18 rajoittaminen | Laki | PLANNED | ei merkintää eikä backend-suodatusta | PRIV-GDPR-05 |
+| 20 siirrettävyys | Laki (soveltuvuus arvioitava) | PLANNED | soveltuvuus avoin | PRIV-GDPR-02/03 |
+| 25 sisäänrakennettu tietosuoja | Laki | IMPLEMENTED (osin) | organisaatioeristys ja profiiliportti ovat käytössä, salaus on suljettu | SEC-V1-05 |
+| 30 seloste käsittelytoimista | Laki (soveltuvuus arvioitava) | PLANNED | – | PRIV-GDPR-02 |
+| 32 turvallisuus, riskiperusteinen | Laki | VERIFIED (tunnistautuminen, eristys, TLS), PLANNED (audit) | audit-loki puuttuu | PRIV-GDPR-08 / SEC-AUTO-01 vaihe 5 |
+| Liiketoimintakenttien sovellustason salaus | **Oma** | IMPLEMENTED, portti kiinni | ei kytketty palveluihin | SEC-V1-05 |
+| 33–34 loukkaukset | Laki | PLANNED | ei toimintamallia | PRIV-GDPR-08 |
+| 35 DPIA | Laki (tarve todennäköinen) | PLANNED | dokumentti 21 | PRIV-GDPR-02 |
+| 28 käsittelijä ja DPA | Laki | PLANNED | ei DPA:ta, AWS:n DPA hyväksymättä | PRIV-GDPR-07 |
+| 44–49 siirrot | Laki | UNKNOWN | AWS:n tukipalvelut ja alikäsittelijät selvittämättä | PRIV-GDPR-07 |

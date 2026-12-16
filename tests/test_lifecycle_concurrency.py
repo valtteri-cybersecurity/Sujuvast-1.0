@@ -320,7 +320,7 @@ def test_an_invitation_is_redeemed_once_by_two_concurrent_requests(setting, acro
     # owner holds that row, and both requests must be seen waiting for the
     # holder inside the call before the row is let go.
     holder = hold_organization_row(env, setting.org)
-    responses = hold_and_run_calls(env, holder, actions, "carelog_definer.redeem_invitation(")
+    responses = hold_and_run_calls(env, holder, actions, "carelog_definer.redeem_documented_invitation(")
 
     # One request wins, the other one gets the uniform refusal
     assert status_codes(responses) == [200, 401]

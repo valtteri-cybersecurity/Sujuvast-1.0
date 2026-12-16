@@ -401,6 +401,39 @@ ALLOWED_ACTIONS = (
     "actions/download-artifact",
 )
 FORBIDDEN_RUN_PREFIXES = ("sst@", "aws-cdk", "@pulumi", "pulumi@")
+
+# DSQL-AUTO-01R (owner GO 2026-12-13, reviewed by agent C): the only workflow
+# that may request a GitHub OIDC token and call the AWS CLI. Its structure is
+# checked exactly (check_dsql_live_workflow); every other workflow keeps every
+# D1 rule, and a copy of this workflow under another name is refused.
+DSQL_LIVE_WORKFLOW = "dsql-live.yml"
+DSQL_LIVE_TRIGGER = {"push": {"branches": ["dsql-ci/run"]}}
+DSQL_LIVE_CONCURRENCY = {"group": "dsql-dev-cluster", "cancel-in-progress": False}
+DSQL_LIVE_JOB_CONDITION = (
+    "github.repository == 'valtteri-cybersecurity/CareLog' && "
+    "github.ref == 'refs/heads/dsql-ci/run' && vars.DSQL_CI_ENABLED == 'true'"
+)
+DSQL_LIVE_JOB_PERMISSIONS = {
+    "gate": {"actions": "read", "contents": "read", "id-token": "write"},
+    "network": {},
+    "runtime": {"contents": "read", "id-token": "write"},
+}
+# The only AWS CLI calls of each job, matched as exact text.
+DSQL_LIVE_AWS_CALLS = {
+    "gate": ("aws sts get-caller-identity", "aws cloudwatch get-metric-statistics"),
+    "network": (),
+    "runtime": (
+        "aws sts get-caller-identity",
+        "aws dsql generate-db-connect-auth-token",
+        "aws configure export-credentials --format env",
+    ),
+}
+DSQL_LIVE_AWS_VARIABLES = ("AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE")
+DSQL_LIVE_FORBIDDEN_TEXTS = ("GITHUB_ENV", "GITHUB_OUTPUT", "set -x", "secrets.", "continue-on-error")
+DSQL_LIVE_MAX_MINUTES = 15
+DSQL_LIVE_ALLOWED_JOB_KEYS = frozenset(
+    {"name", "needs", "if", "runs-on", "timeout-minutes", "permissions", "steps"}
+)
 AWS_CREDENTIAL_NAMES = (
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
@@ -1814,6 +1847,10 @@ def check_workflow(name: str, text: str) -> list:
         findings.append(name + ": the workflow is not a mapping")
         return findings
 
+    dsql_live = name == DSQL_LIVE_WORKFLOW
+    if dsql_live:
+        findings.extend(check_dsql_live_workflow(name, workflow, text))
+
     events = workflow_events(workflow)
     if "pull_request_target" in events:
         findings.append(name + ": pull_request_target is not allowed")
@@ -1824,7 +1861,7 @@ def check_workflow(name: str, text: str) -> list:
     for value in permissions_values:
         if value == "write-all":
             findings.append(name + ": write-all permissions are not allowed")
-        if isinstance(value, dict) and "id-token" in value:
+        if isinstance(value, dict) and "id-token" in value and not dsql_live:
             findings.append(name + ": no workflow may request an OIDC token in D1")
 
     jobs = workflow.get("jobs")
@@ -1847,6 +1884,8 @@ def check_workflow(name: str, text: str) -> list:
         findings.append(name + ": the owned workflow reads contents only")
 
     for credential in AWS_CREDENTIAL_NAMES:
+        if dsql_live and credential in DSQL_LIVE_AWS_VARIABLES:
+            continue
         if credential in text:
             findings.append(name + ": AWS credential variable " + credential)
     if "configure-aws-credentials" in text:
@@ -1864,14 +1903,76 @@ def check_workflow(name: str, text: str) -> list:
 
     for step in _walk_steps(workflow):
         label = name + " step " + str(step.get("name", "<unnamed>"))
-        if "run" in step:
+        if "run" in step and not dsql_live:
+            # The run steps of the DSQL live workflow are checked per job.
             findings.extend(check_run_command(label, str(step["run"])))
         if "uses" in step:
             uses = str(step["uses"])
             if not _is_allowed_action(uses):
                 findings.append(label + ": action not on the allowlist " + uses)
-            if name in OWNED_WORKFLOWS and not _is_pinned(uses):
+            if (name in OWNED_WORKFLOWS or dsql_live) and not _is_pinned(uses):
                 findings.append(label + ": actions must be pinned to a commit SHA")
+    return findings
+
+
+def check_dsql_live_workflow(name: str, workflow: dict, text: str) -> list:
+    """Return the findings of the exact structure of the DSQL live workflow."""
+    findings = []
+    trigger = None
+    if "on" in workflow:
+        trigger = workflow["on"]
+    elif True in workflow:
+        trigger = workflow[True]
+    if trigger != DSQL_LIVE_TRIGGER:
+        findings.append(name + ": the only trigger is a push to dsql-ci/run")
+    if workflow.get("permissions") != {}:
+        findings.append(name + ": top-level permissions must be empty")
+    if workflow.get("concurrency") != DSQL_LIVE_CONCURRENCY:
+        findings.append(name + ": one run at a time (concurrency dsql-dev-cluster)")
+    for forbidden in DSQL_LIVE_FORBIDDEN_TEXTS:
+        if forbidden in text:
+            findings.append(name + ": " + forbidden + " is not allowed")
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict):
+        findings.append(name + ": jobs are missing")
+        return findings
+    job_names = []
+    for job_name in jobs:
+        job_names.append(str(job_name))
+    if sorted(job_names) != sorted(DSQL_LIVE_JOB_PERMISSIONS.keys()):
+        findings.append(name + ": the jobs must be exactly gate, network and runtime")
+        return findings
+    for job_name in jobs:
+        job = jobs[job_name]
+        label = name + " job " + job_name
+        if not isinstance(job, dict):
+            findings.append(label + ": not a mapping")
+            continue
+        for key in job:
+            if key not in DSQL_LIVE_ALLOWED_JOB_KEYS:
+                findings.append(label + ": key not allowed " + str(key))
+        if job.get("permissions") != DSQL_LIVE_JOB_PERMISSIONS[job_name]:
+            findings.append(label + ": permissions differ from the approved ones")
+        if job.get("if") != DSQL_LIVE_JOB_CONDITION:
+            findings.append(label + ": the repository, branch and kill switch condition is required")
+        runs_on = job.get("runs-on")
+        if not isinstance(runs_on, str) or not runs_on.startswith("ubuntu-"):
+            findings.append(label + ": only GitHub-hosted ubuntu runners are allowed")
+        minutes = job.get("timeout-minutes")
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 1 or minutes > DSQL_LIVE_MAX_MINUTES:
+            findings.append(label + ": timeout-minutes from 1 to 15 is required")
+        steps = job.get("steps")
+        if not isinstance(steps, list):
+            findings.append(label + ": steps are missing")
+            continue
+        for step in steps:
+            if not isinstance(step, dict) or "run" not in step:
+                continue
+            step_label = label + " step " + str(step.get("name", "<unnamed>"))
+            command = str(step["run"])
+            for call in DSQL_LIVE_AWS_CALLS[job_name]:
+                command = command.replace(call, "dsql_live_approved_call")
+            findings.extend(check_run_command(step_label, command))
     return findings
 
 

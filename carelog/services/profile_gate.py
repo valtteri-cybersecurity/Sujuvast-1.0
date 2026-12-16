@@ -15,6 +15,8 @@ belong to the database line), so every stored customer row is a business row.
 """
 
 from carelog.profiles.definitions import ProfileDefinition
+from carelog.database.postgres_connection import get_postgres_connection
+from carelog.database.repositories.profile_grants import load_profile_policy
 from carelog.profiles.errors import ProfileDeniedError
 from carelog.profiles.policies import OrganizationProfilePolicy
 from carelog.profiles.profile_types import CustomerOperation
@@ -44,6 +46,18 @@ def load_organization_profile_policy(
         organization_id=organization_id,
         allowed_profiles=LEGACY_ORGANIZATION_GRANT,
     )
+
+
+def load_database_organization_profile_policy(
+    organization_id: int,
+) -> OrganizationProfilePolicy:
+    """Read operator grants from the database, refusing missing grants."""
+    connection = get_postgres_connection()
+    try:
+        with connection.cursor() as cursor:
+            return load_profile_policy(cursor, organization_id)
+    finally:
+        connection.close()
 
 
 def resolve_profile(

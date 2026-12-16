@@ -16,13 +16,20 @@ import { LayoutNoticeContext } from './LayoutNoticeContext';
  * wide screen; the burgundy header, the menu and the bottom bar on a compact screen. Each page
  * places its content in the shared page container.
  */
-export function AppLayout() {
+interface AppLayoutProps {
+  /** Ends the session on the server; true only when it was confirmed. The preview has none. */
+  onSignOut?: () => Promise<boolean>;
+}
+
+const SIGN_OUT_FAILED = 'Uloskirjautuminen ei onnistunut. Yritä uudelleen.';
+
+export function AppLayout({ onSignOut }: AppLayoutProps = {}) {
   const navigate = useNavigate();
   const pathname = useLocation().pathname;
   const isVisitView = pathname === '/luo-kaynti';
   let activeItemId = 'home';
   if (isVisitView) {
-    activeItemId = '';
+    activeItemId = 'visit';
   } else if (pathname.startsWith('/asiakkaat')) {
     activeItemId = 'customers';
   } else if (pathname.startsWith('/palvelut')) {
@@ -70,6 +77,10 @@ export function AppLayout() {
     if (item.action === 'logout') {
       setNotice('');
       setIsMenuOpen(false);
+      if (onSignOut) {
+        void signOut(onSignOut);
+        return;
+      }
       navigate('/kirjaudu');
       return;
     }
@@ -79,6 +90,22 @@ export function AppLayout() {
       return;
     }
     setNotice(getUnavailableMessage(item.label));
+  }
+
+  // The view leaves only after the server ended the session; a failure is never shown as a
+  // sign-out, so the user can try again.
+  async function signOut(endSession: () => Promise<boolean>) {
+    let confirmed = false;
+    try {
+      confirmed = await endSession();
+    } catch {
+      confirmed = false;
+    }
+    if (confirmed) {
+      navigate('/kirjaudu', { replace: true });
+      return;
+    }
+    setNotice(SIGN_OUT_FAILED);
   }
 
   // The bar is used from anywhere on the page, so bring its feedback into view.

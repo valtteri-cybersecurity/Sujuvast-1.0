@@ -136,6 +136,7 @@ from carelog.security.lifecycle_policy import require_lifecycle_policy
 from carelog.security.lifecycle_support import LifecycleUnavailableError
 from carelog.security.lifecycle_support import UNAVAILABLE_RECOVERY_KEY
 from carelog.security.lifecycle_support import decode_lifecycle_token
+from carelog.security.lifecycle_support import document_pins
 from carelog.security.lifecycle_support import get_token_account_key
 from carelog.security.lifecycle_support import hash_lifecycle_token
 from carelog.security.lifecycle_support import hash_new_password_checked
@@ -375,6 +376,7 @@ def redeem_invitation(
     config: PasswordHashingConfig = DEFAULT_CONFIG,
     *,
     verifier_connect: Callable | None = None,
+    acknowledgements: object = None,
 ) -> RedemptionOutcome:
     """Redeem an invitation for a new or stalled identity (design 5.3).
 
@@ -410,6 +412,7 @@ def redeem_invitation(
             policy,
             lifecycle,
             config,
+            document_pins(acknowledgements, clock),
         )
 
     return run_rate_limited_with_key(
@@ -634,6 +637,7 @@ def accept_invitation(
     clock: Callable = system_clock,
     *,
     session_token: object,
+    acknowledgements: object = None,
 ) -> AcceptanceOutcome:
     """Accept a member invitation with an existing identity (design 5.6).
 
@@ -671,7 +675,10 @@ def accept_invitation(
         return AcceptanceOutcome(REASON_REFUSED, None)
 
     def operation() -> AcceptanceOutcome:
-        return _accept(context, token_bytes, session_bytes, activation_connect, policy)
+        return _accept(
+            context, token_bytes, session_bytes, activation_connect, policy,
+            document_pins(acknowledgements, clock),
+        )
 
     return run_rate_limited_with_key(
         token_limiter,
@@ -740,6 +747,7 @@ def _redeem(
     policy: SessionPolicy,
     lifecycle: LifecyclePolicy,
     config: PasswordHashingConfig,
+    documents: tuple[str, str, str, str],
 ) -> RedemptionOutcome:
     """Run after the rate limiter allowed the attempt."""
     name = None
@@ -794,7 +802,7 @@ def _redeem(
         conflict = False
         try:
             created = call_redeem_invitation(
-                cursor, token_bytes, name, verifier, process_digest, lifetime_seconds
+                cursor, token_bytes, name, verifier, process_digest, lifetime_seconds, documents
             )
         except AuthStatementError as error:
             if error.sqlstate != SQLSTATE_UNIQUE_VIOLATION:
@@ -907,6 +915,7 @@ def _accept(
     session_bytes: bytes,
     activation_connect: Callable,
     policy: SessionPolicy,
+    documents: tuple[str, str, str, str],
 ) -> AcceptanceOutcome:
     """Run after the rate limiter allowed the attempt."""
     user_id = context.user_id
@@ -942,7 +951,7 @@ def _accept(
         conflict = False
         try:
             organization_id = call_accept_verified_invitation(
-                cursor, token_bytes, user_id, session_bytes
+                cursor, token_bytes, user_id, session_bytes, documents
             )
         except AuthStatementError as error:
             if error.sqlstate != SQLSTATE_UNIQUE_VIOLATION:

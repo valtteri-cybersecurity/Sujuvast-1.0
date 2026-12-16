@@ -21,7 +21,8 @@ def update_visit_worker_record(
         """
         UPDATE visits
         SET user_id = %s,
-            updated_by_user_id = %s
+            updated_by_user_id = %s,
+            updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
         WHERE id = %s
         AND organization_id = %s
         AND status = 'planned'

@@ -279,10 +279,13 @@ test('the form keeps what was typed when the window narrows past the compact lim
 test('home and login use the larger shared sizes', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1024 });
   await page.goto('/etusivu');
-  const visit = await box(page.getByRole('button', { name: 'Luo käynti' }));
-  expect(visit.height).toBeGreaterThanOrEqual(110);
-  const metric = await box(page.locator('.summary-card__metric').first());
-  expect(metric.height).toBeGreaterThanOrEqual(62);
+  // Luo käynti is a sidebar item now; the tiles of today carry the large figures.
+  const visit = await box(page.getByLabel('Päänavigaatio').getByRole('button', { name: 'Luo käynti' }));
+  expect(visit.height).toBeGreaterThanOrEqual(48);
+  const tile = await box(page.locator('.today-tile').first());
+  expect(tile.height).toBeGreaterThanOrEqual(110);
+  const row = await box(page.locator('.upcoming-visits__item').first());
+  expect(row.height).toBeGreaterThanOrEqual(62);
 
   await page.goto('/kirjaudu');
   const card = await box(page.locator('.login-card'));

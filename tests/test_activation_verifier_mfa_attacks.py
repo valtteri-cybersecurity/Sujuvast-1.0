@@ -42,7 +42,7 @@ from carelog.api.session_transport import ACTIVATION_COOKIE_NAME
 from carelog.database import postgres_permissions
 from carelog.database.postgres_migrations import activation_verifier_candidate
 from carelog.database.postgres_migrations import activation_verifier_mfa_sql
-from carelog.database.postgres_migrations import activation_verifier_session_sql
+from carelog.database.postgres_migrations import documented_invitation_sql
 from carelog.database.postgres_migrations.v024_activation_functions import build_create_function
 from carelog.database.repositories.activation_verifier_mfa import complete_verified_activation
 from carelog.database.repositories.activation_verifier_mfa import read_activation_authenticator
@@ -1206,7 +1206,7 @@ def test_the_validator_refuses_a_session_function_with_a_replaced_body(candidate
     # Same name, signature and attributes, another body: only the pinned
     # fingerprint finds it
     for function_name, parameters, arguments, return_type, body in (
-        activation_verifier_session_sql.DEFINITIONS
+        documented_invitation_sql.NEW_FUNCTIONS + documented_invitation_sql.REPLACEMENTS
     ):
         if (function_name, arguments) == SESSION_FUNCTIONS[name]:
             statement = build_create_function(
@@ -1215,6 +1215,9 @@ def test_the_validator_refuses_a_session_function_with_a_replaced_body(candidate
             candidate.cursor.execute(
                 statement.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
             )
+            break
+    else:
+        pytest.fail("Missing session function in the migration contract")
 
     with pytest.raises(RuntimeError, match="Changed definer function body"):
         candidate.validate()

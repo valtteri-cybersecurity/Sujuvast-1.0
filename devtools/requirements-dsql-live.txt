@@ -1,0 +1,31 @@
+# Test-only dependencies of the Aurora DSQL live tools in AWS CloudShell
+# (devtools/dsql_live_smoke.py and the phase 0 probes). Not a production
+# dependency file. Owner approval: DSQL-LIVE-02R.
+#
+# Exactly the third-party import closure of devtools.dsql_live_smoke
+# (measured with sys.modules): psycopg, psycopg_binary, typing_extensions,
+# dotenv, botocore, jmespath, dateutil, six, urllib3. Versions are the
+# approved ones of requirements.txt and requirements-hashes.txt.
+#
+# Python 3.12 (cp312) on Linux x86_64 only. On any other Python or CPU the
+# hash check fails and nothing is installed (fail closed). Check first:
+#   python3.12 -c "import platform; print(platform.machine())"   -> x86_64
+#
+# Install into a new virtual environment, hashes required, no resolver:
+#   python3.12 -m venv .venv-dsql
+#   .venv-dsql/bin/python -m pip install --require-hashes --no-deps \
+#       --only-binary=:all: -r devtools/requirements-dsql-live.txt
+
+# The database driver. psycopg-binary is the compiled libpq build.
+psycopg==3.3.9 --hash=sha256:d2d7d04a1ce6dab4f5b27316bea3b52585cafa2f2d631e5b09dd69823f5c26f6
+psycopg-binary==3.3.9 --hash=sha256:a99f0b9a19ed7a56bf5d6776456b8f15f5364db8853b0f5d184db394a45c391d
+typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+# postgres_connection imports dotenv.
+python-dotenv==1.2.4 --hash=sha256:42269a8a5b3fd54ffa6f3d84b18abed50064717576b4ecf03dc4a55d8aa04fdc
+
+# The Aurora DSQL token signer, the same pins as requirements-hashes.txt.
+botocore==1.44.23 --hash=sha256:881ae605df66fd9e45da8c8147ca20807a553bdf253da7432321db5c51b4bac8
+jmespath==1.1.0 --hash=sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64
+python-dateutil==2.9.0.post0 --hash=sha256:a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427
+six==1.17.0 --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+urllib3==2.8.0 --hash=sha256:0cf3cae568d36aa9576b28dfb35f11328f1cb974ca7647d9475ebb86c75ac6e3

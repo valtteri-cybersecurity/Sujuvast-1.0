@@ -347,6 +347,49 @@ def test_profile_with_shell_characters_is_refused(monkeypatch, recorder, env, ca
     assert recorder.aws_calls == []
 
 
+def test_cloudshell_outside_cloudshell_is_refused_before_any_call(monkeypatch, recorder, env, capsys):
+    monkeypatch.delenv("AWS_EXECUTION_ENV", raising=False)
+    changes = {"--profile": None, "--cloudshell": []}
+    assert_refused(monkeypatch, capsys, recorder, env, changes, "--cloudshell works only in AWS CloudShell", 0)
+
+
+def test_cloudshell_with_a_profile_is_refused_before_any_call(monkeypatch, recorder, env, capsys):
+    monkeypatch.setenv("AWS_EXECUTION_ENV", "CloudShell")
+    changes = {"--cloudshell": []}
+    assert_refused(monkeypatch, capsys, recorder, env, changes, "cannot be used together", 0)
+
+
+def test_neither_profile_nor_cloudshell_is_refused_before_any_call(monkeypatch, recorder, env, capsys):
+    monkeypatch.setenv("AWS_EXECUTION_ENV", "CloudShell")
+    changes = {"--profile": None}
+    assert_refused(monkeypatch, capsys, recorder, env, changes, "--profile is empty", 0)
+
+
+def test_cloudshell_passes_the_gate_with_one_identity_call_without_a_profile(monkeypatch, recorder, env, capsys):
+    monkeypatch.setenv("AWS_EXECUTION_ENV", "CloudShell")
+    write_approved_ledger(CLUSTER_ID, "P2")
+    monkeypatch.setitem(run_probes.SUITE_PROBES, "catalog", ())
+    changes = {
+        "--profile": None,
+        "--cloudshell": [],
+        "--runtime-a-role-arn": [ARN_A],
+        "--runtime-b-role-arn": [ARN_B],
+        "--phase": ["P2"],
+        "--suite": ["catalog"],
+    }
+
+    def fake_marker_present(ctx):
+        return True
+
+    monkeypatch.setattr(lib, "marker_present", fake_marker_present)
+    code = run_main(monkeypatch, build_argv(env, changes))
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(recorder.aws_calls) == 1
+    assert_identity_call_only(recorder)
+    assert "--profile" not in recorder.aws_calls[0]
+
+
 def test_results_dir_check_accepts_the_root_and_children(monkeypatch, env):
     run_probes.check_results_dir(env["results_root"])
     run_probes.check_results_dir(os.path.join(env["results_root"], "a", "b"))

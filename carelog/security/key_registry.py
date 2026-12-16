@@ -49,6 +49,7 @@ from carelog.security.key_management import ALIAS_FIRST_CHARACTERS
 from carelog.security.key_management import APPROVED_KEY_PURPOSES
 from carelog.security.key_management import KEY_PURPOSE_AUTHENTICATOR_SEED
 from carelog.security.key_management import KEY_PURPOSE_BUSINESS_FIELD
+from carelog.security.key_management import KEY_PURPOSE_ALIAS_LOOKUP_DIGEST
 from carelog.security.key_management import KEY_PURPOSE_RECOVERY_CODE_DIGEST
 from carelog.security.key_management import MAX_ALIAS_LENGTH
 from carelog.security.key_management import NON_PRODUCTION_ID_PREFIXES
@@ -93,6 +94,7 @@ ENCRYPTION_CONTEXT_APP = "CareLog"
 
 CAPABILITY_BUSINESS_RUNTIME = "business-runtime"
 CAPABILITY_MFA_RUNTIME = "mfa-runtime"
+CAPABILITY_ALIAS_RUNTIME = "alias-runtime"
 
 OPERATION_GENERATE_DATA_KEY = "GenerateDataKey"
 OPERATION_DECRYPT = "Decrypt"
@@ -127,6 +129,12 @@ RUNTIME_GRANTS = frozenset(
             CAPABILITY_MFA_RUNTIME,
             OPERATION_DECRYPT,
             KEY_PURPOSE_RECOVERY_CODE_DIGEST,
+        ),
+        # Provisioning creates this long-lived key outside the HTTP runtime.
+        (
+            CAPABILITY_ALIAS_RUNTIME,
+            OPERATION_DECRYPT,
+            KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
         ),
     }
 )

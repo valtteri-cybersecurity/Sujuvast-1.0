@@ -2094,3 +2094,66 @@ def test_archive_client_requires_admin_error(
     )
 
     assert cursor.fetchone() == (None, None)
+
+
+def test_get_clients_pages_in_id_order_without_archived_clients(
+    postgres_cursor_with_clients,
+    user_ids,
+    connect_to_test_postgres,
+    monkeypatch
+):
+    # A page is ordered by id only (no name is ordered in the database),
+    # holds at most limit clients and continues after after_id.
+    cursor = postgres_cursor_with_clients
+
+    cursor.execute("SELECT current_database()")
+    database = cursor.fetchone()[0]
+
+    def get_test_connection():
+        return connect_to_test_postgres(database=database)
+
+    monkeypatch.setattr(
+        "carelog.services.clients.get_postgres_connection",
+        get_test_connection
+    )
+
+    cursor.execute(
+        """
+        INSERT INTO clients (organization_id, first_name, last_name, created_by_user_id)
+        VALUES (%s, 'Ceta', 'Cee', %s), (%s, 'Bertta', 'Bee', %s),
+               (%s, 'Aada', 'Aa', %s), (%s, 'Arkisto', 'Arkistoitu', %s)
+        RETURNING id
+        """,
+        (
+            user_ids.organization_id, user_ids["worker"],
+            user_ids.organization_id, user_ids["worker"],
+            user_ids.organization_id, user_ids["worker"],
+            user_ids.organization_id, user_ids["worker"],
+        )
+    )
+    created = []
+    for row in cursor.fetchall():
+        created.append(row[0])
+    cursor.execute(
+        "UPDATE clients SET archived_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') WHERE id = %s",
+        (created[3],)
+    )
+
+    access = user_ids.access("worker")
+    first = get_clients(access, after_id=0, limit=2)
+    second = get_clients(access, after_id=first[-1]["id"], limit=2)
+
+    ids = []
+    for client in first + second:
+        ids.append(client["id"])
+    assert ids == sorted(created[:3])
+    assert len(first) == 2
+    # The archived client is never listed
+    assert created[3] not in ids
+    # Only the fields of the list response are read
+    assert set(first[0]) == {
+        "id", "first_name", "last_name", "phone", "email",
+        "street_address", "postal_code", "city",
+    }
+    # Past the last client the page is empty
+    assert get_clients(access, after_id=max(ids), limit=2) == []

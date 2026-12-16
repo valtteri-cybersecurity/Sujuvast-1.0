@@ -45,7 +45,8 @@ def complete_visit_record(
             duration_minutes = %s,
             started_at = %s,
             ended_at = %s,
-            updated_by_user_id = %s
+            updated_by_user_id = %s,
+            updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
         WHERE id = %s
         AND organization_id = %s
         AND status = 'planned'

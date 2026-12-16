@@ -4,6 +4,30 @@ from psycopg import Cursor
 
 from carelog.database.repositories.auth_statement import execute_auth_statement
 
+# F36 (Aurora DSQL): at most 3,000 changed rows per transaction, cascaded
+# rows included until probe T-LIM-01 shows otherwise. Worst case rows per
+# removed row with its cascaded markers:
+#   activation process   6 (process, completion, up to 4 authenticator
+#                          bindings: one active factor and at most
+#                          MAX_PENDING_ENROLLMENTS = 3 pending ones once the
+#                          MFA purge has removed the expired ones)
+#   invitation           3 (invitation, consumption, revocation)
+#   password reset       2 (reset, consumption)
+#   step-up proof        2 (proof, consumption)
+# The batch size can only lower these caps. One call: 300 + 300 + 300 + 300
+# rows; with delete_expired_auth_records one cleanup round stays at 2,300.
+ACTIVATION_LIMIT = 50
+INVITATION_LIMIT = 100
+PASSWORD_RESET_LIMIT = 150
+STEP_UP_PROOF_LIMIT = 150
+
+
+def capped(batch_size: int, cap: int) -> int:
+    # The limit of one statement: the batch size, never above the cap.
+    if batch_size < cap:
+        return batch_size
+    return cap
+
 
 def delete_expired_lifecycle_records(
     cursor: Cursor,
@@ -36,7 +60,7 @@ def delete_expired_lifecycle_records(
             LIMIT %s
         )
         """,
-        (cutoff, batch_size)
+        (cutoff, capped(batch_size, ACTIVATION_LIMIT))
     )
     counts["account_activations"] = cursor.rowcount
 
@@ -57,7 +81,7 @@ def delete_expired_lifecycle_records(
             LIMIT %s
         )
         """,
-        (cutoff, batch_size)
+        (cutoff, capped(batch_size, INVITATION_LIMIT))
     )
     counts["invitations"] = cursor.rowcount
 
@@ -73,7 +97,7 @@ def delete_expired_lifecycle_records(
             LIMIT %s
         )
         """,
-        (cutoff, batch_size)
+        (cutoff, capped(batch_size, PASSWORD_RESET_LIMIT))
     )
     counts["password_resets"] = cursor.rowcount
 
@@ -89,7 +113,7 @@ def delete_expired_lifecycle_records(
             LIMIT %s
         )
         """,
-        (cutoff, batch_size)
+        (cutoff, capped(batch_size, STEP_UP_PROOF_LIMIT))
     )
     counts["step_up_proofs"] = cursor.rowcount
 

@@ -1,5 +1,7 @@
+import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { isDevPreviewEnabled } from '../../app/env';
+import { cancelScheduledInvitationClear, getInvitationToken, scheduleInvitationClear } from '../../app/invitationSecret';
 import mobileLoginHeadingUrl from '../../assets/decorations/mobile-kirjaudu-heading.webp';
 import { BrandLogo } from '../../components/BrandLogo';
 import { Button } from '../../components/Button';
@@ -8,6 +10,14 @@ import { LoginForm } from './LoginForm';
 
 export function LoginPage() {
   const navigate = useNavigate();
+  const invitationToken = getInvitationToken();
+
+  useEffect(() => {
+    cancelScheduledInvitationClear();
+    return () => {
+      scheduleInvitationClear();
+    };
+  }, []);
   let previewButton = null;
   if (!import.meta.env.PROD && isDevPreviewEnabled()) {
     previewButton = (
@@ -45,7 +55,7 @@ export function LoginPage() {
           </h1>
           <p>Tervetuloa takaisin Sujuvasti arkeen.</p>
         </div>
-        <LoginForm />
+        <LoginForm invitationToken={invitationToken} />
       </Card>
       {previewButton}
     </div>

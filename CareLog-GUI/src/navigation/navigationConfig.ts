@@ -1,13 +1,13 @@
 import {
   BarChart3,
   CalendarPlus,
-  CarFront,
   CircleHelp,
   CircleUserRound,
   Home,
   Info,
   Layers3,
   LogOut,
+  ReceiptText,
   Route,
   Search,
   Settings,
@@ -15,6 +15,7 @@ import {
   Users,
   CalendarDays,
 } from 'lucide-react';
+import { isBackendMode, isDevPreviewEnabled } from '../app/env';
 import { visitsSectionLabel } from '../config/terminology';
 import type { NavigationItem } from '../types/navigation';
 
@@ -27,6 +28,23 @@ const visitsItem: NavigationItem = {
   path: '/kaynnit',
 };
 
+// Luo käynti is the main action: first after Etusivu in the sidebar and first in the bottom bar.
+const visitItem: NavigationItem = {
+  id: 'visit',
+  label: 'Luo käynti',
+  icon: CalendarPlus,
+  implemented: true,
+  path: '/luo-kaynti',
+};
+
+const receiptsItem: NavigationItem = {
+  id: 'receipts',
+  label: 'Kuittivarasto',
+  icon: ReceiptText,
+  implemented: true,
+  path: '/kuitit',
+};
+
 const reportsItem: NavigationItem = {
   id: 'reports',
   label: 'Raportit',
@@ -36,27 +54,25 @@ const reportsItem: NavigationItem = {
 };
 
 export const publicNavigationItems: NavigationItem[] = [
-  { id: 'home', label: 'Etusivu', icon: Home, implemented: true, path: '/kirjaudu' },
-  { id: 'introduction', label: 'Esittely', icon: Info, implemented: false },
+  { id: 'home', label: 'Etusivu', icon: Home, implemented: true, path: '/' },
+  { id: 'introduction', label: 'Esittely', icon: Info, implemented: true, path: '/esittely' },
   { id: 'instructions', label: 'Ohjeet', icon: CircleHelp, implemented: false },
   { id: 'security', label: 'Tietoturva', icon: ShieldCheck, implemented: false },
 ];
 
 export const authenticatedPrimaryItems: NavigationItem[] = [
   { id: 'home', label: 'Etusivu', icon: Home, implemented: true, path: '/etusivu' },
+  visitItem,
   visitsItem,
   { id: 'customers', label: 'Asiakkaat', icon: Users, implemented: true, path: '/asiakkaat' },
   { id: 'services', label: 'Palvelut', icon: Layers3, implemented: true, path: '/palvelut' },
   { id: 'routes', label: 'Reitit', icon: Route, implemented: true, path: '/reitit' },
+  ...(isDevPreviewEnabled() && !isBackendMode() ? [receiptsItem] : []),
   reportsItem,
 ];
 
-export const bottomNavigationItems: NavigationItem[] = [
-  { id: 'visit', label: 'Luo käynti', icon: CalendarPlus, implemented: true, path: '/luo-kaynti' },
-  { id: 'trip', label: 'Luo matka', icon: CarFront, implemented: false },
-  visitsItem,
-  reportsItem,
-];
+// Trips are recorded with a visit and kept in Reitit; the bar has no separate trip action.
+export const bottomNavigationItems: NavigationItem[] = [visitItem, visitsItem, reportsItem];
 
 export const authenticatedSecondaryItems: NavigationItem[] = [
   { id: 'settings', label: 'Asetukset', icon: Settings, implemented: false },

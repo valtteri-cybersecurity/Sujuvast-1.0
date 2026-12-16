@@ -38,8 +38,7 @@ from tests.postgres_helpers import (
 
 
 # The newest migration version
-LATEST_VERSION = postgres_migrate.MIGRATIONS[-1][0]
-ALL_VERSIONS = set(range(1, LATEST_VERSION + 1))
+ALL_VERSIONS = set(range(1, 26)) | {28}
 
 
 # The service modules that are run with the application account
@@ -1630,8 +1629,8 @@ def test_the_activation_verifier_validator_is_used_by_no_production_module():
             registered.append(version)
 
     assert registered == []
-    # The list is the real one: it ends with the verifier objects of v025
-    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.ACTIVATION_VERIFIER_VERSION
+    # The list is the real one: it ends with the documented invitation boundary
+    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
 
 
 def test_the_definer_checks_default_to_the_one_production_role():
@@ -1776,6 +1775,8 @@ FAKE_ROLE = "carelog_test_fake_role"
 ROLE_QUERY_KEYS = (
     ("rolsuper, rolcreatedb", "attributes"),
     ("pg_auth_members", "memberships"),
+    # DSQL-LIVE-03R: the independent membership check through pg_has_role
+    ("pg_has_role", "role_membership"),
     ("relowner", "owned"),
     ("pg_largeobject_metadata", "large_objects"),
     ("pg_parameter_acl", "parameter_acl"),
@@ -1790,6 +1791,7 @@ def clean_role_answers():
     return {
         "attributes": (False, False, False, False, False),
         "memberships": (0,),
+        "role_membership": [("other_role", False, False)],
         "owned": (0, 0, 0, 0),
         "large_objects": (0,),
         "parameter_acl": (0,),
@@ -1819,6 +1821,9 @@ class FakeRoleCursor:
             raise AssertionError("unexpected query")
 
     def fetchone(self):
+        return self.answers[self.last_key]
+
+    def fetchall(self):
         return self.answers[self.last_key]
 
 
@@ -1860,6 +1865,24 @@ ROLE_REFUSALS = (
         "memberships",
         (1,),
         "Runtime account has role memberships. Manual review required",
+    ),
+    (
+        "member_through_pg_has_role",
+        "role_membership",
+        [("other_role", True, False)],
+        "Runtime account has a role membership. Manual review required",
+    ),
+    (
+        "has_a_member_through_pg_has_role",
+        "role_membership",
+        [("other_role", False, True)],
+        "Runtime account has a role membership. Manual review required",
+    ),
+    (
+        "empty_role_catalog",
+        "role_membership",
+        [],
+        "Runtime account: the role catalog is empty. Manual review required",
     ),
     (
         "owns_table",

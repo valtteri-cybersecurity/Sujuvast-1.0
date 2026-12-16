@@ -44,7 +44,8 @@ def cancel_visit_record(
     sql = """
         UPDATE visits
         SET status = 'cancelled',
-            updated_by_user_id = %s
+            updated_by_user_id = %s,
+            updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
         WHERE id = %s
         AND organization_id = %s
         AND status = 'planned'

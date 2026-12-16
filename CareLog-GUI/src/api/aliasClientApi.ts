@@ -25,10 +25,21 @@ export function createHttpAliasClientGateway(organizationId: number): AliasClien
     isPreview: false,
 
     async loadClients() {
-      const rows = asRows(await requests.read<unknown>('/v1/alias-clients'));
       const clients: AliasClientRecord[] = [];
-      for (const row of rows) {
-        clients.push(toAliasClientRecord(row));
+      let afterId = 0;
+      while (true) {
+        const rows = asRows(await requests.read<unknown>(`/v1/alias-clients?after_id=${afterId}&limit=50`));
+        for (const row of rows) {
+          const client = toAliasClientRecord(row);
+          if (client.id <= afterId) {
+            throw new VisitGatewayError('unavailable');
+          }
+          clients.push(client);
+          afterId = client.id;
+        }
+        if (rows.length < 50) {
+          break;
+        }
       }
       return clients;
     },

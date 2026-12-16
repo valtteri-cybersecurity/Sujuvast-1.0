@@ -24,12 +24,18 @@ OPERATOR_MODULES = (
 
 EXPECTED_COMMANDS = (
     "bootstrap-platform-user",
+    "invite-platform-user",
+    "resend-platform-invitation",
+    "status-platform-invitation",
     "grant-platform-permission",
     "revoke-platform-permission",
     "deactivate-account",
     "reactivate-account",
     "revoke-invitation",
     "provision-recovery-digest-key",
+    "provision-alias-lookup-key",
+    "grant-alias-profile",
+    "revoke-alias-profile",
     "quarantine-lifecycle-after-restore",
 )
 

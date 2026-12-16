@@ -6,6 +6,7 @@ import { decimalInCents } from '../features/visits/visitRules';
 import type { CalendarName } from '../types/visitRecord';
 import { asRow, asRows, createOrganizationRequests, isValidId } from './organizationRequests';
 import type { OrganizationRequests } from './organizationRequests';
+import { createHttpAliasClientGateway } from './aliasClientApi';
 
 // The name the backend gives the exported file in its Content-Disposition header.
 const EXPORT_FILE_NAME = 'carelog-raportti.xlsx';
@@ -228,5 +229,28 @@ export function createHttpReportGateway(organizationId: number): ReportGateway {
       }
       return { fileName: EXPORT_FILE_NAME, content };
     },
+  };
+}
+
+/** Alias reporting is unavailable until backend report contracts are privacy reviewed. */
+export function createHttpAliasReportGateway(organizationId: number): ReportGateway {
+  const aliasClients = createHttpAliasClientGateway(organizationId);
+  return {
+    isPreview: false,
+    combinedFilter: false,
+    async loadOptions(): Promise<ReportOptions> {
+      const records = await aliasClients.loadClients();
+      const clients: CalendarName[] = [];
+      for (const record of records) {
+        if (!record.archived) {
+          clients.push({ id: record.id, name: record.nickname, archived: false });
+        }
+      }
+      return { clients, services: [] };
+    },
+    async loadFigures(): Promise<ReportFigures> {
+      throw new VisitGatewayError('unavailable');
+    },
+    exportReport: null,
   };
 }

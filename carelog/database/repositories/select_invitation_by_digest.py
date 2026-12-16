@@ -42,7 +42,7 @@ def select_invitation_by_digest(cursor: Cursor, token_digest: bytes) -> dict | N
                        WHERE c.invitation_id = i.id
                    )
                    AND (
-                       i.kind = 'bootstrap'
+                       i.kind IN ('bootstrap', 'standalone')
                        OR EXISTS (
                            SELECT 1
                            FROM organization_memberships AS m

@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 
 from carelog.security.aad import DEK_ID_BYTE_LENGTH
+from carelog.security.aad import EXPENSE_ATTACHMENT_CONTENT
 from carelog.security.aad import DEK_ID_TYPE_ERROR
 from carelog.security.aad import DEK_ID_VALUE_ERROR
 from carelog.security.aad import OrganizationBinding
@@ -50,6 +51,12 @@ from carelog.security.aead import PLAINTEXT_TYPE_ERROR
 from carelog.security.aead import decrypt_bytes
 from carelog.security.aead import encrypt_bytes
 from carelog.security.aead import validate_payload
+from carelog.security.chunked_aead import MAX_CHUNK_BYTE_LENGTH
+from carelog.security.chunked_aead import check_stored_object
+from carelog.security.chunked_aead import encrypt_chunked
+from carelog.security.chunked_aead import object_digest
+from carelog.security.chunked_aead import object_size
+from carelog.security.chunked_aead import open_chunked
 from carelog.security.errors import EncryptedDataError
 from carelog.security.errors import KeyUnavailableError
 from carelog.security.key_management import KeyContext
@@ -465,3 +472,137 @@ def _check_plaintext(plaintext: bytes) -> None:
         raise TypeError(PLAINTEXT_TYPE_ERROR)
     if len(plaintext) > MAX_PLAINTEXT_BYTE_LENGTH:
         raise ValueError(PLAINTEXT_LENGTH_ERROR)
+
+
+# Receipt files (RECEIPT-SEC-01). One new data key per stored file version;
+# the plaintext data key stays a local variable of these functions and the
+# chunked AEAD code and is never given to a caller (S1). The AAD is version 2
+# of EXPENSE_ATTACHMENT_CONTENT: organization, record = expense id, revision
+# = attachment id, client 0 and profile type 0 (an expense has no fixed
+# client, so a new visit link needs no new encryption).
+
+
+@dataclass(frozen=True, kw_only=True)
+class SealedFile:
+    """A sealed receipt file: the values of its database row and its object.
+
+    It never holds a plaintext key or plaintext data.
+    """
+
+    aad_version: int
+    dek_id: bytes
+    wrapped: WrappedDataKey
+    plaintext_size: int
+    chunk_size: int
+    object_sha256: bytes
+    # Encrypted bytes are kept out of logs.
+    stored_object: bytes = dataclass_field(repr=False)
+
+
+def seal_organization_file(
+    provider: RuntimeKeyProvider,
+    *,
+    scope_id: bytes,
+    binding: OrganizationBinding,
+    expense_id: int,
+    attachment_id: int,
+    plaintext: bytes,
+    chunk_size: int = MAX_CHUNK_BYTE_LENGTH,
+) -> SealedFile:
+    """Encrypt one receipt file version with a new data key.
+
+    Gated like seal_organization_field: while ORGANIZATION_SEALING_ENABLED is
+    closed, every call is refused with KeyUnavailableError before anything
+    else. All input is checked before the provider is asked for a key.
+    """
+    require_organization_sealing()
+    if type(plaintext) is not bytes:
+        raise TypeError(PLAINTEXT_TYPE_ERROR)
+    check_organization_binding(binding)
+
+    dek_id = secrets.token_bytes(DEK_ID_BYTE_LENGTH)
+    if dek_id == bytes(DEK_ID_BYTE_LENGTH):
+        raise KeyUnavailableError(RANDOM_SOURCE_ERROR)
+
+    field = EXPENSE_ATTACHMENT_CONTENT
+    # Building the AAD checks the binding rule, the ids and the scope.
+    aad = _build_organization_aad(scope_id, field, expense_id, attachment_id, binding, dek_id)
+    context = _build_organization_key_context(scope_id, field, binding)
+    # The sizes are checked before the key call (object_size raises).
+    object_size(len(plaintext), chunk_size)
+
+    generated = create_checked_data_key(provider, context=context)
+    stored_object = encrypt_chunked(generated.plaintext_key, plaintext, aad, chunk_size)
+
+    return SealedFile(
+        aad_version=ORGANIZATION_ENVELOPE_AAD_VERSION,
+        dek_id=dek_id,
+        wrapped=generated.wrapped,
+        plaintext_size=len(plaintext),
+        chunk_size=chunk_size,
+        object_sha256=object_digest(stored_object),
+        stored_object=stored_object,
+    )
+
+
+def open_organization_file(
+    provider: RuntimeKeyProvider,
+    *,
+    scope_id: bytes,
+    binding: OrganizationBinding,
+    expense_id: int,
+    attachment_id: int,
+    aad_version: int,
+    dek_id: bytes,
+    wrapped: WrappedDataKey,
+    plaintext_size: int,
+    chunk_size: int,
+    object_sha256: bytes,
+    stored_object: bytes,
+):
+    """Return an iterator of the plaintext chunks of an authentic file.
+
+    The stored values are checked first, and the object's digest, size and
+    format are checked without a key, so a damaged or swapped object is
+    refused before the provider is called. The whole object is authenticated
+    before the iterator is returned (no partial content). Opening is not
+    gated, like open_organization_field.
+    """
+    if type(aad_version) is not int or aad_version != ORGANIZATION_ENVELOPE_AAD_VERSION:
+        raise EncryptedDataError(REJECTED_ENVELOPE_ERROR)
+    _check_stored_dek_id(dek_id)
+    check_wrapped_data_key(wrapped)
+    if not is_valid_wrapped_data_key(wrapped):
+        raise EncryptedDataError(REJECTED_ENVELOPE_ERROR)
+    check_organization_binding(binding)
+    check_stored_object(
+        stored_object,
+        plaintext_size=plaintext_size,
+        chunk_size=chunk_size,
+        expected_digest=object_sha256,
+    )
+
+    field = EXPENSE_ATTACHMENT_CONTENT
+    aad = _build_organization_aad(scope_id, field, expense_id, attachment_id, binding, dek_id)
+    context = _build_organization_key_context(scope_id, field, binding)
+
+    plaintext_key = unwrap_checked_data_key(provider, wrapped, context=context)
+    return open_chunked(
+        plaintext_key,
+        stored_object,
+        aad,
+        plaintext_size=plaintext_size,
+        chunk_size=chunk_size,
+        expected_digest=object_sha256,
+    )
+
+
+def _check_stored_dek_id(dek_id: bytes) -> None:
+    """A stored DEK id of a wrong form is damaged data."""
+    is_valid = True
+    try:
+        _check_dek_id(dek_id)
+    except (TypeError, ValueError):
+        is_valid = False
+    if not is_valid:
+        raise EncryptedDataError(REJECTED_ENVELOPE_ERROR)

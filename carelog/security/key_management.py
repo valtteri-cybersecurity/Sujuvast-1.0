@@ -89,19 +89,17 @@ KEY_PURPOSE_AUTHENTICATOR_SEED = "authenticator-seed"
 # The HMAC key of the recovery code digests (SEC-V1-04). It has no AAD purpose
 # id, because it never encrypts data: it is only wrapped and unwrapped.
 KEY_PURPOSE_RECOVERY_CODE_DIGEST = "recovery-code-digest"
+KEY_PURPOSE_ALIAS_LOOKUP_DIGEST = "alias-lookup-digest"
 APPROVED_KEY_PURPOSES = frozenset(
     {
         KEY_PURPOSE_BUSINESS_FIELD,
         KEY_PURPOSE_AUTHENTICATOR_SEED,
         KEY_PURPOSE_RECOVERY_CODE_DIGEST,
+        KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
     }
 )
-# The HMAC key of the alias nickname lookup digest (blind index) of one
-# organization (PROFILE-ALIAS-02, SEC-V1-05). Prepared only: it is NOT in
-# APPROVED_KEY_PURPOSES and has no runtime grant, so every KeyContext with it
-# is refused. Registering it needs one active key entry per registry, a new
-# KEK and therefore owner approval.
-KEY_PURPOSE_ALIAS_LOOKUP_DIGEST = "alias-lookup-digest"
+# A registry must now include a distinct active KEK for this purpose. A
+# missing entry refuses use; registration creates no production key.
 
 # The purposes whose key context may carry an organization id (AAD version
 # 2). The user-global purposes never do.
@@ -511,6 +509,8 @@ def _check_scope_id(scope_id: bytes) -> None:
 def _check_context_organization(organization_id: object, key_purpose: str) -> None:
     """Raise an error unless the organization id fits the key purpose."""
     if organization_id is None:
+        if key_purpose == KEY_PURPOSE_ALIAS_LOOKUP_DIGEST:
+            raise ValueError(ORGANIZATION_ID_VALUE_ERROR)
         return
     # Compare the exact type, because True would otherwise be equal to 1.
     if type(organization_id) is not int:

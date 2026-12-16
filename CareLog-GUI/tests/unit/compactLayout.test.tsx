@@ -241,19 +241,18 @@ describe('a time field with an error', () => {
 });
 
 describe('compact navigation', () => {
-  it('offers four destinations once and leaves the visit view to the header menu', async () => {
+  it('offers three destinations once and leaves the visit view to the header menu', async () => {
     const user = userEvent.setup();
     renderRoute('/etusivu');
     const bar = screen.getByRole('navigation', { name: 'Alanavigaatio' });
     const names = within(bar)
       .getAllByRole('button')
       .map((button) => button.getAttribute('aria-label'));
-    expect(names).toEqual(['Luo käynti', 'Luo matka', 'Käynnit', 'Raportit']);
-    expect(screen.getAllByRole('button', { name: 'Luo käynti' })).toHaveLength(1);
+    // Trips are recorded with a visit and kept in Reitit; the bar has no trip action.
+    expect(names).toEqual(['Luo käynti', 'Käynnit', 'Raportit']);
+    expect(within(bar).getAllByRole('button', { name: 'Luo käynti' })).toHaveLength(1);
+    expect(screen.queryByText('Luo matka')).not.toBeInTheDocument();
     expect(within(bar).queryByRole('button', { current: 'page' })).not.toBeInTheDocument();
-
-    await user.click(within(bar).getByRole('button', { name: 'Luo matka' }));
-    expect(screen.getByRole('status')).toHaveTextContent("Toiminto 'Luo matka' otetaan käyttöön");
 
     // Raportit is implemented: it opens the reports view and is marked current in the bar.
     await user.click(within(bar).getByRole('button', { name: 'Raportit' }));
@@ -293,7 +292,7 @@ describe('compact navigation', () => {
     expect(await screen.findByRole('navigation', { name: 'Asiakkaat ja reitit' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Avaa valikko' }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Etusivu' }));
-    await user.click(screen.getByRole('button', { name: 'Luo käynti' }));
+    await user.click(within(screen.getByRole('navigation', { name: 'Alanavigaatio' })).getByRole('button', { name: 'Luo käynti' }));
     expect(await screen.findByRole('form', { name: 'Pikamerkintä' })).toBeInTheDocument();
 
     // Käynnit is implemented: the menu opens the visits view.
@@ -312,11 +311,13 @@ describe('compact navigation', () => {
     expect(screen.queryByRole('navigation', { name: 'Alanavigaatio' })).not.toBeInTheDocument();
   });
 
-  it('keeps the home actions on the desktop layout', () => {
+  it('offers Luo käynti in the sidebar of the desktop layout and no trip action', () => {
     stubCompact(false);
     renderRoute('/etusivu');
     expect(screen.queryByRole('navigation', { name: 'Alanavigaatio' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Luo matka' })).toBeInTheDocument();
+    const sidebar = screen.getByRole('navigation', { name: 'Päänavigaatio' });
+    expect(within(sidebar).getByRole('button', { name: 'Luo käynti' })).toBeInTheDocument();
+    expect(screen.queryByText('Luo matka')).not.toBeInTheDocument();
   });
 });
 

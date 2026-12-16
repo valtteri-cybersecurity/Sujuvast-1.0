@@ -2,6 +2,7 @@ from psycopg import sql
 
 from carelog.database import postgres_migrate
 from carelog.database.postgres_migrations import activation_verifier_contract
+from carelog.database.postgres_migrations import documented_invitation_sql
 from carelog.database.postgres_connection import get_postgres_connection
 
 
@@ -632,12 +633,10 @@ def check_app_permissions(cursor, app_user):
 
     # Identity columns do not need sequence privileges. Changing a sequence
     # could break the id values of new rows.
-    cursor.execute("""
-        SELECT sequencename
-        FROM pg_sequences
-        WHERE schemaname = 'public'
-        ORDER BY sequencename
-    """)
+    # The sequences come from pg_class (relkind 'S'), not from the view
+    # pg_sequences, which Aurora DSQL does not provide: the same rows on
+    # PostgreSQL, and one source for both engines (DSQL-LIVE-03R).
+    cursor.execute(SEQUENCES_QUERY)
 
     sequences = []
 
@@ -1300,8 +1299,11 @@ RUNTIME_CAPABILITIES = {
             "SELECT": ("id", "expires_at"),
             "DELETE": True,
         },
+        # F36: the step-up proofs of an expired session are removed first
+        # and explicitly, in a bounded batch, so removing the session
+        # cascades no unbounded number of rows; session_id shows the owner.
         "step_up_proofs": {
-            "SELECT": ("id", "expires_at"),
+            "SELECT": ("id", "session_id", "expires_at"),
             "DELETE": True,
         },
     },
@@ -1362,7 +1364,15 @@ RUNTIME_CAPABILITIES = {
     # Removal of ended MFA records (SEC-25). It sees only the columns that
     # decide whether a row has ended. The markers of a removed row go with it
     # (ON DELETE CASCADE). It cannot read a seed or a digest.
+    # F36: the TOTP steps of an authenticator that is removed are deleted
+    # first and explicitly, in a bounded batch (an authenticator has one step
+    # row per accepted code). The account sees only which authenticator a
+    # step belongs to, never the time step, and it cannot write a step.
     "mfa_maintenance": {
+        "mfa_totp_steps": {
+            "SELECT": ("id", "authenticator_id"),
+            "DELETE": True,
+        },
         "mfa_challenges": {
             "SELECT": ("id", "expires_at"),
             "DELETE": True,
@@ -1607,6 +1617,18 @@ RUNTIME_CAPABILITIES = {
 # (SEC-V1-04C).
 DEFINER_ROLE = postgres_migrate.DEFINER_ROLE
 DEFINER_SCHEMA = postgres_migrate.DEFINER_SCHEMA
+
+# The sequences of the public schema, from pg_class: Aurora DSQL has no
+# pg_sequences view (DSQL-ARCH-01 5.2).
+SEQUENCES_QUERY = """
+    SELECT c.relname
+    FROM pg_class AS c
+    JOIN pg_namespace AS n
+      ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind = 'S'
+    ORDER BY c.relname
+"""
 V024_DEFINER_FUNCTIONS = (
     ("redeem_invitation", "bytea, text, text, bytea, integer"),
     ("complete_account_activation", "bytea, bigint, bigint, integer, bytea[]"),
@@ -1615,14 +1637,22 @@ V024_DEFINER_FUNCTIONS = (
 # Since v025 (F-R04) the schema also holds the verifier functions. The two
 # lists of v024 and v025 are both kept: the schema check of a database whose
 # history ends at version 24 expects only the first.
-DEFINER_FUNCTIONS = V024_DEFINER_FUNCTIONS + activation_verifier_contract.FUNCTIONS
+V025_DEFINER_FUNCTIONS = V024_DEFINER_FUNCTIONS + activation_verifier_contract.FUNCTIONS
+DEFINER_FUNCTIONS = V025_DEFINER_FUNCTIONS + (
+    documented_invitation_sql.signature(documented_invitation_sql.REDEMPTION),
+    documented_invitation_sql.signature(documented_invitation_sql.ACCEPTANCE),
+)
 
 # The runtime capabilities that may execute definer functions, and which
 # ones. Every other capability, the application account and PUBLIC have no
 # EXECUTE and no USAGE on the schema.
-RUNTIME_FUNCTIONS = {
+V025_RUNTIME_FUNCTIONS = {
     "activation": activation_verifier_contract.ACTIVATION_FUNCTIONS,
     "activation_verifier": activation_verifier_contract.VERIFIER_FUNCTIONS,
+}
+RUNTIME_FUNCTIONS = {
+    "activation": documented_invitation_sql.ACTIVATION_FUNCTIONS,
+    "activation_verifier": documented_invitation_sql.VERIFIER_FUNCTIONS,
 }
 
 # F-R04: the capabilities whose login must be NOINHERIT. In PostgreSQL 16 the
@@ -1878,22 +1908,28 @@ V024_DEFINER_PRIVILEGES = {
 }
 # Since v025 the definer role also has the column privileges of the verifier
 # functions (one combined contract).
-DEFINER_PRIVILEGES = activation_verifier_contract.definer_privileges(V024_DEFINER_PRIVILEGES)
+V025_DEFINER_PRIVILEGES = activation_verifier_contract.definer_privileges(V024_DEFINER_PRIVILEGES)
+DEFINER_PRIVILEGES = dict(V025_DEFINER_PRIVILEGES)
+DEFINER_PRIVILEGES.update(documented_invitation_sql.ADDITIONAL_PRIVILEGES)
 
 
 def get_definer_functions(version):
     # The definer functions of a database whose history ends at version
-    # (24 or 25). Every other value is refused.
-    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+    # (24, 25 or 28). Every other value is refused.
+    if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
         return DEFINER_FUNCTIONS
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        return V025_DEFINER_FUNCTIONS
     if version == postgres_migrate.DEFINER_FUNCTIONS_VERSION:
         return V024_DEFINER_FUNCTIONS
     raise ValueError("Unknown definer functions version")
 
 
 def get_definer_privileges(version):
-    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+    if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
         return DEFINER_PRIVILEGES
+    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+        return V025_DEFINER_PRIVILEGES
     if version == postgres_migrate.DEFINER_FUNCTIONS_VERSION:
         return V024_DEFINER_PRIVILEGES
     raise ValueError("Unknown definer functions version")
@@ -2029,7 +2065,7 @@ def check_definer_role_attributes(cursor, definer_role, owner_user):
 
 
 def check_definer_role(
-    cursor, definer_role, owner_user, *, version=postgres_migrate.ACTIVATION_VERIFIER_VERSION
+    cursor, definer_role, owner_user, *, version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
 ):
     # The full check of the owner role after the grant: the attributes, it
     # owns exactly the definer functions of its version and nothing else, it can
@@ -2204,10 +2240,9 @@ def grant_definer_permissions(cursor, definer_role, owner_user):
         )
 
 
-def check_activation_bindings(cursor, owner, definer_role):
-    # The binding table of v025: a plain table of the owner, no RLS, no
-    # trigger, and no privilege of anyone but the owner, except the column
-    # privileges of the definer role.
+def check_activation_relation(cursor, owner, definer_role, table):
+    # Plain owner tables only. No RLS, rewrite rule, trigger or additional
+    # reader/writer, including inherited rows or grants to PUBLIC.
     cursor.execute("""
         SELECT c.relkind = 'r' AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
                AND c.relowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = %s)
@@ -2226,11 +2261,21 @@ def check_activation_bindings(cursor, owner, definer_role):
                      AND acl.grantee <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = %s)
                )
         FROM pg_catalog.pg_class AS c
-        WHERE c.oid = 'public.activation_authenticator_bindings'::regclass
-    """, (owner, definer_role))
+        WHERE c.oid = %s::regclass
+          AND NOT c.relhasrules AND NOT c.relispartition
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_catalog.pg_inherits AS i
+              WHERE i.inhrelid = c.oid OR i.inhparent = c.oid
+          )
+    """, (owner, definer_role, "public." + table))
     if cursor.fetchone() != (True,):
+        if table != "activation_authenticator_bindings":
+            raise RuntimeError("Invalid account document relation")
         raise RuntimeError("Invalid activation authenticator binding relation")
 
+
+def check_activation_bindings(cursor, owner, definer_role):
+    check_activation_relation(cursor, owner, definer_role, "activation_authenticator_bindings")
     cursor.execute("""
         SELECT attname, atttypid = 'pg_catalog.int8'::regtype, attnotnull
         FROM pg_catalog.pg_attribute
@@ -2273,7 +2318,7 @@ def check_definer_permissions(
     owner_user,
     allowed_executors=(),
     *,
-    version=postgres_migrate.ACTIVATION_VERIFIER_VERSION,
+    version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
 ):
     # The owner role, its exact table privileges, and the definer functions:
     # their attributes and bodies (postgres_migrate), their owner (the role),
@@ -2296,8 +2341,11 @@ def check_definer_permissions(
     for executor in allowed_executors:
         allowed.append(executor)
 
-    if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
+    if version >= postgres_migrate.ACTIVATION_VERIFIER_VERSION:
         check_activation_bindings(cursor, owner_user, definer_role)
+    if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
+        for table in documented_invitation_sql.ADDITIONAL_PRIVILEGES:
+            check_activation_relation(cursor, owner_user, definer_role, table)
 
     for name, argument_types in get_definer_functions(version):
         if get_definer_function_owner(cursor, name, argument_types) != definer_role:
@@ -2372,6 +2420,14 @@ def check_other_definer_functions(cursor, role_user, label):
     # functions of the note history are revoked from PUBLIC, and a new
     # function would get EXECUTE for PUBLIC by default. has_function_privilege()
     # includes grants to PUBLIC and inherited grants (F-R04, R03D-R3).
+    #
+    # DSQL-LIVE-03R: an empty answer is trusted only from a catalog that
+    # shows functions at all. When the definer schema exists, pg_proc must
+    # list its v024 functions; a catalog that hides them could hide another
+    # definer function too, so the check fails closed.
+    if definer_schema_exists(cursor):
+        check_function_catalog_is_visible(cursor, label)
+
     cursor.execute("""
         SELECT n.nspname, p.proname
         FROM pg_proc AS p
@@ -2390,6 +2446,30 @@ def check_other_definer_functions(cursor, role_user, label):
             f"{label} has excessive privilege: EXECUTE on security definer "
             f"function {row[0]}.{row[1]}. Manual review required"
         )
+
+
+def check_function_catalog_is_visible(cursor, label):
+    # The functions of v024 exist in every database that has the definer
+    # schema. They must all be visible in pg_proc.
+    cursor.execute("""
+        SELECT p.proname, oidvectortypes(p.proargtypes)
+        FROM pg_proc AS p
+        JOIN pg_namespace AS n
+          ON n.oid = p.pronamespace
+        WHERE n.nspname = %s
+    """, (DEFINER_SCHEMA,))
+
+    found = []
+
+    for row in cursor.fetchall():
+        found.append((row[0], row[1]))
+
+    for function in V024_DEFINER_FUNCTIONS:
+        if function not in found:
+            raise RuntimeError(
+                f"{label}: the function catalog is incomplete. "
+                "Manual review required"
+            )
 
 
 def check_definer_function_access(cursor, role_user, allowed_functions, label):
@@ -2827,6 +2907,8 @@ def check_runtime_role(cursor, role_user):
             "Runtime account has role memberships. Manual review required"
         )
 
+    check_no_role_membership(cursor, role_user, "Runtime account")
+
     # The owner of a table, function, schema or database can always change
     # it.
     cursor.execute("""
@@ -2898,6 +2980,40 @@ def check_runtime_role(cursor, role_user):
             raise RuntimeError(
                 "Runtime account can create database objects. "
                 "Manual review required"
+            )
+
+
+def check_no_role_membership(cursor, role_user, label):
+    # A second, independent source for the membership check above
+    # (DSQL-LIVE-03R): pg_has_role() resolves membership itself, so a
+    # catalog that hides rows of pg_auth_members cannot make an account look
+    # free of memberships. Every other role is checked in both directions;
+    # an unreadable or empty role list is refused (fail closed). A superuser
+    # counts as a member of every role without any grant, so the reverse
+    # direction is not asked for one (it already has every privilege).
+    cursor.execute("""
+        SELECT r.rolname,
+               pg_has_role(%s, r.oid, 'MEMBER'),
+               CASE
+                   WHEN r.rolsuper THEN FALSE
+                   ELSE pg_has_role(r.oid, %s, 'MEMBER')
+               END
+        FROM pg_roles AS r
+        WHERE r.rolname <> %s
+        ORDER BY r.rolname
+    """, (role_user, role_user, role_user))
+
+    rows = cursor.fetchall()
+
+    if len(rows) == 0:
+        raise RuntimeError(
+            f"{label}: the role catalog is empty. Manual review required"
+        )
+
+    for name, member_of, has_member in rows:
+        if member_of is not False or has_member is not False:
+            raise RuntimeError(
+                f"{label} has a role membership. Manual review required"
             )
 
 
@@ -3163,12 +3279,10 @@ def check_exact_table_privileges(cursor, role_user, privileges_by_table):
 
     # Identity columns do not need sequence privileges. Changing a sequence
     # could break the id values of new rows.
-    cursor.execute("""
-        SELECT sequencename
-        FROM pg_sequences
-        WHERE schemaname = 'public'
-        ORDER BY sequencename
-    """)
+    # The sequences come from pg_class (relkind 'S'), not from the view
+    # pg_sequences, which Aurora DSQL does not provide: the same rows on
+    # PostgreSQL, and one source for both engines (DSQL-LIVE-03R).
+    cursor.execute(SEQUENCES_QUERY)
 
     sequences = []
 

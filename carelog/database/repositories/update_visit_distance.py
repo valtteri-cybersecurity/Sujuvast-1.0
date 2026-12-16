@@ -15,7 +15,8 @@ def update_visit_distance(
     sql = """
         UPDATE visits
         SET distance_km = %s,
-            updated_by_user_id = %s
+            updated_by_user_id = %s,
+            updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
         WHERE id = %s
         AND organization_id = %s
     """

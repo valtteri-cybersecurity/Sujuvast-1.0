@@ -28,6 +28,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 
+from carelog.config.runtime_mode import get_runtime_mode
+from carelog.config.runtime_mode import is_production_mode
 from carelog.database.repositories.advance_auth_generation import (
     advance_auth_generation,
 )
@@ -41,6 +43,7 @@ from carelog.database.repositories.select_current_recovery_key_version import (
 from carelog.database.repositories.set_local_lock_timeout import (
     set_local_lock_timeout,
 )
+from carelog.security import acceptance_documents
 from carelog.security.mfa_service import _read_seed
 from carelog.security.passwords import DEFAULT_CONFIG
 from carelog.security.passwords import PasswordHashingConfig
@@ -63,6 +66,7 @@ from carelog.security.session_service import SessionUnavailableError
 from carelog.security.tokens import decode_token
 from carelog.security.tokens import hash_token
 from carelog.security.totp import find_matching_step
+from carelog.services.exceptions import InputValidationError
 
 # Internal codes of LifecycleUnavailableError.
 UNAVAILABLE_PASSWORD_CHECK = "password_check"
@@ -91,6 +95,28 @@ class LifecycleUnavailableError(SessionUnavailableError):
 
     def __reduce__(self) -> tuple[type, tuple[str]]:
         return (LifecycleUnavailableError, (self.code,))
+
+
+def approved_documents(clock: Callable) -> tuple:
+    """Resolve the current server release independently of user input."""
+    try:
+        return acceptance_documents.current_documents(
+            acceptance_documents.PRODUCTION_DOCUMENT_REGISTRY,
+            read_clock(clock),
+            is_production_mode(get_runtime_mode()),
+        )
+    except (TypeError, ValueError, OverflowError):
+        raise LifecycleUnavailableError("document_registry") from None
+
+
+def document_pins(supplied: object, clock: Callable) -> tuple[str, str, str, str]:
+    versions = approved_documents(clock)
+    try:
+        acceptance_documents.require_version_ids(supplied, versions)
+    except ValueError:
+        raise InputValidationError("Invalid input") from None
+    terms, privacy = versions
+    return (terms.document_id, terms.content_sha256, privacy.document_id, privacy.content_sha256)
 
 
 @dataclass(frozen=True, slots=True)

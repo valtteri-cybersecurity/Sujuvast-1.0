@@ -40,7 +40,15 @@ FORBIDDEN_RUNTIME_MODULES = (
     "carelog.database.postgres_role_lockdown",
     "carelog.database.dsql_admin_connection",
     "carelog.database.dsql_baseline",
+    "carelog.database.dsql_business_baseline",
+    "carelog.database.dsql_security_baseline",
+    "carelog.database.dsql_application_baseline",
+    "carelog.database.dsql_profile_alias_candidate",
+    "carelog.database.dsql_profile_alias_validation",
+    "carelog.database.dsql_security_matrix",
     "carelog.database.dsql_role_lockdown",
+    # RECEIPT-02: the receipt baseline steps (operator path only)
+    "carelog.database.dsql_receipt_steps",
 )
 
 # The administrator signer of botocore and its IAM action. The runtime signs
@@ -212,12 +220,17 @@ def test_runtime_never_names_the_administrator_token_signer():
     assert find_forbidden_words(closure, FORBIDDEN_SIGNER_WORDS) == []
 
 
+ADMIN_SIGNER_FILE = "carelog/database/dsql_admin_connection.py"
+
+
 def test_no_module_of_the_package_names_the_administrator_token_signer():
-    # Wider than the closure: today no file of the package may name the
-    # administrator signer at all. When the baseline runner of Aurora DSQL is
-    # created, this test is narrowed to the files outside that module.
+    # Wider than the closure: only the administrator connection of Aurora
+    # DSQL, an operator module outside the runtime closure (see
+    # FORBIDDEN_RUNTIME_MODULES), may name the administrator signer.
     found = []
     for path in sorted((PROJECT_ROOT / PACKAGE_NAME).rglob("*.py")):
+        if str(path.relative_to(PROJECT_ROOT)) == ADMIN_SIGNER_FILE:
+            continue
         source = path.read_text(encoding="utf-8")
         for word in FORBIDDEN_SIGNER_WORDS:
             if word in source:
@@ -379,3 +392,12 @@ def test_module_outside_the_closure_is_not_reported(tmp_path):
 
     assert "planted.operator_only" not in closure
     assert find_forbidden_words(closure, FORBIDDEN_SIGNER_WORDS) == []
+
+
+def test_only_the_administrator_connection_signs_the_admin_token():
+    # The exception above is exactly one file, and that file is one of the
+    # administrator modules the runtime may never import.
+    source = (PROJECT_ROOT / ADMIN_SIGNER_FILE).read_text(encoding="utf-8")
+
+    assert "generate_db_connect_admin_auth_token" in source
+    assert "carelog.database.dsql_admin_connection" in FORBIDDEN_RUNTIME_MODULES

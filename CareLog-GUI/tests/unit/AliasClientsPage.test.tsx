@@ -80,7 +80,7 @@ describe('Asiakkaat of Sujuvast 1.0', () => {
         clients.push({ id: 9, nickname: 'Omena', archived: false, first_name: 'Vuotanut' });
         return jsonResponse({ id: 9 }, 201);
       }
-      if (url === '/api/v1/alias-clients') {
+      if (url.startsWith('/api/v1/alias-clients?')) {
         return jsonResponse(clients);
       }
       return new Response(null, { status: 404 });
@@ -99,6 +99,40 @@ describe('Asiakkaat of Sujuvast 1.0', () => {
     expect(posts).toHaveLength(1);
     expect(posts[0][0]).toBe('/api/v1/alias-clients');
     expect(posts[0][1].body).toBe(JSON.stringify({ nickname: 'Omena' }));
+  });
+
+  it('loads clients after the first bounded page so they remain searchable', async () => {
+    const clients: { id: number; nickname: string; archived: boolean }[] = [];
+    for (let id = 1; id <= 51; id += 1) {
+      clients.push({ id, nickname: `Asiakas ${id}`, archived: false });
+    }
+    const fetchMock = vi.fn(async (url: string) => {
+      const request = new URL(url, 'http://localhost');
+      const afterId = Number(request.searchParams.get('after_id'));
+      const page = clients.filter((client) => client.id > afterId).slice(0, 50);
+      return jsonResponse(page);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderHttp('/asiakkaat');
+
+    const list = await screen.findByRole('navigation', { name: 'Asiakaslista' });
+    expect(within(list).getByRole('link', { name: 'Asiakas 51' })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toContain('after_id=50');
+  });
+
+  it('refuses a page that does not advance the client cursor', async () => {
+    const repeated = { id: 1, nickname: 'Toistuva', archived: false };
+    const page: { id: number; nickname: string; archived: boolean }[] = [];
+    for (let index = 0; index < 50; index += 1) {
+      page.push(repeated);
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(page)));
+
+    renderHttp('/asiakkaat');
+
+    expect(await screen.findByText(LOAD_ERROR_MESSAGE)).toBeInTheDocument();
   });
 
   it('sends nothing when the nickname is refused', async () => {

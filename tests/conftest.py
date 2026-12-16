@@ -87,18 +87,20 @@ REPOSITORY_DIRECTORY = Path(__file__).resolve().parent.parent
 def use_the_postgres_engine_of_the_test_server(monkeypatch):
     # The test server is PostgreSQL, and the tests inject their connection
     # factories, so no settings file exists. The engine guard of the three
-    # transaction runners (C6) reads the engine of the settings; here it is
+    # transaction runners and of the login read (C6) reads the engine of the settings; here it is
     # the one of the test server. tests/test_engine_guard.py restores and
     # checks the real read path.
     from carelog.database.database_settings import ENGINE_POSTGRES
+    from carelog.security import password_authentication
     from carelog.security import postgres_rate_limit_store
     from carelog.security import session_service
     from carelog.services import authorization
+    from carelog.services import alias_clients
 
     def postgres_engine():
         return ENGINE_POSTGRES
 
-    for module in (authorization, session_service, postgres_rate_limit_store):
+    for module in (authorization, session_service, postgres_rate_limit_store, password_authentication, alias_clients):
         monkeypatch.setattr(module, "get_database_engine", postgres_engine)
 
 

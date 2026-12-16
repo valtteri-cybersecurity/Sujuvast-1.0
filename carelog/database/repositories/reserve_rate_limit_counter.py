@@ -22,12 +22,15 @@ def reserve_rate_limit_counter(
     # expires_at is the end of the window and is the same for every attempt
     # of the same bucket.
     # Returns the new count, or None if the limit was already reached.
+    # The named constraint covers BYTEA on PostgreSQL and the generated
+    # hex key on DSQL. The open connection already selects the database.
     execute_auth_statement(
         cursor,
         """
         INSERT INTO rate_limit_counters (bucket_id, attempt_count, expires_at)
         VALUES (%s, 1, %s)
-        ON CONFLICT (bucket_id) DO UPDATE
+        ON CONFLICT ON CONSTRAINT uq_rate_limit_counters_bucket_id
+        DO UPDATE
         SET attempt_count = rate_limit_counters.attempt_count + 1
         WHERE rate_limit_counters.attempt_count < %s
         RETURNING attempt_count

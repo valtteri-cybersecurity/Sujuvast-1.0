@@ -43,7 +43,7 @@ from tests.postgres_helpers import (
 )
 
 
-EXPECTED_VERSIONS = set(range(1, 26))
+EXPECTED_VERSIONS = set(range(1, 26)) | {28}
 
 # The operator's approval that binds existing business data to one
 # organization (v022). The upgrade tests with business rows need it.
@@ -174,6 +174,8 @@ def test_run_migrations_creates_tables(postgres_cursor, migration_database):
         "session_revocations",
         "one_time_token_consumptions",
         "schema_migrations",
+        "account_document_policy",
+        "account_document_events",
     ]
 
     for table in tables:
@@ -409,6 +411,16 @@ def test_run_migrations_creates_business_constraints(postgres_cursor, migration_
         ("recovery_digest_keys", "chk_recovery_digest_keys_dek_id"),
     }
 
+    expected |= {
+        ("account_document_events", "chk_account_document_event_type"),
+        ("account_document_events", "chk_account_document_event_action"),
+        ("account_document_events", "chk_account_document_event_pair"),
+        ("account_document_events", "chk_account_document_event_version"),
+        ("account_document_events", "chk_account_document_event_hash"),
+        ("account_document_policy", "chk_document_single_release"),
+        ("account_document_policy", "chk_document_distinct_ids"),
+        ("account_document_policy", "chk_document_release_hashes"),
+    }
     assert constraints == expected
 
 

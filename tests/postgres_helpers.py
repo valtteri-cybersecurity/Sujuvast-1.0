@@ -207,7 +207,7 @@ def insert_invitation(
 ):
     # An invitation row as the owner of the test database. A member
     # invitation needs an organization, a role and the inviting user; a
-    # bootstrap invitation needs an operator reference and none of them.
+    # bootstrap or standalone invitation needs only an operator reference.
     # token_digest is random unless the test gives the digest of a token.
     # Returns (invitation id, token digest).
     if token_digest is None:
@@ -234,8 +234,9 @@ def insert_invitation(
         cursor.execute(
             "INSERT INTO invitations (kind, email, email_key, operator_reference, "
             "token_digest, issued_at, expires_at) "
-            "VALUES ('bootstrap', %s, lower(%s), %s, %s, %s, %s) RETURNING id",
+            "VALUES (%s, %s, lower(%s), %s, %s, %s, %s) RETURNING id",
             (
+                kind,
                 email,
                 email,
                 operator_reference,

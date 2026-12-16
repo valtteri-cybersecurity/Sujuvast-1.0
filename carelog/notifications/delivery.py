@@ -32,6 +32,7 @@ from carelog.database.repositories.select_user_account import select_user_accoun
 from carelog.notifications.provider import KIND_INVITATION_BOOTSTRAP
 from carelog.notifications.provider import KIND_INVITATION_EXISTING_ACCOUNT
 from carelog.notifications.provider import KIND_INVITATION_NEW_ACCOUNT
+from carelog.notifications.provider import KIND_INVITATION_STANDALONE
 from carelog.notifications.provider import KIND_PASSWORD_RESET
 from carelog.notifications.provider import LifecycleNotification
 from carelog.notifications.provider import NOTICE_KINDS
@@ -45,6 +46,7 @@ INVITATION_KINDS = (
     KIND_INVITATION_NEW_ACCOUNT,
     KIND_INVITATION_EXISTING_ACCOUNT,
     KIND_INVITATION_BOOTSTRAP,
+    KIND_INVITATION_STANDALONE,
 )
 
 NOTIFIER_ARGUMENT_ERROR = "invalid notifier argument"

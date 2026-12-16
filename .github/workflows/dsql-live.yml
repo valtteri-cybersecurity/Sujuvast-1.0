@@ -1,0 +1,274 @@
+name: DSQL live (development cluster)
+
+# DSQL-AUTO-01. Cloud tests against the Aurora DSQL development cluster only.
+# - Runs only on a push to the branch dsql-ci/run, never on ordinary commits,
+#   pull requests or pull_request_target.
+# - One run at a time for the whole repository (concurrency), short timeouts,
+#   no retries.
+# - The network job has no credentials and no OIDC token.
+# - The runtime job gets short AWS credentials through GitHub OIDC for the
+#   existing role sujuvast-dev-dsql-runtime only: its trust accepts the exact
+#   subject repo:valtteri-cybersecurity/CareLog:ref:refs/heads/dsql-ci/run, its
+#   permissions boundary allows dsql:DbConnect on this cluster only and denies
+#   DbConnectAdmin. No admin, migrator, IAM or delete permission is given to CI.
+#   Admin and migrator probes stay in AWS CloudShell (dsql_dev.sh).
+# - Synthetic data only. No secret is stored in the repository: the account id,
+#   the cluster id and the role ARNs are repository variables.
+# - Gate first (owner DSQL-AUTO-01R item 3): the kill switch DSQL_CI_ENABLED,
+#   at most 6 runs a UTC day, 20 minutes after the previous run (the DPU metric
+#   lags), and TotalDPU of the day + 500 reserve <= 2000, read with the separate
+#   role sujuvast-dev-dsql-ci-meter (cloudwatch:GetMetricStatistics only).
+#   No answer, no run.
+# - infra/checks/infra_checks.py holds the exact structure of this file
+#   (DSQL_LIVE_WORKFLOW); no other workflow may use OIDC or aws.
+on:
+  push:
+    branches:
+      - dsql-ci/run
+
+permissions: {}
+
+concurrency:
+  group: dsql-dev-cluster
+  cancel-in-progress: false
+
+env:
+  REGION: eu-north-1
+  ROOT_CERT_URL: https://www.amazontrust.com/repository/AmazonRootCA1.pem
+  ROOT_CERT_SHA256: 8E:CD:E6:88:4F:3D:87:B1:12:5B:A3:1A:C3:FC:B1:3D:70:16:DE:7F:57:CC:90:4F:E1:CB:97:C6:AE:98:19:6E
+
+jobs:
+  gate:
+    name: Kill switch, daily run cap and DPU limit
+    if: github.repository == 'valtteri-cybersecurity/CareLog' && github.ref == 'refs/heads/dsql-ci/run' && vars.DSQL_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # One step: the run list, the runtime runs of the day and the DPU sum are
+      # judged together; the meter credentials exist only in this step.
+      - name: Daily run cap, spacing and DPU of the day (meter role, metrics read only)
+        env:
+          API_TOKEN: ${{ github.token }}
+          METER_ROLE_ARN: ${{ vars.DSQL_CI_METER_ROLE_ARN }}
+          ACCOUNT_ID: ${{ vars.DSQL_ACCOUNT_ID }}
+          CLUSTER_ID: ${{ vars.DSQL_CLUSTER_ID }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::${ACCOUNT_ID}"
+          case "${ACCOUNT_ID}" in
+            [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+            *) echo "STOP: DSQL_ACCOUNT_ID is not 12 digits"; exit 2 ;;
+          esac
+          case "${CLUSTER_ID}" in
+            ""|*[!a-z0-9]*) echo "STOP: DSQL_CLUSTER_ID is missing or malformed"; exit 2 ;;
+          esac
+          if [ "${METER_ROLE_ARN}" != "arn:aws:iam::${ACCOUNT_ID}:role/sujuvast-dev/sujuvast-dev-dsql-ci-meter" ]; then
+            echo "STOP: DSQL_CI_METER_ROLE_ARN is not the meter role of the account"; exit 2
+          fi
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "${work}"' EXIT
+          now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          today="${now%%T*}"
+          api_get() {
+            # $1 API path; the token reaches curl on stdin.
+            printf 'Authorization: bearer %s\n' "${API_TOKEN}" \
+              | curl -sSf --max-time 20 -H @- -H "Accept: application/vnd.github+json" "${GITHUB_API_URL}$1"
+          }
+          api_get "/repos/${GITHUB_REPOSITORY}/actions/workflows/dsql-live.yml/runs?created=%3E%3D${today}&per_page=100" > "${work}/runs.json"
+          python3 -I docs/dsql/live/ci_gate.py runs --run-id "${GITHUB_RUN_ID}" --now "${now}" \
+            --max-runs 6 --min-gap-minutes 20 < "${work}/runs.json"
+          ids="$(python3 -I docs/dsql/live/ci_gate.py completed-ids --run-id "${GITHUB_RUN_ID}" --now "${now}" < "${work}/runs.json")"
+          runtime_runs=0
+          for id in ${ids}; do
+            case "${id}" in ""|*[!0-9]*) echo "STOP: malformed run id"; exit 1 ;; esac
+            api_get "/repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs" > "${work}/jobs.json"
+            ran="$(python3 -I docs/dsql/live/ci_gate.py runtime-ran --job-name "Runtime role checks (OIDC, DbConnect only)" < "${work}/jobs.json")"
+            case "${ran}" in 0|1) runtime_runs=$((runtime_runs + ran)) ;; *) echo "STOP: malformed job answer"; exit 1 ;; esac
+          done
+          printf 'Authorization: bearer %s\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            | curl -sSf --max-time 20 -H @- "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
+            | python3 -I -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' > "${work}/oidc"
+          export AWS_WEB_IDENTITY_TOKEN_FILE="${work}/oidc" AWS_ROLE_ARN="${METER_ROLE_ARN}"
+          export AWS_ROLE_SESSION_NAME="gh-dsql-meter-${GITHUB_RUN_ID}" AWS_REGION="${REGION}"
+          arn="$(aws sts get-caller-identity --query Arn --output text)"
+          if [ "${arn}" != "arn:aws:sts::${ACCOUNT_ID}:assumed-role/sujuvast-dev-dsql-ci-meter/gh-dsql-meter-${GITHUB_RUN_ID}" ]; then
+            echo "IDENTITY    FAIL     unexpected caller identity"; exit 1
+          fi
+          aws cloudwatch get-metric-statistics --namespace AWS/AuroraDSQL --metric-name TotalDPU \
+            --dimensions "Name=ClusterId,Value=${CLUSTER_ID}" --start-time "${today}T00:00:00Z" \
+            --end-time "${now}" --period 3600 --statistics Sum --output json > "${work}/dpu.json"
+          python3 -I docs/dsql/live/ci_gate.py dpu --limit 2000 --reserve 500 --runtime-runs "${runtime_runs}" < "${work}/dpu.json"
+
+  network:
+    name: TCP 5432 and TLS without credentials
+    # No AWS call and no credentials: runs even before bootstrap-ci (owner item 1).
+    if: github.repository == 'valtteri-cybersecurity/CareLog' && github.ref == 'refs/heads/dsql-ci/run' && vars.DSQL_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Root certificate, TCP 5432 and TLS verify-full
+        env:
+          CLUSTER_ID: ${{ vars.DSQL_CLUSTER_ID }}
+        run: |
+          set -euo pipefail
+          case "${CLUSTER_ID}" in
+            ""|*[!a-z0-9]*) echo "STOP: repository variable DSQL_CLUSTER_ID is missing or malformed"; exit 2 ;;
+          esac
+          endpoint="${CLUSTER_ID}.dsql.${REGION}.on.aws"
+          cert="${RUNNER_TEMP}/AmazonRootCA1.pem"
+          curl -sSf --max-time 20 -o "${cert}" "${ROOT_CERT_URL}"
+          fingerprint="$(openssl x509 -in "${cert}" -noout -fingerprint -sha256 | cut -d= -f2)"
+          if [ "${fingerprint}" != "${ROOT_CERT_SHA256}" ]; then echo "ROOT-CERT FAIL"; exit 1; fi
+          echo "ROOT-CERT   PASS     Amazon Root CA 1, SHA-256 checked"
+          if timeout 6 bash -c "exec 3<>/dev/tcp/${endpoint}/5432"; then
+            echo "TCP-5432    PASS     the hosted runner reaches the endpoint"
+          else
+            echo "TCP-5432    FAIL     no TCP connection to port 5432"; exit 1
+          fi
+          output="$(timeout 15 openssl s_client -starttls postgres -connect "${endpoint}:5432" \
+            -servername "${endpoint}" -verify_hostname "${endpoint}" -CAfile "${cert}" \
+            -verify_return_error -brief </dev/null 2>&1 || true)"
+          if printf '%s\n' "${output}" | grep -q 'Verification: OK'; then
+            echo "TLS-01      PASS     $(printf '%s\n' "${output}" | grep 'Protocol version' | head -1)"
+          else
+            echo "TLS-01      FAIL     certificate verification failed"; exit 1
+          fi
+
+  runtime:
+    name: Runtime role checks (OIDC, DbConnect only)
+    needs: [gate, network]
+    if: github.repository == 'valtteri-cybersecurity/CareLog' && github.ref == 'refs/heads/dsql-ci/run' && vars.DSQL_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the pushed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Agent B's smoke tool runs on Python 3.12 with the hash-locked live tool
+      # dependencies (devtools/requirements-dsql-live.txt); no credential is
+      # present in these two steps.
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the hash-locked live tool dependencies
+        env:
+          PIP_INDEX_URL: https://pypi.org/simple
+        run: >-
+          python -m pip install --require-hashes --no-deps --only-binary=:all:
+          -r devtools/requirements-dsql-live.txt
+
+      # One step: the OIDC token file and the short credentials exist only in
+      # this step's processes; nothing goes to the job environment file, arguments or logs.
+      - name: Runtime checks (OIDC, identity, IAM token, verify-full)
+        env:
+          ROLE_ARN: ${{ vars.DSQL_CI_ROLE_ARN }}
+          ACCOUNT_ID: ${{ vars.DSQL_ACCOUNT_ID }}
+          CLUSTER_ID: ${{ vars.DSQL_CLUSTER_ID }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::${ACCOUNT_ID}"
+          case "${ACCOUNT_ID}" in
+            [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+            *) echo "STOP: DSQL_ACCOUNT_ID is not 12 digits"; exit 2 ;;
+          esac
+          case "${CLUSTER_ID}" in
+            ""|*[!a-z0-9]*) echo "STOP: DSQL_CLUSTER_ID is missing or malformed"; exit 2 ;;
+          esac
+          if [ "${ROLE_ARN}" != "arn:aws:iam::${ACCOUNT_ID}:role/sujuvast-dev/sujuvast-dev-dsql-runtime" ]; then
+            echo "STOP: DSQL_CI_ROLE_ARN is not the runtime role of the account"; exit 2
+          fi
+          endpoint="${CLUSTER_ID}.dsql.${REGION}.on.aws"
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "${work}"' EXIT
+          # Agent C LOW-a: the request token goes to curl on stdin, never as an argument.
+          printf 'Authorization: bearer %s\n' "${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            | curl -sSf --max-time 20 -H @- "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" \
+            | python3 -I -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["value"])' > "${work}/oidc"
+          export AWS_WEB_IDENTITY_TOKEN_FILE="${work}/oidc" AWS_ROLE_ARN="${ROLE_ARN}"
+          export AWS_ROLE_SESSION_NAME="gh-dsql-${GITHUB_RUN_ID}" AWS_REGION="${REGION}"
+          arn="$(aws sts get-caller-identity --query Arn --output text)"
+          if [ "${arn}" = "arn:aws:sts::${ACCOUNT_ID}:assumed-role/sujuvast-dev-dsql-runtime/gh-dsql-${GITHUB_RUN_ID}" ]; then
+            echo "IDENTITY    PASS     runtime role of the expected account"
+          else
+            echo "IDENTITY    FAIL     unexpected caller identity"; exit 1
+          fi
+          cert="${work}/AmazonRootCA1.pem"
+          curl -sSf --max-time 20 -o "${cert}" "${ROOT_CERT_URL}"
+          fingerprint="$(openssl x509 -in "${cert}" -noout -fingerprint -sha256 | cut -d= -f2)"
+          if [ "${fingerprint}" != "${ROOT_CERT_SHA256}" ]; then echo "ROOT-CERT FAIL"; exit 1; fi
+          mkdir -p results
+          PGPASSWORD="$(aws dsql generate-db-connect-auth-token --hostname "${endpoint}" --region "${REGION}" --expires-in 900)"
+          echo "::add-mask::${PGPASSWORD}"
+          export PGPASSWORD
+          answer="$(psql "host=${endpoint} port=5432 dbname=postgres user=carelog_app sslmode=verify-full sslrootcert=${cert} connect_timeout=10" \
+            -X -A -t -v ON_ERROR_STOP=1 -c "SELECT current_user || '/' || has_schema_privilege(current_user, 'live_smoke', 'CREATE')")"
+          unset PGPASSWORD
+          case "${answer}" in
+            "carelog_app/false"|"carelog_app/f") echo "RT-CONNECT  PASS     carelog_app, no CREATE on live_smoke" ;;
+            *) echo "RT-CONNECT  FAIL     unexpected answer"; exit 1 ;;
+          esac
+          printf '%s\n' "commit ${GITHUB_SHA}" "IDENTITY PASS" "RT-CONNECT PASS" > results/dsql-runtime.txt
+          # Agent B's smoke tool (devtools/dsql_live_smoke.py --ci), security layer
+          # conditions: the runtime role's temporary credentials are exported
+          # only inside the subshell below, so they never reach the job
+          # environment or the rest of this step and end with the subshell;
+          # nothing is traced or printed; the tool accepts only the session
+          # gh-dsql-<run_id> of the runtime role; its output goes only to
+          # results/, which the next step scans.
+          smoke_rc=0
+          (
+            eval "$(aws configure export-credentials --format env)"
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=negative-control \
+              -keyout /dev/null -out "${work}/untrusted.pem" 2>/dev/null || exit 1
+            CARELOG_DSQL_LIVE_APPROVED_ACCOUNT="${ACCOUNT_ID}" \
+            CARELOG_ENV=development CARELOG_DSQL_LIVE_APPROVED_CLUSTER="${CLUSTER_ID}" \
+              exec python -E -s -m devtools.dsql_live_smoke --ci --cluster-id "${CLUSTER_ID}" \
+              --root-cert "${cert}" --wrong-root-cert "${work}/untrusted.pem" --i-have-approval
+          ) > results/dsql-smoke.txt 2>&1 || smoke_rc=$?
+          if [ "${smoke_rc}" -eq 0 ]; then
+            echo "SMOKE       PASS     results/dsql-smoke.txt"
+          else
+            echo "SMOKE       FAIL     exit ${smoke_rc}, results/dsql-smoke.txt"; exit 1
+          fi
+
+      # Agent C P2: fail closed before any upload if a credential could be in the results.
+      - name: Scan the results for credential material
+        id: scan
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ ! -d results ]; then exit 0; fi
+          for marker in X-Amz-Signature X-Amz-Credential Action=DbConnect ASIA aws_secret SessionToken; do
+            if grep -r -q -F -- "${marker}" results; then
+              echo "STOP: credential material in the results; nothing is uploaded"; exit 1
+            fi
+          done
+          echo "SCAN        PASS     no credential markers in results/"
+
+      - name: Results (check lines only, no credentials)
+        if: always() && steps.scan.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsql-results-${{ github.run_id }}
+          path: results/
+          retention-days: 7
+          if-no-files-found: ignore

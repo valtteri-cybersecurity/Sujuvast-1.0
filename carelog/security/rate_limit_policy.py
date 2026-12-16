@@ -48,6 +48,17 @@ PURPOSES = (
     PURPOSE_INVITATION_ISSUE,
 )
 
+# Business purposes (RECEIPT-03, R7, A's decision (ii)): counters only, no
+# capacity pool and no lease, so no new pool rows (no migration) and no use
+# of the Argon2id pools. A separate set: the authentication purposes above
+# and their rules are unchanged.
+PURPOSE_RECEIPT_FILE = "receipt_file"
+PURPOSE_RECEIPT_LIST = "receipt_list"
+BUSINESS_PURPOSES = (
+    PURPOSE_RECEIPT_FILE,
+    PURPOSE_RECEIPT_LIST,
+)
+
 DIMENSION_ACCOUNT = "account"
 DIMENSION_SOURCE = "source"
 DIMENSION_ACCOUNT_SOURCE = "account_source"
@@ -169,7 +180,7 @@ class RateLimitPolicy:
             raise ValueError(POLICY_ERROR)
 
     def _is_valid(self) -> bool:
-        if self.purpose not in PURPOSES:
+        if self.purpose not in PURPOSES and self.purpose not in BUSINESS_PURPOSES:
             return False
         if not self._rules_are_valid():
             return False
@@ -240,6 +251,10 @@ class RateLimitPolicy:
         if type(self.capacity) is not tuple:
             return False
 
+        # A business purpose counts only: it has no capacity rule at all.
+        if self.purpose in BUSINESS_PURPOSES:
+            return len(self.capacity) == 0
+
         pools = []
         for rule in self.capacity:
             if type(rule) is not CapacityRule:
@@ -283,6 +298,53 @@ DEVELOPMENT_PASSWORD_LOGIN_POLICY = RateLimitPolicy(
         CapacityRule(POOL_ARGON2ID_STANDARD, 4),
         CapacityRule(POOL_ARGON2ID_STRONG, 2),
     ),
+    lease_seconds=30,
+    max_store_attempts=3,
+    backoff_base_seconds=0.02,
+    backoff_cap_seconds=0.2,
+    retention_grace_seconds=300,
+)
+
+
+# DEVELOPMENT profiles of the receipt purposes (counters only). Coarse fixed
+# windows keep the counter writes of Aurora DSQL few (one reservation per
+# request). The production numbers are an open decision, as for the login.
+# The concurrency of the key service and storage work is bounded by the
+# threadpool limit and these counters; there is no separate capacity pool
+# (accepted residual risk, A's E5).
+DEVELOPMENT_RECEIPT_FILE_POLICY = RateLimitPolicy(
+    purpose=PURPOSE_RECEIPT_FILE,
+    rules=(
+        LimitRule(DIMENSION_ACCOUNT, 60, 20),
+        LimitRule(DIMENSION_ACCOUNT, 3600, 200),
+        LimitRule(DIMENSION_SOURCE, 60, 40),
+        LimitRule(DIMENSION_SOURCE, 3600, 400),
+        LimitRule(DIMENSION_ACCOUNT_SOURCE, 60, 20),
+        LimitRule(DIMENSION_ACCOUNT_SOURCE, 3600, 200),
+        LimitRule(DIMENSION_GLOBAL, 60, 300),
+        LimitRule(DIMENSION_GLOBAL, 3600, 5000),
+    ),
+    capacity=(),
+    lease_seconds=60,
+    max_store_attempts=3,
+    backoff_base_seconds=0.02,
+    backoff_cap_seconds=0.2,
+    retention_grace_seconds=300,
+)
+
+DEVELOPMENT_RECEIPT_LIST_POLICY = RateLimitPolicy(
+    purpose=PURPOSE_RECEIPT_LIST,
+    rules=(
+        LimitRule(DIMENSION_ACCOUNT, 60, 60),
+        LimitRule(DIMENSION_ACCOUNT, 3600, 1200),
+        LimitRule(DIMENSION_SOURCE, 60, 120),
+        LimitRule(DIMENSION_SOURCE, 3600, 2400),
+        LimitRule(DIMENSION_ACCOUNT_SOURCE, 60, 60),
+        LimitRule(DIMENSION_ACCOUNT_SOURCE, 3600, 1200),
+        LimitRule(DIMENSION_GLOBAL, 60, 1200),
+        LimitRule(DIMENSION_GLOBAL, 3600, 30000),
+    ),
+    capacity=(),
     lease_seconds=30,
     max_store_attempts=3,
     backoff_base_seconds=0.02,

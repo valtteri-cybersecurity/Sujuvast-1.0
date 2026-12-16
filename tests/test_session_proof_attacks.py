@@ -36,7 +36,7 @@ from carelog.database.postgres_migrations.v024_activation_functions import (
     ACCEPT_INVITATION_BODY,
 )
 from carelog.database.repositories.activation_session_proof import (
-    call_accept_verified_invitation,
+    call_accept_verified_invitation as accept_with_pins,
 )
 from carelog.database.repositories.activation_session_proof import (
     call_read_verified_acceptance,
@@ -45,6 +45,7 @@ from carelog.security.session_service import revoke_session
 from carelog.security.tokens import decode_token
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
+from tests.document_support import PINS
 from tests.api.auth_http_support import app_database
 from tests.api.auth_http_support import http_env
 from tests.api.auth_http_support import runtime_roles
@@ -82,13 +83,17 @@ REPOSITORY_DIRECTORY = Path(__file__).resolve().parent.parent
 SESSION_PREFIX = b"carelog-token-v1\x00session\x00"
 SESSION_PREFIX_HEX = "636172656c6f672d746f6b656e2d76310073657373696f6e00"
 
+def call_accept_verified_invitation(cursor, invitation, user_id, session_token):
+    return accept_with_pins(cursor, invitation, user_id, session_token, PINS)
+
+
 FUNCTIONS = {
     "accept": call_accept_verified_invitation,
     "read": call_read_verified_acceptance,
 }
 FUNCTION_NAMES = ("accept", "read")
 FUNCTION_SQL = {
-    "accept": "carelog_definer.accept_verified_invitation",
+    "accept": "carelog_definer.accept_documented_invitation",
     "read": "carelog_definer.read_verified_acceptance",
 }
 LEGACY_ACCEPT_STATEMENT = (
@@ -698,6 +703,7 @@ def test_the_execute_matrix_of_every_acceptance_function_is_exact(setting, runti
     # Exactly these functions named accept* or read* in any schema, no
     # overload (R03D added the two bounded pre-reads)
     assert found == [
+        ("carelog_definer", "accept_documented_invitation", "bytea, integer, bytea, text, text, text, text"),
         ("carelog_definer", "accept_invitation", "bytea, integer, bytea"),
         ("carelog_definer", "accept_verified_invitation", "bytea, integer, bytea"),
         ("carelog_definer", "read_activation_authenticator", "bytea, bigint"),
@@ -715,6 +721,7 @@ def test_the_execute_matrix_of_every_acceptance_function_is_exact(setting, runti
             connection.close()
     expected = {}
     function_names = (
+        "accept_documented_invitation",
         "accept_invitation",
         "accept_verified_invitation",
         "read_activation_authenticator",
@@ -727,7 +734,7 @@ def test_the_execute_matrix_of_every_acceptance_function_is_exact(setting, runti
         for label in logins:
             expected[function_name][label] = False
     # The activation login: the two session functions and the invitation read
-    expected["accept_verified_invitation"]["activation"] = True
+    expected["accept_documented_invitation"]["activation"] = True
     expected["read_verified_acceptance"]["activation"] = True
     expected["read_invitation_summary"]["activation"] = True
     # The verifier login: the authenticator read and the process read
@@ -766,6 +773,17 @@ def test_a_null_argument_gives_null_and_changes_nothing(setting, name):
         (case.invitation_raw, None, case.session_raw),
         (case.invitation_raw, case.user_id, None),
     ]
+
+    if name == "accept":
+        statement = statement[:-1] + ", %s::text, %s::text, %s::text, %s::text)"
+        extended = []
+        for arguments in values:
+            extended.append((*arguments, *PINS))
+        for index in range(len(PINS)):
+            pins = list(PINS)
+            pins[index] = None
+            extended.append((case.invitation_raw, case.user_id, case.session_raw, *pins))
+        values = extended
 
     for parameters in values:
         connection = env.connect_activation()
@@ -1004,7 +1022,7 @@ def test_an_acceptance_that_waited_on_a_lock_past_the_session_expiry_is_refused(
             SessionCallAction(session, call_accept_verified_invitation, arguments_of(case))
         )
         wait_for_blocked_calls(
-            env.cursor, 1, "carelog_definer.accept_verified_invitation(", holder.backend_pid
+            env.cursor, 1, "carelog_definer.accept_documented_invitation(", holder.backend_pid
         )
         deadline = time.monotonic() + 20
         expired = False
@@ -1044,7 +1062,7 @@ def test_a_revocation_that_commits_while_the_acceptance_waits_refuses_the_accept
             SessionCallAction(session, call_accept_verified_invitation, arguments_of(case))
         )
         wait_for_blocked_calls(
-            env.cursor, 1, "carelog_definer.accept_verified_invitation(", holder.backend_pid
+            env.cursor, 1, "carelog_definer.accept_documented_invitation(", holder.backend_pid
         )
         assert revoke_by_service(env, case.session_token) is True
     finally:

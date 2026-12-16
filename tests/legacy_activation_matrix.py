@@ -17,6 +17,7 @@ does not know it.
 from contextlib import contextmanager
 
 from carelog.database import postgres_permissions
+from carelog.database.repositories.auth_statement import execute_auth_statement
 
 LEGACY_ACTIVATION = "legacy_activation"
 
@@ -92,3 +93,17 @@ def legacy_activation_registered():
     finally:
         del postgres_permissions.RUNTIME_CAPABILITIES[LEGACY_ACTIVATION]
         del postgres_permissions.RUNTIME_FUNCTIONS[LEGACY_ACTIVATION]
+
+
+def call_legacy_redemption(cursor, invitation, display_name, verifier, digest, lifetime):
+    """Exercise the historical v024 body exclusively with the disposable login."""
+    execute_auth_statement(
+        cursor,
+        """
+        SELECT carelog_definer.redeem_invitation(
+            %s::bytea, %s::text, %s::text, %s::bytea, %s::integer
+        )
+        """,
+        (invitation, display_name, verifier, digest, lifetime),
+    )
+    return cursor.fetchone()[0]

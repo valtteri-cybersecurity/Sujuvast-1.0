@@ -40,6 +40,13 @@ USAGE = (
 ENVIRONMENTS = {
     "alias": {"port": 5434, "container": "carelog-postgres-alias", "worktree": "CareLog-ALIAS-01"},
     "security": {"port": 5435, "container": "carelog-postgres-security", "worktree": "CareLog-DSQL-A"},
+    # DSQL-LIVE-02 (agent B). 5436 is taken by another worktree's server.
+    "live-b": {"port": 5437, "container": "carelog-postgres-live-b", "worktree": "CareLog-DSQL-LIVE-B"},
+    "dsql-live-c": {"port": 5438, "container": "carelog-postgres-dsql-live-c", "worktree": "CareLog-DSQL-LIVE-C"},
+    # APP-INT-01 (agent B): frontend-backend integration worktree.
+    "app-int": {"port": 5439, "container": "carelog-postgres-app-int", "worktree": "CareLog-APP-INT"},
+    "codex": {"port": 5440, "container": "carelog-postgres-codex", "worktree": "CareLog-CODEX"},
+    "github-final": {"port": 5441, "container": "carelog-postgres-github-final", "worktree": "CareLog-GITHUB-FINAL"},
 }
 
 TEST_HOST = "127.0.0.1"

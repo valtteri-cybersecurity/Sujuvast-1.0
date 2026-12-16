@@ -43,6 +43,7 @@ from carelog.security import mfa_enrollment
 from carelog.security.tokens import decode_token
 from carelog.security.tokens import generate_token
 from carelog.security.tokens import hash_token
+from tests.document_support import PINS
 from tests.api.auth_http_support import FOREIGN_ORIGIN
 from tests.api.auth_http_support import SESSION_PATH
 from tests.api.auth_http_support import Browser
@@ -119,7 +120,7 @@ def redeem_directly(env, token):
     try:
         with connection.cursor() as cursor:
             result = call_redeem_invitation(
-                cursor, decode_token(token), "Direct Caller", DIRECT_VERIFIER, process_digest, 3600
+                cursor, decode_token(token), "Direct Caller", DIRECT_VERIFIER, process_digest, 3600, PINS
             )
         connection.commit()
     finally:

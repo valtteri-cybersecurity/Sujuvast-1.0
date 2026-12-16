@@ -230,3 +230,34 @@ alkaa vasta, kun BE-7 ja INF-3 ovat valmiit.
 - Ei ratkaise käsittelyperusteita, rooleja eikä säilytysaikoja.
 - Ei totea järjestelmää GDPR:n tai käsittelysopimuksen mukaiseksi.
 - Ei korvaa turvallisuusarviota eikä oikeudellista neuvontaa.
+
+## 7. Yhtenäinen dokumentaatiokokonaisuus (PRIV-GDPR-05, 14.12.2026)
+
+Kokonaisuus kootaan nykyisistä tehtävistä ja asiakirjoista. Rinnakkaisia
+asiakirjoja ei tehdä.
+
+**Julkiset asiakirjat** tulevat sivuille `/tietosuoja` ja `/esittely`.
+Ne julkaistaan vain GUI-PUBLIC-03B:n totuudenmukaisuusportin kautta
+(VERIFIED, IMPLEMENTED, PLANNED, UNKNOWN, NOT APPLICABLE), ja vain
+todellista julkaisuympäristöä koskevat varmennetut väitteet ovat
+julkaisukelpoisia.
+
+**Sisäiset asiakirjat** pysyvät erillään julkisista.
+
+| Asiakirja | Laji | Lähdeaineisto (nykyinen) | Tila | Puuttuu ennen julkaisua tai käyttöä |
+| --- | --- | --- | --- | --- |
+| Tietosuojaseloste | julkinen (13–14 art.) | tämä dokumentti 2.1; omistajan 22-kohtainen runko (GUI-PUBLIC-03A); 14 §7; 15 §11.10; 22 | runko B:llä (03A), sisältö paikkatekstinä | P2, P3, alikäsittelijät, siirrot; 03B-portti. Rekisterinpitäjä 1.0:ssa on yksityishenkilö (11 §6.2); yritystiedot vasta 2.0:ssa yhteen kohtaan |
+| Käyttöehdot | julkinen | ei olemassa; 1.0:n rajaus (20 §28.8, P12) | ei aloitettu | omistajan liiketoimintaehdot; juristi |
+| Tietoturvaseloste | julkinen | GUI-PUBLIC-02B (C), RECEIPT-SEC-01, SEC-asiakirjat | 02B jonossa | toteutustila: komponentti vs. integroitu vs. tuotannossa |
+| Eväste- ja tallennustilaseloste | julkinen (Traficom, sähköisen viestinnän palvelulaki) | `api/session_transport.py` (istunto-, MFA- ja CSRF-eväste), GUI-testi "stores nothing in browser storage" | VERIFIED-sisältö saatavilla | Traficomin ohjeen tarkistus [VERIFY]; julkisen sivun palvelinlokit |
+| Rekisteröidyn oikeuksien käyttöohje | julkinen | 16 §10–11, 15 §11.3 | suunniteltu | 1 kk + 2 kk:n menettely; yhteystieto (P6 ✓) |
+| DPA (käsittelysopimus) | sisäinen / sopimus | 13; 11 §7; tämä dokumentti 2.2 | luonnos puuttuu | P2, P7 |
+| TOM (tekniset ja organisatoriset toimenpiteet) | sisäinen (32 art.) | tämä dokumentti 2.4; RECEIPT-SEC-01; dokumentti 22; SEC-asiakirjat | koottavissa | toteutustila jokaiselle toimenpiteelle |
+| ROPA (seloste käsittelytoimista) | sisäinen (30 art.) | GDPR-BE-01 (kanoninen sarakeinventaario); 14 §7; 15 §11.10 | koottavissa | P3, vastaanottajat, siirrot; inventaarion täydennys v023+ (B) |
+| DPIA | sisäinen (35 art.) | 21 | alustava | omistajan arvio; juristi |
+| Alikäsittelijäluettelo | sisäinen / julkinen osin | 17; GDPR-BE-02 | **UNKNOWN**: tuotantoympäristöä ei ole | todelliset palvelut, sopijaosapuolet ja alueet; myös sähköpostipalvelu, jos se käsittelee tietopyyntöjä [VERIFY, ei keksitä] |
+| Säilytyspolitiikka | sisäinen + tiivistelmä julkisessa | GDPR-BE-02 (tekninen), 15 §11.10 (omistajan arvot) | arvot päätetty | GDPR-BE-02:n päivitys arvoilla (B); policy-moduulin toteutus |
+| Tietoturva- ja tietosuojapolitiikat | sisäinen | SEC-AUTO-01, dokumentti 22, PRIV-GDPR-08 (loukkaukset, myöhemmin) | osittain | omistajan hyväksyntä |
+
+Lisäksi `docs/compliance/*.md` (5.12.2026, vanhempi luonnossarja)
+yhdistetään tähän kokonaisuuteen viitteenä, ei uutena versiona.

@@ -13,6 +13,7 @@ import logging
 import os
 import stat
 from datetime import datetime
+from datetime import timedelta
 from secrets import token_bytes
 
 import psycopg
@@ -22,6 +23,7 @@ from carelog.config.errors import ConfigurationError
 from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.notifications.delivery import LifecycleNotifier
 from carelog.notifications.provider import KIND_INVITATION_BOOTSTRAP
+from carelog.notifications.provider import KIND_INVITATION_STANDALONE
 from carelog.notifications.synthetic import SyntheticNotificationProvider
 from carelog.database.repositories.insert_session import insert_session
 from carelog.security import operator_cli as cli
@@ -317,6 +319,86 @@ def test_bootstrap_refuses_an_unsafe_address(env, email):
 
     assert (result.code, result.exit_code) == ("invalid-argument", 2)
     assert env.scalar("SELECT COUNT(*) FROM invitations") == 0
+
+
+# INVITE-PLATFORM-USER AND RESEND-PLATFORM-INVITATION
+
+
+def test_an_independent_platform_invitation_uses_the_standalone_storage_kind(env):
+    result = env.commands.invite_platform_user(REFERENCE, "Later.User@Example.com")
+
+    assert (result.code, result.exit_code) == ("done", 0)
+    message = env.provider.messages[0]
+    row = env.rows(
+        "SELECT kind, organization_id, role, invited_by_user_id, email_key, "
+        "operator_reference, token_digest FROM invitations WHERE id = %s",
+        (result.ids[0][1],),
+    )[0]
+    assert row[:6] == ("standalone", None, None, None, "later.user@example.com", REFERENCE)
+    assert bytes(row[6]) == hash_token(message.link_token, purpose="invitation")
+    assert message.kind == KIND_INVITATION_STANDALONE
+    assert message.recipient == "Later.User@Example.com"
+    assert message.link_token not in repr(result)
+    assert "example.com" not in repr(result)
+
+
+def test_resending_an_independent_invitation_revokes_only_the_old_row(env):
+    first = env.commands.invite_platform_user(REFERENCE, "resend@example.com")
+    old_message = env.provider.messages[0]
+
+    second = env.commands.resend_platform_invitation(REFERENCE, first.ids[0][1])
+
+    assert (second.code, second.exit_code) == ("done", 0)
+    assert len(env.provider.messages) == 2
+    new_message = env.provider.messages[1]
+    rows = env.rows(
+        "SELECT i.id, i.token_digest, r.invitation_id "
+        "FROM invitations AS i "
+        "LEFT JOIN invitation_revocations AS r ON r.invitation_id = i.id "
+        "WHERE i.email_key = 'resend@example.com' ORDER BY i.id"
+    )
+    assert len(rows) == 2
+    assert rows[0][0] == first.ids[0][1]
+    assert rows[0][2] == first.ids[0][1]
+    assert rows[1][0] == second.ids[0][1]
+    assert rows[1][2] is None
+    assert bytes(rows[0][1]) == hash_token(old_message.link_token, purpose="invitation")
+    assert bytes(rows[1][1]) == hash_token(new_message.link_token, purpose="invitation")
+    assert old_message.link_token not in repr(second)
+    assert new_message.link_token not in repr(second)
+
+
+def test_an_independent_invitation_delivery_failure_keeps_the_committed_row(env):
+    env.provider.set_failing(True)
+
+    result = env.commands.invite_platform_user(REFERENCE, "delivery-failure@example.com")
+
+    assert (result.code, result.exit_code) == ("notification-failed", 4)
+    assert env.scalar(
+        "SELECT COUNT(*) FROM invitations WHERE email_key = 'delivery-failure@example.com'"
+    ) == 1
+    assert result.ids[0][0] == "invitation_id"
+
+
+def test_an_expired_independent_invitation_has_a_fixed_status(env):
+    invitation_id, _ = insert_invitation(
+        env.cursor,
+        kind="standalone",
+        email="expired-independent@example.com",
+        operator_reference=REFERENCE,
+        lifetime=timedelta(hours=1),
+    )
+    env.cursor.execute(
+        "UPDATE invitations SET issued_at = issued_at - interval '2 hours', "
+        "expires_at = issued_at - interval '1 hour' "
+        "WHERE id = %s",
+        (invitation_id,),
+    )
+
+    result = env.commands.status_platform_invitation(REFERENCE, invitation_id)
+
+    assert (result.code, result.exit_code) == ("invitation-expired", 0)
+    assert result.ids == (("invitation_id", invitation_id),)
 
 
 # GRANT-PLATFORM-PERMISSION AND REVOKE-PLATFORM-PERMISSION
@@ -751,8 +833,10 @@ def test_an_unavailable_database_gives_a_fixed_result_without_detail():
 
 SHORT_LOCK_TIMEOUT_MS = 300
 LOCK_NOT_AVAILABLE = "55P03"
-GUARD_COMMANDS = (
+STANDALONE_COMMANDS = ("resend-platform-invitation", "revoke-standalone")
+GUARD_COMMANDS = STANDALONE_COMMANDS + (
     "bootstrap-platform-user",
+    "invite-platform-user",
     "grant-platform-permission",
     "deactivate-account",
     "revoke-invitation",
@@ -814,6 +898,11 @@ def prepare_guard_command(env, command):
         insert_active_identity(env.cursor, LEAVING_EMAIL, False)
     if command == "grant-platform-permission":
         insert_active_identity(env.cursor, GRANTEE_EMAIL, False)
+    if command in STANDALONE_COMMANDS:
+        invitation_id, _ = insert_invitation(
+            env.cursor, kind="standalone", email=BOOTSTRAP_EMAIL, operator_reference=REFERENCE
+        )
+        return invitation_id
     if command == "revoke-invitation":
         invitation_id, digest = insert_invitation(
             env.cursor, kind="bootstrap", email=BOOTSTRAP_EMAIL, operator_reference=REFERENCE
@@ -825,13 +914,17 @@ def prepare_guard_command(env, command):
 def run_guard_command(env, command, invitation_id):
     if command == "bootstrap-platform-user":
         return env.commands.bootstrap_platform_user(REFERENCE, BOOTSTRAP_EMAIL)
+    if command == "invite-platform-user":
+        return env.commands.invite_platform_user(REFERENCE, BOOTSTRAP_EMAIL)
     if command == "deactivate-account":
         return env.commands.deactivate_account(REFERENCE, LEAVING_EMAIL)
     if command == "grant-platform-permission":
         return env.commands.grant_platform_permission(
             REFERENCE, GRANTEE_EMAIL, "organization-provisioning"
         )
-    if command == "revoke-invitation":
+    if command == "resend-platform-invitation":
+        return env.commands.resend_platform_invitation(REFERENCE, invitation_id)
+    if command in ("revoke-invitation", "revoke-standalone"):
         return env.commands.revoke_invitation(REFERENCE, invitation_id)
     if command == "quarantine-lifecycle-after-restore":
         return env.commands.quarantine_lifecycle_after_restore(REFERENCE)
@@ -850,8 +943,11 @@ def test_a_command_behind_a_held_platform_guard_is_unavailable_and_runs_later(
     monkeypatch.setattr(operator_commands, "OPERATOR_LOCK_TIMEOUT_MS", SHORT_LOCK_TIMEOUT_MS)
     timeouts = RecordingLockTimeout(operator_commands.set_local_lock_timeout)
     monkeypatch.setattr(operator_commands, "set_local_lock_timeout", timeouts)
-    guard_lock = RecordingGuardLock(operator_commands.lock_platform_guard)
-    monkeypatch.setattr(operator_commands, "lock_platform_guard", guard_lock)
+    lock_name = "lock_platform_guard"
+    if command in STANDALONE_COMMANDS:
+        lock_name = "lock_platform_guard_without_update"
+    guard_lock = RecordingGuardLock(getattr(operator_commands, lock_name))
+    monkeypatch.setattr(operator_commands, lock_name, guard_lock)
     before = database_snapshot(env.cursor)
 
     holder = hold_guard_row(env, connect_to_test_postgres)

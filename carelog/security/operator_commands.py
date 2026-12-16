@@ -11,11 +11,17 @@ are:
   provisioning permission). A bootstrap is in progress while its invitation
   waits, or was redeemed and its activation is not completed, expired or
   ended. The link goes to the notification provider, never to the output.
+- invite_platform_user, resend_platform_invitation and
+  status_platform_invitation manage later independent users with the
+  standalone invitation kind. They do not reopen the first-bootstrap gate.
+  Each completed activation receives only the standalone provisioning
+  permission and must create its own organization through the protected
+  provisioning route.
 - grant_platform_permission and revoke_platform_permission.
 - deactivate_account and reactivate_account. Reactivation never touches a
   factor: it succeeds only if the identity still has an Argon2id password
   credential and an unrevoked activated authenticator.
-- revoke_invitation (bootstrap invitations).
+- revoke_invitation (bootstrap and standalone invitations).
 - provision_recovery_digest_key (the wrapped HMAC key of the recovery codes;
   new_material also revokes every recovery set).
 - quarantine_lifecycle_after_restore (revokes every open invitation).
@@ -71,6 +77,9 @@ from carelog.database.repositories.bump_account_fence import bump_account_fence
 from carelog.database.repositories.count_open_bootstrap_invitations import (
     count_open_bootstrap_invitations,
 )
+from carelog.database.repositories.count_open_standalone_invitations_of_email import (
+    count_open_standalone_invitations_of_email,
+)
 from carelog.database.repositories.count_unrevoked_platform_permissions import (
     count_unrevoked_platform_permissions,
 )
@@ -78,13 +87,22 @@ from carelog.database.repositories.deactivate_account import deactivate_account
 from carelog.database.repositories.insert_bootstrap_invitation import (
     insert_bootstrap_invitation,
 )
+from carelog.database.repositories.insert_standalone_invitation import (
+    insert_standalone_invitation,
+)
 from carelog.database.repositories.insert_platform_permission import (
     insert_platform_permission,
 )
+from carelog.database.repositories.insert_alias_lookup_key import insert_alias_lookup_key
+from carelog.database.repositories.profile_grants import grant_alias_profile
+from carelog.database.repositories.profile_grants import revoke_alias_profile
 from carelog.database.repositories.insert_recovery_digest_key import (
     insert_recovery_digest_key,
 )
 from carelog.database.repositories.lock_platform_guard import lock_platform_guard
+from carelog.database.repositories.lock_platform_guard_without_update import (
+    lock_platform_guard_without_update,
+)
 from carelog.database.repositories.reactivate_account import reactivate_account
 from carelog.database.repositories.revoke_all_open_invitations import (
     revoke_all_open_invitations,
@@ -94,6 +112,9 @@ from carelog.database.repositories.revoke_all_recovery_sets import (
 )
 from carelog.database.repositories.revoke_bootstrap_invitation import (
     revoke_bootstrap_invitation,
+)
+from carelog.database.repositories.revoke_standalone_invitation import (
+    revoke_standalone_invitation,
 )
 from carelog.database.repositories.revoke_open_invitations_of_email import (
     revoke_open_invitations_of_email,
@@ -108,6 +129,9 @@ from carelog.database.repositories.select_account_auth_state import (
 from carelog.database.repositories.select_bootstrap_invitation import (
     select_bootstrap_invitation,
 )
+from carelog.database.repositories.select_standalone_invitation import (
+    select_standalone_invitation,
+)
 from carelog.database.repositories.select_recovery_digest_key import (
     select_recovery_digest_key,
 )
@@ -118,10 +142,12 @@ from carelog.database.repositories.set_local_lock_timeout import (
     set_local_lock_timeout,
 )
 from carelog.notifications.provider import KIND_INVITATION_BOOTSTRAP
+from carelog.notifications.provider import KIND_INVITATION_STANDALONE
 from carelog.notifications.provider import is_valid_recipient
 from carelog.security.account_fences import bump_security_fences
 from carelog.security.errors import EncryptedDataError
 from carelog.security.errors import KeyUnavailableError
+from carelog.security.alias_nickname_protection import create_alias_lookup_key
 from carelog.security.key_management import KEY_PURPOSE_RECOVERY_CODE_DIGEST
 from carelog.security.key_management import KeyContext
 from carelog.security.key_management import create_checked_data_key
@@ -148,6 +174,7 @@ CODE_UNAVAILABLE = "unavailable"
 CODE_COMMIT_UNKNOWN = "commit-unknown"
 CODE_PLATFORM_USER_EXISTS = "platform-user-exists"
 CODE_BOOTSTRAP_OPEN = "bootstrap-invitation-open"
+CODE_PLATFORM_INVITATION_OPEN = "platform-invitation-open"
 CODE_NOTIFICATION_FAILED = "notification-failed"
 CODE_ACCOUNT_NOT_ACTIVE = "account-not-active"
 CODE_PERMISSION_HELD = "permission-already-granted"
@@ -158,9 +185,15 @@ CODE_KEY_EXISTS = "key-already-provisioned"
 CODE_KEY_UNAVAILABLE = "key-provider-unavailable"
 CODE_NOTIFIER_MISSING = "notifier-missing"
 
-# The only platform permission of this phase.
+# Bootstrap keeps the original permission; standalone activation gets its own
+# permission and the operator cannot grant it manually.
 PLATFORM_PERMISSION_PROVISIONING = "organization-provisioning"
-PLATFORM_PERMISSIONS = (PLATFORM_PERMISSION_PROVISIONING,)
+PLATFORM_PERMISSION_STANDALONE_PROVISIONING = "standalone-organization-provisioning"
+GRANTABLE_PLATFORM_PERMISSIONS = (PLATFORM_PERMISSION_PROVISIONING,)
+REVOCABLE_PLATFORM_PERMISSIONS = (
+    PLATFORM_PERMISSION_PROVISIONING,
+    PLATFORM_PERMISSION_STANDALONE_PROVISIONING,
+)
 
 COMMAND_NAME_CHARACTERS = "abcdefghijklmnopqrstuvwxyz-"
 MAX_OPERATOR_REFERENCE_LENGTH = 64
@@ -361,6 +394,88 @@ class OperatorCommands:
             return OperatorResult(CODE_NOTIFICATION_FAILED, EXIT_UNAVAILABLE, result.ids)
         return result
 
+    def invite_platform_user(
+        self, operator_reference: object, email: object
+    ) -> OperatorResult:
+        """Invite a later independent user without reopening bootstrap."""
+        reference = validate_operator_reference(operator_reference)
+        address = _validate_email(email)
+        if reference is None or address is None:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+        if not callable(getattr(self._notifier, "send_invitation", None)):
+            return OperatorResult(CODE_NOTIFIER_MISSING, EXIT_UNAVAILABLE)
+
+        require_lifecycle_policy(self._policy)
+        lifetime_seconds = int(self._policy.invitation_lifetime.total_seconds())
+        token, digest = new_invitation_token()
+
+        def work(cursor):
+            return _platform_invitation_in_transaction(
+                cursor, reference, address, digest, lifetime_seconds
+            )
+
+        value, failure = self._execute(work)
+        if failure is not None:
+            return failure
+        result, expires_at = value
+        if result.exit_code != EXIT_DONE:
+            return result
+
+        delivered = self._notifier.send_invitation(
+            KIND_INVITATION_STANDALONE, address, token, None, expires_at
+        )
+        token = None
+        if delivered is not True:
+            return OperatorResult(CODE_NOTIFICATION_FAILED, EXIT_UNAVAILABLE, result.ids)
+        return result
+
+    def resend_platform_invitation(
+        self, operator_reference: object, invitation_id: object
+    ) -> OperatorResult:
+        """Replace an independent invitation with a new one and send it."""
+        reference = validate_operator_reference(operator_reference)
+        if reference is None or type(invitation_id) is not int or invitation_id < 1:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+        if not callable(getattr(self._notifier, "send_invitation", None)):
+            return OperatorResult(CODE_NOTIFIER_MISSING, EXIT_UNAVAILABLE)
+
+        require_lifecycle_policy(self._policy)
+        lifetime_seconds = int(self._policy.invitation_lifetime.total_seconds())
+        token, digest = new_invitation_token()
+
+        def work(cursor):
+            return _resend_platform_invitation_in_transaction(
+                cursor, reference, invitation_id, digest, lifetime_seconds
+            )
+
+        value, failure = self._execute(work)
+        if failure is not None:
+            return failure
+        result, address, expires_at = value
+        if result.exit_code != EXIT_DONE:
+            return result
+
+        delivered = self._notifier.send_invitation(
+            KIND_INVITATION_STANDALONE, address, token, None, expires_at
+        )
+        token = None
+        if delivered is not True:
+            return OperatorResult(CODE_NOTIFICATION_FAILED, EXIT_UNAVAILABLE, result.ids)
+        return result
+
+    def status_platform_invitation(
+        self, operator_reference: object, invitation_id: object
+    ) -> OperatorResult:
+        """Return a fixed-code status for an independent invitation."""
+        reference = validate_operator_reference(operator_reference)
+        if reference is None or type(invitation_id) is not int or invitation_id < 1:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+
+        def work(cursor):
+            return _status_platform_invitation_in_transaction(cursor, invitation_id)
+
+        return self._run_result(work)
+
     # ------------------------------------------------------------------
     # grant-platform-permission, revoke-platform-permission
     # ------------------------------------------------------------------
@@ -373,7 +488,7 @@ class OperatorCommands:
         address = _validate_email(email)
         if reference is None or address is None:
             return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
-        if permission not in PLATFORM_PERMISSIONS:
+        if permission not in GRANTABLE_PLATFORM_PERMISSIONS:
             return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
 
         def work(cursor):
@@ -389,11 +504,69 @@ class OperatorCommands:
         address = _validate_email(email)
         if reference is None or address is None:
             return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
-        if permission not in PLATFORM_PERMISSIONS:
+        if permission not in REVOCABLE_PLATFORM_PERMISSIONS:
             return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
 
         def work(cursor):
             return _revoke_permission_in_transaction(cursor, reference, address, permission)
+
+        return self._run_result(work)
+
+    def grant_alias_profile(
+        self, operator_reference: object, organization_id: object
+    ) -> OperatorResult:
+        """Grant Alias to one existing organization using the operator role."""
+        reference = validate_operator_reference(operator_reference)
+        if reference is None or type(organization_id) is not int or organization_id < 1:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+
+        def work(cursor):
+            grant_id = grant_alias_profile(cursor, organization_id, reference)
+            if grant_id is None:
+                return (OperatorResult(CODE_UNCHANGED, EXIT_DONE), False)
+            return _done((("grant_id", grant_id),))
+
+        return self._run_result(work)
+
+    def revoke_alias_profile(
+        self, operator_reference: object, organization_id: object
+    ) -> OperatorResult:
+        """Revoke Alias without deleting the grant audit row."""
+        reference = validate_operator_reference(operator_reference)
+        if reference is None or type(organization_id) is not int or organization_id < 1:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+
+        def work(cursor):
+            grant_id = revoke_alias_profile(cursor, organization_id, reference)
+            if grant_id is None:
+                return (OperatorResult(CODE_UNCHANGED, EXIT_DONE), False)
+            return _done((("grant_id", grant_id),))
+
+        return self._run_result(work)
+
+    def provision_alias_lookup_key(
+        self, operator_reference: object, organization_id: object
+    ) -> OperatorResult:
+        """Store one wrapped lookup key; never replace existing material."""
+        reference = validate_operator_reference(operator_reference)
+        if reference is None or type(organization_id) is not int or organization_id < 1:
+            return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
+        if self._key_provider is None or self._scope_id is None:
+            return OperatorResult(CODE_KEY_UNAVAILABLE, EXIT_UNAVAILABLE)
+
+        try:
+            wrapped = create_alias_lookup_key(
+                self._key_provider,
+                scope_id=self._scope_id,
+                organization_id=organization_id,
+            )
+        except (EncryptedDataError, KeyUnavailableError, TypeError, ValueError):
+            return OperatorResult(CODE_KEY_UNAVAILABLE, EXIT_UNAVAILABLE)
+
+        def work(cursor):
+            if not insert_alias_lookup_key(cursor, organization_id, wrapped, reference):
+                return (OperatorResult(CODE_KEY_EXISTS, EXIT_REFUSED), False)
+            return _done((("organization_id", organization_id),))
 
         return self._run_result(work)
 
@@ -441,7 +614,7 @@ class OperatorCommands:
     def revoke_invitation(
         self, operator_reference: object, invitation_id: object
     ) -> OperatorResult:
-        """Revoke a bootstrap invitation. A second revocation changes nothing."""
+        """Revoke a bootstrap or standalone invitation idempotently."""
         reference = validate_operator_reference(operator_reference)
         if reference is None:
             return OperatorResult(CODE_INVALID_ARGUMENT, EXIT_REFUSED)
@@ -657,6 +830,82 @@ def _bootstrap_in_transaction(
     return ((result, stored["expires_at"]), True)
 
 
+def _platform_invitation_in_transaction(
+    cursor: object,
+    reference: str,
+    address: str,
+    digest: bytes,
+    lifetime_seconds: int,
+) -> tuple:
+    if not _lock_guard(cursor):
+        return ((_unavailable()[0], None), False)
+
+    account = select_user_by_email_key(cursor, address.lower())
+    if account is not None:
+        return ((_refused(CODE_PLATFORM_USER_EXISTS)[0], None), False)
+    if count_open_standalone_invitations_of_email(cursor, address.lower()) > 0:
+        return ((_refused(CODE_PLATFORM_INVITATION_OPEN)[0], None), False)
+
+    invitation_id = insert_standalone_invitation(
+        cursor, address, reference, digest, lifetime_seconds
+    )
+    stored = select_standalone_invitation(cursor, invitation_id)
+    if stored is None:
+        return ((_unavailable()[0], None), False)
+    result = OperatorResult(CODE_DONE, EXIT_DONE, (("invitation_id", invitation_id),))
+    return ((result, stored["expires_at"]), True)
+
+
+def _resend_platform_invitation_in_transaction(
+    cursor: object,
+    reference: str,
+    invitation_id: int,
+    digest: bytes,
+    lifetime_seconds: int,
+) -> tuple:
+    set_local_lock_timeout(cursor, OPERATOR_LOCK_TIMEOUT_MS)
+    stored = select_standalone_invitation(cursor, invitation_id)
+    if stored is not None:
+        if not lock_platform_guard_without_update(cursor):
+            return ((_unavailable()[0], None, None), False)
+        stored = select_standalone_invitation(cursor, invitation_id)
+    elif not lock_platform_guard(cursor):
+        return ((_unavailable()[0], None, None), False)
+    if stored is None:
+        return ((_not_found()[0], None, None), False)
+    if stored["is_completed"]:
+        return ((_refused(CODE_INVITATION_COMPLETED)[0], None, None), False)
+    if stored["is_revoked"]:
+        return ((_not_found()[0], None, None), False)
+    if not revoke_standalone_invitation(cursor, invitation_id, reference):
+        return ((_refused(CODE_INVITATION_COMPLETED)[0], None, None), False)
+
+    new_id = insert_standalone_invitation(
+        cursor, stored["email"], reference, digest, lifetime_seconds
+    )
+    replacement = select_standalone_invitation(cursor, new_id)
+    if replacement is None:
+        return ((_unavailable()[0], None, None), False)
+    result = OperatorResult(CODE_DONE, EXIT_DONE, (("invitation_id", new_id),))
+    return ((result, stored["email"], replacement["expires_at"]), True)
+
+
+def _status_platform_invitation_in_transaction(
+    cursor: object, invitation_id: int
+) -> tuple:
+    stored = select_standalone_invitation(cursor, invitation_id)
+    if stored is None:
+        return _not_found()
+    ids = (("invitation_id", invitation_id),)
+    if stored["is_revoked"]:
+        return (OperatorResult("invitation-revoked", EXIT_DONE, ids), False)
+    if stored["is_completed"]:
+        return (OperatorResult("invitation-completed", EXIT_DONE, ids), False)
+    if stored["is_expired"]:
+        return (OperatorResult("invitation-expired", EXIT_DONE, ids), False)
+    return (OperatorResult("invitation-open", EXIT_DONE, ids), False)
+
+
 def _grant_in_transaction(
     cursor: object, reference: str, address: str, permission: str
 ) -> tuple:
@@ -777,10 +1026,18 @@ def _reactivate_in_transaction(cursor: object, address: str) -> tuple:
 def _revoke_invitation_in_transaction(
     cursor: object, reference: str, invitation_id: int
 ) -> tuple:
-    if not _lock_guard(cursor):
-        return _unavailable()
-
-    stored = select_bootstrap_invitation(cursor, invitation_id)
+    set_local_lock_timeout(cursor, OPERATOR_LOCK_TIMEOUT_MS)
+    stored = select_standalone_invitation(cursor, invitation_id)
+    revoke = revoke_standalone_invitation
+    if stored is not None:
+        if not lock_platform_guard_without_update(cursor):
+            return _unavailable()
+        stored = select_standalone_invitation(cursor, invitation_id)
+    else:
+        if not lock_platform_guard(cursor):
+            return _unavailable()
+        stored = select_bootstrap_invitation(cursor, invitation_id)
+        revoke = revoke_bootstrap_invitation
     if stored is None:
         return _not_found()
 
@@ -790,7 +1047,7 @@ def _revoke_invitation_in_transaction(
     if stored["is_completed"]:
         return _refused(CODE_INVITATION_COMPLETED)
 
-    if revoke_bootstrap_invitation(cursor, invitation_id, reference):
+    if revoke(cursor, invitation_id, reference):
         return _done(ids)
     return _refused(CODE_INVITATION_COMPLETED)
 

@@ -41,6 +41,8 @@ import { createEmptyCompletionDraft, prefillFromVisit } from './completionRules'
 import { QuickEntryForm } from './QuickEntryForm';
 import { requestToLegDrafts } from './routeRules';
 import { TripRetryPanel } from './TripRetryPanel';
+import type { ReceiptGateway } from '../receipts/receiptGateway';
+import { saveVisitReceipts } from '../receipts/receiptSaving';
 import { usePlaces } from './usePlaces';
 import { useVisitOptions } from './useVisitOptions';
 import { errorKindOf, getVisitErrorMessage } from './visitGateway';
@@ -97,6 +99,8 @@ interface VisitPageProps {
   gateway: VisitGateway;
   /** Lets the calendar open a visit for editing, copying or completing. */
   calendarGateway?: VisitCalendarGateway;
+  /** Kuittivarasto: receipts added in the completion are saved, linked to the visit. */
+  receiptGateway?: ReceiptGateway;
 }
 
 /** The visit being edited: a plan in the detailed view, or completed details in the completion. */
@@ -138,7 +142,7 @@ export function VisitPage(props: VisitPageProps) {
   return <VisitPageContent key={location.search} {...props} />;
 }
 
-function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
+function VisitPageContent({ gateway, calendarGateway, receiptGateway }: VisitPageProps) {
   const { notify } = useOutletContext<LayoutOutletContext>();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -189,10 +193,8 @@ function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
       }
       let found = null;
       try {
-        for (const visit of await source.loadVisits()) {
-          if (visit.id === wantedId) {
-            found = visit;
-          }
+        if (wantedId !== null) {
+          found = await source.loadVisit(wantedId);
         }
       } catch {
         found = null;
@@ -203,6 +205,9 @@ function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
       const now = new Date();
       if (!found) {
         notify('Valittua käyntiä ei löytynyt.');
+      } else if (request.editId !== null && !source.updateVisit) {
+        // The data source cannot save the change, so the form is not opened for editing.
+        notify('Käyntiä ei voi vielä muokata.');
       } else if (request.editId !== null && found.status === 'completed') {
         // Kirjaa matka starts off, so that the recorded kilometres stay unless a route is chosen.
         setCompletion({
@@ -311,8 +316,9 @@ function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
     setPlanError(null);
     try {
       let visitId = 0;
-      if (editTarget && editTarget.kind === 'planned' && calendarGateway) {
-        await calendarGateway.updateVisit(editTarget.id, plannedChanges(request));
+      const updateVisit = calendarGateway?.updateVisit;
+      if (editTarget && editTarget.kind === 'planned' && updateVisit) {
+        await updateVisit(editTarget.id, plannedChanges(request));
         visitId = editTarget.id;
       } else {
         const created = await gateway.createPlannedVisit(request);
@@ -374,8 +380,8 @@ function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
     } else {
       notices.push('Matkaa ei kirjattu.');
     }
-    if (info.receiptChosen) {
-      notices.push('Kuittia ei tallennettu, koska kuittien tallennus ei ole vielä käytössä.');
+    if (info.receiptNotice) {
+      notices.push(info.receiptNotice);
     }
     if (info.costsEntered) {
       notices.push('Lisäkuluja ei tallennettu, koska lisäkulujen tallennus ei ole vielä käytössä.');
@@ -417,15 +423,22 @@ function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
         setCompletionError(kind);
         return kind;
       }
+      // The visit is saved: its receipts follow, linked to it. A receipt never undoes the
+      // visit; what happened to them is told in the confirmation.
+      let savedInfo = info;
+      if (receiptGateway && info.receipts.length > 0) {
+        const receiptNotice = await saveVisitReceipts(receiptGateway, visitId, info.receipts);
+        savedInfo = { ...info, receiptNotice };
+      }
       if (trip) {
         try {
           await gateway.saveVisitTrip(visitId, trip);
         } catch (error) {
-          setPendingTrip({ visitId, error: errorKindOf(error), legs: requestToLegDrafts(trip), info });
+          setPendingTrip({ visitId, error: errorKindOf(error), legs: requestToLegDrafts(trip), info: savedInfo });
           return null;
         }
       }
-      finishCompletion(trip !== null, false, info);
+      finishCompletion(trip !== null, false, savedInfo);
       return null;
     } finally {
       stopSaving();
@@ -455,8 +468,9 @@ function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
   ): Promise<VisitErrorKind | null> {
     return submitCompletion(
       async () => {
-        if (editTarget && editTarget.kind === 'completed' && calendarGateway) {
-          await calendarGateway.updateVisit(editTarget.id, completedChanges(request));
+        const updateVisit = calendarGateway?.updateVisit;
+        if (editTarget && editTarget.kind === 'completed' && updateVisit) {
+          await updateVisit(editTarget.id, completedChanges(request));
           return editTarget.id;
         }
         const created = await gateway.createCompletedVisit(request);
@@ -545,6 +559,7 @@ function VisitPageContent({ gateway, calendarGateway }: VisitPageProps) {
     content = (
       <CompleteVisitForm
         gateway={gateway}
+        receipts={receiptGateway ? { protectedFieldsEnabled: receiptGateway.protectedFieldsEnabled } : null}
         options={options}
         draft={completion}
         saveError={completionError}

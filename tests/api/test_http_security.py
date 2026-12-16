@@ -1,6 +1,7 @@
 import asyncio
 
 import anyio
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -368,7 +369,12 @@ def test_small_body_is_passed_on(monkeypatch):
 def test_invalid_limit_configuration_gives_a_generic_503(monkeypatch):
     monkeypatch.setenv("CARELOG_MAX_BODY_BYTES", "abc")
 
-    response = make_client().get("/health")
+    async def request():
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.get("/health")
+
+    response = asyncio.run(request())
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}
