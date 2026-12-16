@@ -75,7 +75,12 @@ function checkPath(path: string) {
 }
 
 /** Sends the request with a time limit. A signal of the caller still cancels it. */
-async function fetchWithTimeout(path: string, init: ApiRequestOptions, defaultTimeoutMs: number): Promise<Response> {
+async function fetchWithTimeout<T>(
+  path: string,
+  init: ApiRequestOptions,
+  defaultTimeoutMs: number,
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
   const { timeoutMs, signal: callerSignal, ...requestInit } = init;
   let limit = defaultTimeoutMs;
   if (timeoutMs !== undefined) {
@@ -107,7 +112,7 @@ async function fetchWithTimeout(path: string, init: ApiRequestOptions, defaultTi
     if (response.status === 401) {
       notifyUnauthorized(path);
     }
-    return response;
+    return await consume(response);
   } catch (error) {
     if (timedOut) {
       throw new ApiTimeoutError();
@@ -133,7 +138,7 @@ async function discardBody(response: Response): Promise<void> {
 export async function apiClient<T>(path: string, init: ApiRequestOptions = {}): Promise<T> {
   checkPath(path);
 
-  const response = await fetchWithTimeout(
+  return fetchWithTimeout<T>(
     path,
     {
       ...init,
@@ -143,30 +148,28 @@ export async function apiClient<T>(path: string, init: ApiRequestOptions = {}): 
       },
     },
     DEFAULT_TIMEOUT_MS,
+    async (response) => {
+      if (!response.ok) {
+        await discardBody(response);
+        throw new ApiError(response.status);
+      }
+      if (response.status === 204) {
+        return undefined as T;
+      }
+      return response.json() as Promise<T>;
+    },
   );
-
-  if (!response.ok) {
-    await discardBody(response);
-    throw new ApiError(response.status);
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  return response.json() as Promise<T>;
 }
 
 /** Downloads a file. The response body is returned as it is, never parsed. */
 export async function apiDownload(path: string, init: ApiRequestOptions = {}): Promise<Blob> {
   checkPath(path);
 
-  const response = await fetchWithTimeout(path, init, DOWNLOAD_TIMEOUT_MS);
-
-  if (!response.ok) {
-    await discardBody(response);
-    throw new ApiError(response.status);
-  }
-
-  return response.blob();
+  return fetchWithTimeout<Blob>(path, init, DOWNLOAD_TIMEOUT_MS, async (response) => {
+    if (!response.ok) {
+      await discardBody(response);
+      throw new ApiError(response.status);
+    }
+    return response.blob();
+  });
 }

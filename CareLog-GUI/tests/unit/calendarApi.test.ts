@@ -386,7 +386,7 @@ describe('HTTP calendar gateway', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {
-        if (url === '/api/v1/alias-clients') {
+        if (url === '/api/v1/alias-clients?after_id=0&limit=50') {
           return jsonResponse([{ id: 4, nickname: 'Pihlaja', archived: true }]);
         }
         return jsonResponse([{ id: 2, name: 'Kauppa-asiointi', default_hourly_rate: null }]);
@@ -397,5 +397,38 @@ describe('HTTP calendar gateway', () => {
 
     expect(options.clients).toEqual([{ id: 4, name: 'Pihlaja', archived: true }]);
     expect(options.services).toEqual([{ id: 2, name: 'Kauppa-asiointi', archived: false }]);
+  });
+
+  it('loads Alias calendar clients beyond the first page', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/v1/alias-clients?after_id=0&limit=50') {
+        return jsonResponse(Array.from({ length: 50 }, (_, index) => ({
+          id: index + 1,
+          nickname: `Asiakas ${index + 1}`,
+          archived: false,
+        })));
+      }
+      if (url === '/api/v1/alias-clients?after_id=50&limit=50') {
+        return jsonResponse([
+          { id: 51, nickname: 'Arkistoitu', archived: true },
+        ]);
+      }
+      if (url === '/api/v1/services') {
+        return jsonResponse([]);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const options = await createHttpVisitCalendarGateway(7).loadOptions();
+    expect(options.clients).toHaveLength(51);
+    expect(options.clients[50]).toEqual({
+      id: 51, name: 'Arkistoitu', archived: true,
+    });
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+      '/api/v1/alias-clients?after_id=0&limit=50',
+      '/api/v1/alias-clients?after_id=50&limit=50',
+      '/api/v1/services',
+    ]);
   });
 });

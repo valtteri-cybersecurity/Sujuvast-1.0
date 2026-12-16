@@ -30,10 +30,9 @@ afterEach(() => {
 describe('HTTP route gateway', () => {
   it('lists the saved trips of the active clients as one-leg client routes', async () => {
     const fetchMock = vi.fn(async (url: string) => {
-      if (url === '/api/v1/alias-clients') {
+      if (url === '/api/v1/clients') {
         return jsonResponse([
-          { id: 2, nickname: 'Pihlaja', archived: false },
-          { id: 3, nickname: 'Vanha', archived: true },
+          { id: 2, first_name: 'Testi', last_name: 'Pihlaja' },
         ]);
       }
       return jsonResponse([{ id: 8, client_id: 2, start_location: 'Koti', destination: 'Kauppa', distance_km: '4.20' }]);
@@ -42,7 +41,7 @@ describe('HTTP route gateway', () => {
 
     const data = await createHttpRouteGateway(5).load();
 
-    expect(data.clients).toEqual([{ id: 2, name: 'Pihlaja' }]);
+    expect(data.clients).toEqual([{ id: 2, name: 'Testi Pihlaja' }]);
     expect(data.clientRoutes).toEqual([
       {
         id: 'client-8',
@@ -55,7 +54,7 @@ describe('HTTP route gateway', () => {
     ]);
     expect(data.ownRoutes).toEqual([]);
     expect(data.places).toEqual([]);
-    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual(['/api/v1/alias-clients', '/api/v1/clients/2/trips']);
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual(['/api/v1/clients', '/api/v1/clients/2/trips']);
   });
 
   it('saves, changes and deletes a one-leg client route', async () => {

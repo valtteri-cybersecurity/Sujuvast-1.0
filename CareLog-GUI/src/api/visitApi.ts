@@ -147,7 +147,7 @@ export function createHttpVisitGateway(organizationId: number): VisitGateway {
 
     async createPlannedVisit(request: PlannedVisitRequest) {
       const created = await requests.write<{ id: number }>('/v1/visits/planned', 'POST', request);
-      if (!Number.isInteger(created?.id)) {
+      if (!isValidId(created?.id)) {
         throw new VisitGatewayError('unknown-outcome');
       }
       return { id: created.id };
