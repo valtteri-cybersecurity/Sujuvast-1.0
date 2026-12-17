@@ -3,11 +3,26 @@ from psycopg import sql
 from carelog.database import postgres_migrate
 from carelog.database.postgres_migrations import activation_verifier_contract
 from carelog.database.postgres_migrations import documented_invitation_sql
+from carelog.database import profile_grant_permissions_candidate
 from carelog.database.postgres_connection import get_postgres_connection
 
 
 # The migration account creates and owns the CareLog tables.
 MIGRATION_USER = "carelog_migrator"
+
+# MINI-27A candidate contract. These constants are intentionally not merged
+# into RUNTIME_CAPABILITIES or applied by install.sh yet.
+PROFILE_GRANT_RUNTIME_PRIVILEGES = (
+    profile_grant_permissions_candidate.RUNTIME_PRIVILEGES
+)
+PROFILE_GRANT_OPERATOR_PRIVILEGES = (
+    profile_grant_permissions_candidate.OPERATOR_PRIVILEGES
+)
+PROFILE_GRANT_GUARD_OWNER_PRIVILEGES = (
+    profile_grant_permissions_candidate.GUARD_OWNER_PRIVILEGES
+)
+PROFILE_GRANT_FUNCTION = profile_grant_permissions_candidate.GUARD_FUNCTION
+PROFILE_GRANT_TABLES = profile_grant_permissions_candidate.TABLES
 
 # Table privileges of the application account. Grant only what the
 # repositories need. The user columns of v014 need no new privileges: a
@@ -1642,6 +1657,9 @@ DEFINER_FUNCTIONS = V025_DEFINER_FUNCTIONS + (
     documented_invitation_sql.signature(documented_invitation_sql.REDEMPTION),
     documented_invitation_sql.signature(documented_invitation_sql.ACCEPTANCE),
 )
+PROFILE_GRANT_GUARD_FUNCTIONS = DEFINER_FUNCTIONS + (
+    profile_grant_permissions_candidate.GUARD_FUNCTION[:2],
+)
 
 # The runtime capabilities that may execute definer functions, and which
 # ones. Every other capability, the application account and PUBLIC have no
@@ -1915,7 +1933,9 @@ DEFINER_PRIVILEGES.update(documented_invitation_sql.ADDITIONAL_PRIVILEGES)
 
 def get_definer_functions(version):
     # The definer functions of a database whose history ends at version
-    # (24, 25 or 28). Every other value is refused.
+    # (24, 25, 28 or 29). Every other value is refused.
+    if version == postgres_migrate.PROFILE_GRANT_GUARD_VERSION:
+        return PROFILE_GRANT_GUARD_FUNCTIONS
     if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
         return DEFINER_FUNCTIONS
     if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
@@ -1926,6 +1946,8 @@ def get_definer_functions(version):
 
 
 def get_definer_privileges(version):
+    if version == postgres_migrate.PROFILE_GRANT_GUARD_VERSION:
+        return DEFINER_PRIVILEGES
     if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
         return DEFINER_PRIVILEGES
     if version == postgres_migrate.ACTIVATION_VERIFIER_VERSION:
@@ -2102,7 +2124,16 @@ def check_definer_role(
     owned = cursor.fetchall()
     expected = []
 
-    for name, argument_types in get_definer_functions(version):
+    # v029 adds an inert guard owned by the migration owner,
+    # not by the Auth definer role. The full schema contract
+    # still requires all v029 functions.
+    auth_functions = get_definer_functions(version)
+    if version == postgres_migrate.PROFILE_GRANT_GUARD_VERSION:
+        auth_functions = get_definer_functions(
+            postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
+        )
+
+    for name, argument_types in auth_functions:
         expected.append((DEFINER_SCHEMA, name, argument_types))
 
     if len(owned) != len(expected):
@@ -2318,7 +2349,7 @@ def check_definer_permissions(
     owner_user,
     allowed_executors=(),
     *,
-    version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
+    version=postgres_migrate.PROFILE_GRANT_GUARD_VERSION,
 ):
     # The owner role, its exact table privileges, and the definer functions:
     # their attributes and bodies (postgres_migrate), their owner (the role),
@@ -2343,11 +2374,21 @@ def check_definer_permissions(
 
     if version >= postgres_migrate.ACTIVATION_VERIFIER_VERSION:
         check_activation_bindings(cursor, owner_user, definer_role)
-    if version == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
+    if version >= postgres_migrate.DOCUMENTED_INVITATIONS_VERSION:
         for table in documented_invitation_sql.ADDITIONAL_PRIVILEGES:
             check_activation_relation(cursor, owner_user, definer_role, table)
 
     for name, argument_types in get_definer_functions(version):
+        if (
+            version == postgres_migrate.PROFILE_GRANT_GUARD_VERSION
+            and name == "lock_organization_profile_guards"
+        ):
+            profile_grant_permissions_candidate.validate_guard_function(
+                cursor,
+                definer_role,
+                postgres_migrate.get_table_owner_name(cursor),
+            )
+            continue
         if get_definer_function_owner(cursor, name, argument_types) != definer_role:
             raise RuntimeError(
                 f"Definer function is not owned by the definer role: {name}"
@@ -3190,7 +3231,11 @@ def check_runtime_table_columns(cursor, role_user, table, allowed_columns_by_pri
                 )
 
 
-def check_runtime_permissions(cursor, role_user, capability, *, definer_role=DEFINER_ROLE):
+def check_runtime_permissions(
+    cursor, role_user, capability, *,
+    definer_role=DEFINER_ROLE,
+    definer_version=postgres_migrate.PROFILE_GRANT_GUARD_VERSION,
+):
     # definer_role is the production DEFINER_ROLE: install.sh and the
     # services never pass it. Only tests pass the random definer role of
     # their own fixture (SEC-V1-04C).
@@ -3211,7 +3256,11 @@ def check_runtime_permissions(cursor, role_user, capability, *, definer_role=DEF
     # privileges) and the server must not log the parameters of this
     # account.
     if len(functions) > 0:
-        postgres_migrate.validate_definer_functions(cursor, definer_role=definer_role)
+        postgres_migrate.validate_definer_functions(
+            cursor,
+            definer_role=definer_role,
+            version=definer_version,
+        )
 
         # The migration check also accepts the inert state (owned by the
         # table owner). A runtime account must never execute a function in

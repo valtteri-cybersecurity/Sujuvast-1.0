@@ -47,6 +47,7 @@ ENVIRONMENTS = {
     "app-int": {"port": 5439, "container": "carelog-postgres-app-int", "worktree": "CareLog-APP-INT"},
     "codex": {"port": 5440, "container": "carelog-postgres-codex", "worktree": "CareLog-CODEX"},
     "github-final": {"port": 5441, "container": "carelog-postgres-github-final", "worktree": "CareLog-GITHUB-FINAL"},
+    "alias-mini": {"port": 5442, "container": "carelog-postgres-alias-mini", "worktree": "CareLog-ALIAS-MINI"},
 }
 
 TEST_HOST = "127.0.0.1"

@@ -30,6 +30,30 @@ REJECTED_PROFILE_TYPES = ["alias", "name", "company", "", "Person"]
 PROFILE_TYPE_COLUMN_ROW = ("profile_type", "text", "NO", "'person'::text")
 
 
+@pytest.fixture
+def pre_profile_cursor(
+    postgres_cursor, connect_to_test_postgres, monkeypatch
+):
+    # Reconstruct the historical schema for isolated DDL tests.
+    database = postgres_cursor.connection.info.dbname
+    assert database.startswith("carelog_test_")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            postgres_migrate,
+            "MIGRATIONS",
+            [
+                migration
+                for migration in postgres_migrate.MIGRATIONS
+                if migration[0] <= 25
+            ],
+        )
+        with connect_to_test_postgres(database=database) as connection:
+            postgres_migrate.apply_migrations(connection)
+
+    return postgres_cursor
+
+
 def apply_profile_migration(cursor):
     v026_customer_profile_type.upgrade(cursor)
 
@@ -94,8 +118,8 @@ def get_profile_type(cursor, client_id):
 # Applying the migration
 
 
-def test_upgrade_on_empty_migrated_schema(migrated_cursor):
-    cursor = migrated_cursor
+def test_upgrade_on_empty_migrated_schema(pre_profile_cursor):
+    cursor = pre_profile_cursor
     columns_before = get_all_columns(cursor)
     constraints_before = get_constraints(cursor)
 
@@ -136,8 +160,8 @@ def test_upgrade_on_empty_migrated_schema(migrated_cursor):
     assert added[0][4] is True
 
 
-def test_upgrade_preserves_existing_clients_visits_and_trips(migrated_cursor):
-    cursor = migrated_cursor
+def test_upgrade_preserves_existing_clients_visits_and_trips(pre_profile_cursor):
+    cursor = pre_profile_cursor
     users = insert_test_users(cursor)
     worker_id = users["worker"]
     organization_id = users.organization_id
@@ -192,6 +216,8 @@ def test_upgrade_from_older_schema_built_step_by_step(postgres_cursor):
         postgres_migrate.create_migrations_table(cursor)
 
         for version, table, upgrade in postgres_migrate.MIGRATIONS:
+            if version > 25:
+                continue
             if version == postgres_migrate.ORGANIZATION_MIGRATION:
                 upgrade(cursor, None)
             else:
@@ -209,34 +235,99 @@ def test_upgrade_from_older_schema_built_step_by_step(postgres_cursor):
     assert 26 not in postgres_migrate.get_applied_versions(cursor)
 
 
-def test_migration_is_not_registered():
-    # Temporary guard: v023, v024 and v025 (F-R04) of SEC-V1-04 are
-    # registered, the PROFILE migration v026 is not. Remove or rewrite this
-    # test when v026 is registered in postgres_migrate.py.
+def test_migration_is_registered():
+    # v026 and v027 are registered in migration order before v028.
     versions = []
     upgrades = []
     for version, table, upgrade in postgres_migrate.MIGRATIONS:
         versions.append(version)
         upgrades.append(upgrade)
 
-    assert 26 not in versions
+    assert 26 in versions
     assert 23 in versions
     assert 24 in versions
     assert 25 in versions
-    assert v026_customer_profile_type.upgrade not in upgrades
-    assert max(versions) == 28
-    assert 27 not in versions
+    assert v026_customer_profile_type.upgrade in upgrades
+    assert max(versions) == 29
+    assert versions[-4:] == [26, 27, 28, 29]
 
 
-def test_registered_schema_has_no_profile_type(migrated_cursor):
-    assert "profile_type" not in get_column_names(migrated_cursor, "clients")
+def test_registered_schema_has_profile_type(migrated_cursor):
+    assert "profile_type" in get_column_names(migrated_cursor, "clients")
+    assert 26 in postgres_migrate.get_applied_versions(migrated_cursor)
+    v026_customer_profile_type.validate(migrated_cursor)
+
+
+def test_registered_upgrade_from_v025(
+    postgres_cursor, connect_to_test_postgres, monkeypatch
+):
+    database = postgres_cursor.connection.info.dbname
+    assert database.startswith("carelog_test_")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            postgres_migrate,
+            "MIGRATIONS",
+            [
+                migration
+                for migration in postgres_migrate.MIGRATIONS
+                if migration[0] <= 25
+            ],
+        )
+        with connect_to_test_postgres(database=database) as connection:
+            postgres_migrate.apply_migrations(connection)
+
+    with connect_to_test_postgres(database=database) as connection:
+        postgres_migrate.apply_migrations(connection)
+
+    assert postgres_migrate.get_applied_versions(postgres_cursor) == (
+        set(range(1, 30))
+    )
+    v026_customer_profile_type.validate(postgres_cursor)
+
+
+def test_legacy_v028_history_is_rejected_without_changes(
+    postgres_cursor, connect_to_test_postgres, monkeypatch
+):
+    database = postgres_cursor.connection.info.dbname
+    assert database.startswith("carelog_test_")
+
+    legacy_versions = set(range(1, 26)) | {28}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            postgres_migrate,
+            "MIGRATIONS",
+            [
+                migration
+                for migration in postgres_migrate.MIGRATIONS
+                if migration[0] in legacy_versions
+            ],
+        )
+        with connect_to_test_postgres(database=database) as connection:
+            postgres_migrate.apply_migrations(connection)
+
+    assert postgres_migrate.get_applied_versions(
+        postgres_cursor
+    ) == legacy_versions
+
+    with pytest.raises(RuntimeError, match="missing versions"):
+        with connect_to_test_postgres(database=database) as connection:
+            postgres_migrate.apply_migrations(connection)
+
+    assert postgres_migrate.get_applied_versions(
+        postgres_cursor
+    ) == legacy_versions
+    assert "profile_type" not in get_column_names(
+        postgres_cursor, "clients"
+    )
 
 
 # Inserts and updates after the migration
 
 
-def test_current_repository_insert_works_without_the_column(migrated_cursor):
-    cursor = migrated_cursor
+def test_current_repository_insert_works_without_the_column(pre_profile_cursor):
+    cursor = pre_profile_cursor
     users = insert_test_users(cursor)
     apply_profile_migration(cursor)
 
@@ -249,8 +340,8 @@ def test_current_repository_insert_works_without_the_column(migrated_cursor):
     assert get_profile_type(cursor, helper_client_id) == "person"
 
 
-def test_explicit_person_is_accepted(migrated_cursor):
-    cursor = migrated_cursor
+def test_explicit_person_is_accepted(pre_profile_cursor):
+    cursor = pre_profile_cursor
     users = insert_test_users(cursor)
     apply_profile_migration(cursor)
 
@@ -266,8 +357,8 @@ def test_explicit_person_is_accepted(migrated_cursor):
 
 
 @pytest.mark.parametrize("profile_type", REJECTED_PROFILE_TYPES)
-def test_other_profile_types_are_rejected_on_insert(migrated_cursor, profile_type):
-    cursor = migrated_cursor
+def test_other_profile_types_are_rejected_on_insert(pre_profile_cursor, profile_type):
+    cursor = pre_profile_cursor
     users = insert_test_users(cursor)
     apply_profile_migration(cursor)
 
@@ -281,8 +372,8 @@ def test_other_profile_types_are_rejected_on_insert(migrated_cursor, profile_typ
 
 
 @pytest.mark.parametrize("profile_type", REJECTED_PROFILE_TYPES)
-def test_other_profile_types_are_rejected_on_update(migrated_cursor, profile_type):
-    cursor = migrated_cursor
+def test_other_profile_types_are_rejected_on_update(pre_profile_cursor, profile_type):
+    cursor = pre_profile_cursor
     users = insert_test_users(cursor)
     apply_profile_migration(cursor)
     client_id = insert_client(cursor, users["worker"])
@@ -294,8 +385,8 @@ def test_other_profile_types_are_rejected_on_update(migrated_cursor, profile_typ
     assert get_profile_type(cursor, client_id) == "person"
 
 
-def test_null_profile_type_is_rejected(migrated_cursor):
-    cursor = migrated_cursor
+def test_null_profile_type_is_rejected(pre_profile_cursor):
+    cursor = pre_profile_cursor
     users = insert_test_users(cursor)
     apply_profile_migration(cursor)
 
@@ -311,8 +402,8 @@ def test_null_profile_type_is_rejected(migrated_cursor):
 
 
 @pytest.mark.parametrize("column", ["first_name", "last_name"])
-def test_names_are_still_required(migrated_cursor, column):
-    cursor = migrated_cursor
+def test_names_are_still_required(pre_profile_cursor, column):
+    cursor = pre_profile_cursor
     users = insert_test_users(cursor)
     apply_profile_migration(cursor)
 
@@ -341,8 +432,8 @@ def test_names_are_still_required(migrated_cursor, column):
     )
 
 
-def test_cross_organization_visit_is_still_refused(migrated_cursor):
-    cursor = migrated_cursor
+def test_cross_organization_visit_is_still_refused(pre_profile_cursor):
+    cursor = pre_profile_cursor
     users = insert_test_users(cursor)
     apply_profile_migration(cursor)
 
@@ -374,9 +465,9 @@ def test_cross_organization_visit_is_still_refused(migrated_cursor):
 # validate()
 
 
-def test_validate_raises_before_upgrade(migrated_cursor):
+def test_validate_raises_before_upgrade(pre_profile_cursor):
     with pytest.raises(RuntimeError):
-        v026_customer_profile_type.validate(migrated_cursor)
+        v026_customer_profile_type.validate(pre_profile_cursor)
 
 
 @pytest.mark.parametrize(
@@ -390,8 +481,8 @@ def test_validate_raises_before_upgrade(migrated_cursor):
         "ALTER TABLE clients ALTER COLUMN profile_type TYPE VARCHAR(20)",
     ],
 )
-def test_validate_raises_when_column_or_constraint_is_changed(migrated_cursor, statement):
-    cursor = migrated_cursor
+def test_validate_raises_when_column_or_constraint_is_changed(pre_profile_cursor, statement):
+    cursor = pre_profile_cursor
     apply_profile_migration(cursor)
     v026_customer_profile_type.validate(cursor)
 
@@ -409,8 +500,8 @@ def test_validate_raises_when_column_or_constraint_is_changed(migrated_cursor, s
         "lower(profile_type) = 'person'",
     ],
 )
-def test_validate_raises_when_check_is_widened(migrated_cursor, check_condition):
-    cursor = migrated_cursor
+def test_validate_raises_when_check_is_widened(pre_profile_cursor, check_condition):
+    cursor = pre_profile_cursor
     apply_profile_migration(cursor)
 
     cursor.execute("ALTER TABLE clients DROP CONSTRAINT chk_clients_profile_type")
@@ -424,8 +515,8 @@ def test_validate_raises_when_check_is_widened(migrated_cursor, check_condition)
         v026_customer_profile_type.validate(cursor)
 
 
-def test_validate_raises_when_check_is_not_validated(migrated_cursor):
-    cursor = migrated_cursor
+def test_validate_raises_when_check_is_not_validated(pre_profile_cursor):
+    cursor = pre_profile_cursor
     apply_profile_migration(cursor)
 
     cursor.execute("ALTER TABLE clients DROP CONSTRAINT chk_clients_profile_type")
@@ -438,8 +529,8 @@ def test_validate_raises_when_check_is_not_validated(migrated_cursor):
         v026_customer_profile_type.validate(cursor)
 
 
-def test_validate_raises_when_check_has_another_name(migrated_cursor):
-    cursor = migrated_cursor
+def test_validate_raises_when_check_has_another_name(pre_profile_cursor):
+    cursor = pre_profile_cursor
     apply_profile_migration(cursor)
 
     cursor.execute(
@@ -460,12 +551,12 @@ def get_table_owner(cursor):
 
 
 @pytest.fixture
-def profile_app_database(migrated_cursor, connect_to_test_postgres):
+def profile_app_database(pre_profile_cursor, connect_to_test_postgres):
     # A temporary login account in the role of carelog_app, as the
     # app_database fixture of test_postgres_permissions.py makes it. The
     # profile migration is applied BEFORE the privileges are granted, as
     # an installation would do. Use only a disposable test server.
-    postgres_cursor = migrated_cursor
+    postgres_cursor = pre_profile_cursor
     app_user = f"carelog_test_app_{token_hex(8)}"
     app_password = token_hex(16)
 

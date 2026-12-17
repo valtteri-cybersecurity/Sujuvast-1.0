@@ -11,6 +11,7 @@ from carelog.database.repositories.archive_client import archive_client_record
 from carelog.database.repositories.insert_visit import insert_visit
 from carelog.services.clients import archive_client, get_client
 from carelog.services.visits import (
+    _authorize_alias_visit_client,
     add_completed_visit,
     add_planned_visit,
     cancel_visit,
@@ -23,7 +24,10 @@ from carelog.services.visits import (
     search_visits,
     update_visit,
 )
+from carelog.services.exceptions import ClientNotFoundError
+from carelog.services.exceptions import CustomerProfileRefusedError
 from carelog.services.exceptions import InputValidationError
+from carelog.profiles.profile_types import ProfileType
 from tests.postgres_helpers import (
     start_in_thread,
     wait_until_waiting_for_lock,
@@ -33,6 +37,174 @@ from tests.postgres_helpers import (
 
 
 HELSINKI = ZoneInfo("Europe/Helsinki")
+
+
+# MINI-21 ALIAS VISIT AUTHORIZATION
+
+
+def test_alias_visit_authorization_accepts_active_alias_client(monkeypatch):
+    cursor = Mock()
+    client = {"profile_type": ProfileType.ALIAS, "archived_at": None}
+
+    def profile_check(received_cursor, organization_id, operation):
+        assert_same_cursor(received_cursor, cursor)
+
+    def client_check(received_cursor, organization_id, client_id, for_update):
+        return assert_locked_client(received_cursor, cursor, for_update, client)
+
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        profile_check,
+    )
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state",
+        client_check,
+    )
+
+    assert _authorize_alias_visit_client(cursor, 7, 42) == client
+
+
+def assert_same_cursor(received_cursor, expected_cursor):
+    assert received_cursor is expected_cursor
+    return None
+
+
+def assert_locked_client(received_cursor, expected_cursor, for_update, client):
+    assert received_cursor is expected_cursor
+    assert for_update is True
+    return client
+
+
+def test_alias_visit_authorization_rejects_missing_or_archived_client(monkeypatch):
+    cursor = Mock()
+
+    def profile_check(*args):
+        return None
+
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        profile_check,
+    )
+
+    for client in (None, {"profile_type": ProfileType.ALIAS, "archived_at": object()}):
+
+        def client_check(*args, client=client, **kwargs):
+            return client
+
+        monkeypatch.setattr(
+            "carelog.services.visits.select_visit_client_state",
+            client_check,
+        )
+        expected = ClientNotFoundError if client is None else InputValidationError
+        with pytest.raises(expected):
+            _authorize_alias_visit_client(cursor, 7, 42)
+
+
+def test_alias_visit_authorization_rejects_client_from_another_organization(monkeypatch):
+    cursor = Mock()
+    received_organization_ids = []
+
+    def profile_check(*args):
+        return None
+
+    def client_check(received_cursor, organization_id, client_id, for_update):
+        received_organization_ids.append(organization_id)
+        return None
+
+    monkeypatch.setattr("carelog.services.visits.require_alias_profile", profile_check)
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state", client_check
+    )
+
+    with pytest.raises(ClientNotFoundError):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+    assert received_organization_ids == [7]
+
+
+@pytest.mark.parametrize("profile", [ProfileType.PERSON, "unknown"])
+def test_alias_visit_authorization_rejects_wrong_or_unknown_profile(monkeypatch, profile):
+    cursor = Mock()
+
+    def profile_check(*args):
+        return None
+
+    def client_check(*args, for_update, profile=profile):
+        assert for_update is True
+        return {"profile_type": profile, "archived_at": None}
+
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        profile_check,
+    )
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state",
+        client_check,
+    )
+
+    with pytest.raises(CustomerProfileRefusedError):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+
+def test_alias_visit_authorization_propagates_profile_and_database_errors(monkeypatch):
+    cursor = Mock()
+
+    def profile_check(*args):
+        return None
+
+    profile_error = RuntimeError("profile authorization failed")
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        Mock(side_effect=profile_error),
+    )
+
+    with pytest.raises(RuntimeError, match="profile authorization failed"):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        profile_check,
+    )
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state",
+        Mock(side_effect=RuntimeError("database failure")),
+    )
+
+    with pytest.raises(RuntimeError, match="database failure"):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+
+def test_alias_visit_authorization_rejects_missing_or_revoked_profile_grant(monkeypatch):
+    cursor = Mock()
+
+    def denied_profile(*args):
+        raise CustomerProfileRefusedError("Customer profile is not available")
+
+    monkeypatch.setattr("carelog.services.visits.require_alias_profile", denied_profile)
+
+    with pytest.raises(CustomerProfileRefusedError):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+
+def test_alias_visit_authorization_uses_same_cursor_for_profile_and_client(monkeypatch):
+    cursor = Mock()
+    received = []
+
+    def profile_check(received_cursor, organization_id, operation):
+        received.append(received_cursor)
+
+    def client_check(received_cursor, organization_id, client_id, for_update):
+        received.append(received_cursor)
+        return {"profile_type": ProfileType.ALIAS, "archived_at": None}
+
+    monkeypatch.setattr("carelog.services.visits.require_alias_profile", profile_check)
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state", client_check
+    )
+
+    _authorize_alias_visit_client(cursor, 7, 42)
+
+    assert received == [cursor, cursor]
 
 
 @pytest.fixture(autouse=True)

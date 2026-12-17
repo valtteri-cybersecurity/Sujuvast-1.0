@@ -43,7 +43,7 @@ from tests.postgres_helpers import (
 )
 
 
-EXPECTED_VERSIONS = set(range(1, 26)) | {28}
+EXPECTED_VERSIONS = set(range(1, 30))
 
 # The operator's approval that binds existing business data to one
 # organization (v022). The upgrade tests with business rows need it.
@@ -420,6 +420,15 @@ def test_run_migrations_creates_business_constraints(postgres_cursor, migration_
         ("account_document_policy", "chk_document_single_release"),
         ("account_document_policy", "chk_document_distinct_ids"),
         ("account_document_policy", "chk_document_release_hashes"),
+    }
+    # v026: customer profile type
+    expected.add(("clients", "chk_clients_profile_type"))
+    expected |= {
+        ("organization_profile_guards", "chk_profile_guard_fence"),
+        ("organization_profile_grants", "chk_organization_profile_type"),
+        ("organization_profile_grants", "chk_organization_profile_generation"),
+        ("organization_profile_grants", "chk_organization_profile_reference"),
+        ("organization_profile_revocations", "chk_organization_profile_revoke_reference"),
     }
     assert constraints == expected
 

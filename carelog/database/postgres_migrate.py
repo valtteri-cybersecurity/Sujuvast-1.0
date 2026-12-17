@@ -33,7 +33,10 @@ from carelog.database.postgres_migrations import (
     v023_account_lifecycle,
     v024_activation_functions,
     v025_activation_verifier,
+    v026_customer_profile_type,
+    profile_grants_candidate,
     v028_documented_invitations,
+    v029_profile_grant_guard,
 )
 from carelog.database.postgres_migrations.v022_organizations import (
     LegacyOrganizationBinding,
@@ -83,8 +86,10 @@ MIGRATIONS = [
     (23, LIFECYCLE_TABLES, v023_account_lifecycle.upgrade),
     (24, None, v024_activation_functions.upgrade),
     (25, "activation_authenticator_bindings", v025_activation_verifier.upgrade),
-    # 26 and 27 are reserved, unregistered Profile and Alias candidates.
+    (26, None, v026_customer_profile_type.upgrade),
+    (27, profile_grants_candidate.TABLES, profile_grants_candidate.upgrade),
     (28, v028_documented_invitations.TABLES, v028_documented_invitations.upgrade),
+    (29, None, v029_profile_grant_guard.upgrade),
 ]
 
 # The migration that needs the operator's approval for existing data.
@@ -406,6 +411,23 @@ EXPECTED_COLUMNS = {
         ("operator_reference", "character varying(64)", "NO", None),
         ("revoked_at", "timestamp without time zone", "NO", UTC_NOW),
     ],
+    "organization_profile_guards": [
+        ("organization_id", "integer", "NO", None),
+        ("fence_version", "bigint", "NO", "0"),
+    ],
+    "organization_profile_grants": [
+        ("id", "bigint", "NO", None),
+        ("organization_id", "integer", "NO", None),
+        ("profile_type", "text", "NO", None),
+        ("generation", "integer", "NO", None),
+        ("operator_reference", "character varying(64)", "NO", None),
+        ("granted_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
+    "organization_profile_revocations": [
+        ("grant_id", "bigint", "NO", None),
+        ("operator_reference", "character varying(64)", "NO", None),
+        ("revoked_at", "timestamp without time zone", "NO", UTC_NOW),
+    ],
     "invitations": [
         ("id", "bigint", "NO", None),
         ("kind", "character varying(16)", "NO", None),
@@ -638,6 +660,8 @@ EXPECTED_PRIMARY_KEYS = {
     "account_document_policy": ["release_key"],
     "account_fences": ["user_id"],
     "activation_authenticator_bindings": ["authenticator_id"],
+    "organization_profile_guards": ["organization_id"],
+    "organization_profile_revocations": ["grant_id"],
 }
 
 # The only generated (GENERATED ALWAYS ... STORED) columns: table, column.
@@ -900,6 +924,14 @@ EXPECTED_INDEXES = {
             ["material_version", "kek_id", "kek_version"],
         ),
     ],
+    "organization_profile_grants": [
+        (
+            27,
+            "uq_organization_profile_generation",
+            True,
+            ["organization_id", "profile_type", "generation"],
+        ),
+    ],
 }
 
 
@@ -1091,6 +1123,15 @@ EXPECTED_FOREIGN_KEYS = {
     "platform_permission_revocations": [
         (23, "permission_id", "platform_permissions", "id", "RESTRICT", "RESTRICT"),
     ],
+    "organization_profile_guards": [
+        (27, "organization_id") + ORGANIZATION_REFERENCE,
+    ],
+    "organization_profile_grants": [
+        (27, "organization_id") + ORGANIZATION_REFERENCE,
+    ],
+    "organization_profile_revocations": [
+        (27, "grant_id", "organization_profile_grants", "id", "RESTRICT", "RESTRICT"),
+    ],
     "invitations": [
         (23, "organization_id") + ORGANIZATION_REFERENCE,
         (23, "invited_by_user_id") + USER_REFERENCE,
@@ -1202,6 +1243,7 @@ DEFINER_FUNCTIONS_VERSION = 24
 # The verifier functions of F-R04 (SEC-V1-04F) join the schema in v025.
 ACTIVATION_VERIFIER_VERSION = 25
 DOCUMENTED_INVITATIONS_VERSION = 28
+PROFILE_GRANT_GUARD_VERSION = 29
 DEFINER_SEARCH_PATH = ["search_path=pg_catalog, pg_temp"]
 EXPECTED_DEFINER_FUNCTIONS = {
     24: {
@@ -1235,6 +1277,16 @@ EXPECTED_DEFINER_FUNCTIONS[DOCUMENTED_INVITATIONS_VERSION] = dict(
 )
 EXPECTED_DEFINER_FUNCTIONS[DOCUMENTED_INVITATIONS_VERSION].update(
     documented_invitation_sql.EXPECTED_FUNCTIONS
+)
+EXPECTED_DEFINER_FUNCTIONS[PROFILE_GRANT_GUARD_VERSION] = dict(
+    EXPECTED_DEFINER_FUNCTIONS[DOCUMENTED_INVITATIONS_VERSION]
+)
+EXPECTED_DEFINER_FUNCTIONS[PROFILE_GRANT_GUARD_VERSION][
+    "lock_organization_profile_guards"
+] = (
+    "bigint",
+    "bigint",
+    "69d1c5508e95aea79caf2d7db9ad89483371a7119e69dd0226126ca0aa48128e",
 )
 
 
@@ -1585,6 +1637,25 @@ EXPECTED_CHECKS[DOCUMENTED_INVITATIONS_VERSION] = {
 }
 
 
+EXPECTED_CHECKS[26] = {
+    ("clients", "chk_clients_profile_type"):
+        v026_customer_profile_type.PROFILE_TYPE_CHECK,
+}
+
+EXPECTED_CHECKS[27] = {
+    ("organization_profile_guards", "chk_profile_guard_fence"):
+        "fence_version >= 0",
+    ("organization_profile_grants", "chk_organization_profile_type"):
+        "profile_type = 'alias'",
+    ("organization_profile_grants", "chk_organization_profile_generation"):
+        "generation > 0",
+    ("organization_profile_grants", "chk_organization_profile_reference"):
+        "char_length(operator_reference) > 0",
+    ("organization_profile_revocations", "chk_organization_profile_revoke_reference"):
+        "char_length(operator_reference) > 0",
+}
+
+
 def normalize_check_condition(condition):
     # Split off SQL strings and quoted identifiers before normalizing
     # PostgreSQL's formatting. A doubled quote stays inside its token.
@@ -1801,6 +1872,12 @@ def _validate_table_columns(cursor, table, applied_versions):
             changed_columns.append((name, column_type, nullable, default))
 
         expected_columns = changed_columns
+
+    if 26 in applied_versions and table == "clients":
+        expected_columns = expected_columns + [
+            ("profile_type",)
+            + v026_customer_profile_type.PROFILE_TYPE_COLUMN
+        ]
 
     if columns != expected_columns:
         raise RuntimeError(
@@ -2208,7 +2285,7 @@ def validate_definer_owner_role(
 
 
 def validate_definer_functions(
-    cursor, *, definer_role=DEFINER_ROLE, version=DOCUMENTED_INVITATIONS_VERSION
+    cursor, *, definer_role=DEFINER_ROLE, version=PROFILE_GRANT_GUARD_VERSION
 ):
     # The definer functions run with the rights of their owner, so every
     # property that decides what they do is checked (design 20.6):
@@ -2239,7 +2316,7 @@ def validate_definer_functions(
     if definer_role == table_owner:
         raise RuntimeError("The definer role cannot be the owner of the tables")
 
-    # version: the last definer version of the history (24 or 25).
+    # version: the last definer version present in migration history.
     if version not in EXPECTED_DEFINER_FUNCTIONS:
         raise ValueError("Unknown definer functions version")
     expected = EXPECTED_DEFINER_FUNCTIONS[version]
@@ -2365,7 +2442,20 @@ def validate_definer_functions(
         if acl_missing or public_can_execute or has_grant_option:
             raise RuntimeError(f"Invalid definer function privileges: {name}")
 
-        if owned_by_table_owner:
+        is_profile_guard = (
+            version == PROFILE_GRANT_GUARD_VERSION
+            and name == "lock_organization_profile_guards"
+        )
+
+        if is_profile_guard:
+            if not owned_by_table_owner:
+                raise RuntimeError(f"Invalid definer function owner: {name}")
+            from carelog.database import profile_grant_permissions_candidate
+            profile_grant_permissions_candidate.validate_guard_function(
+                cursor, definer_role, table_owner
+            )
+
+        elif owned_by_table_owner:
             # The inert state: nobody but the owner may execute it.
             if others_can_execute:
                 raise RuntimeError(f"Invalid definer function privileges: {name}")
@@ -2382,13 +2472,19 @@ def validate_definer_functions(
         if name not in found:
             raise RuntimeError(f"Missing definer function: {name}")
 
-    for owner in owners:
-        if owner != owners[0]:
+    shared_owners = []
+    for row in rows:
+        if version == PROFILE_GRANT_GUARD_VERSION and row[0] == "lock_organization_profile_guards":
+            continue
+        shared_owners.append(row[16])
+
+    for owner in shared_owners:
+        if owner != shared_owners[0]:
             raise RuntimeError("The definer functions have different owners")
 
     # All three exist and have one owner. When it is the definer role (not
     # the inert state), the role itself is checked as well.
-    if owners[0] == definer_role:
+    if shared_owners[0] == definer_role:
         validate_definer_owner_role(
             cursor, definer_role, table_owner, version=version
         )
@@ -2486,8 +2582,23 @@ def validate_schema(cursor, applied_versions, *, definer_role=DEFINER_ROLE):
             definer_version = ACTIVATION_VERIFIER_VERSION
         if DOCUMENTED_INVITATIONS_VERSION in applied_versions:
             definer_version = DOCUMENTED_INVITATIONS_VERSION
+        if PROFILE_GRANT_GUARD_VERSION in applied_versions:
+            definer_version = PROFILE_GRANT_GUARD_VERSION
         validate_definer_functions(
             cursor, definer_role=definer_role, version=definer_version
+        )
+
+    if 26 in applied_versions:
+        v026_customer_profile_type.validate(cursor)
+
+    if 27 in applied_versions:
+        profile_grants_candidate.validate(cursor)
+
+    if PROFILE_GRANT_GUARD_VERSION in applied_versions:
+        from carelog.database import profile_grant_permissions_candidate
+
+        profile_grant_permissions_candidate.validate_guard_function(
+            cursor, "inactive", get_table_owner_name(cursor)
         )
 
     validate_business_constraints(cursor, applied_versions)

@@ -309,7 +309,8 @@ def load_visit_report_rows(
             actor["organization_id"],
             start_date,
             end_date,
-            owner_user_id
+            owner_user_id,
+            with_client_names=with_client_names,
         )
 
     finally:
@@ -460,7 +461,8 @@ def get_monthly_summary(access, year: int, month: int) -> dict:
             actor["organization_id"],
             start_date,
             end_date,
-            owner_user_id
+            owner_user_id,
+            with_client_names=True,
         )
         expense_rows = select_expense_report_rows(
             cursor,
