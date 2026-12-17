@@ -10,7 +10,6 @@ from carelog.database.repositories.cancel_visit import cancel_visit_record
 from carelog.database.repositories.complete_visit import complete_visit_record
 from carelog.database.repositories.insert_visit import insert_visit
 from carelog.database.repositories.insert_visit_note import insert_visit_note
-from carelog.database.repositories.select_client import select_client
 from carelog.database.repositories.select_client_visits import (
     VISIT_SORT_DIRECTIONS,
     select_client_visits,
@@ -71,6 +70,31 @@ DEFAULT_SEARCH_LIMIT = 50
 # keeps the visit in the organization of its service. A service of another
 # organization violates the second one and looks like a missing service.
 VISIT_SERVICE_CONSTRAINTS = ("visits_service_id_fkey", "fk_visits_organization_service")
+
+
+def select_client(
+    cursor,
+    organization_id: int,
+    client_id: int,
+    for_update: bool = False,
+) -> dict | None:
+    """Read only the client state required for visit creation."""
+    sql = """
+        SELECT archived_at
+        FROM clients
+        WHERE id = %s AND organization_id = %s
+    """
+
+    if for_update:
+        sql += " FOR UPDATE"
+
+    cursor.execute(sql, (client_id, organization_id))
+    row = cursor.fetchone()
+
+    if row is None:
+        return None
+
+    return {"archived_at": row[0]}
 
 
 def validate_duration_minutes(duration_minutes: int | None) -> int | None:
