@@ -1024,7 +1024,7 @@ def test_the_live_functions_have_the_pinned_clock_bodies(migrated_cursor):
     # The database holds exactly the definer functions of the registered head
     # including the private v024 functions and the v028 replacements.
     expected = postgres_migrate.EXPECTED_DEFINER_FUNCTIONS[
-        postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
+        postgres_migrate.PROFILE_GRANT_GUARD_VERSION
     ]
     migrated_cursor.execute(
         "SELECT p.proname, p.prosrc FROM pg_proc AS p "
