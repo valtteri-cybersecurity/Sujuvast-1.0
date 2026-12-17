@@ -78,6 +78,8 @@ PERSON_DATA_REPOSITORIES = {
     "select_planned_visits",
     "select_trip",
     "select_trips",
+    # Profile-neutral client state; keep under conservative gate audit.
+    "select_visit_client_state",
     "select_visit_report_rows",
     "select_visit_trip_legs",
     "select_week_visits",
