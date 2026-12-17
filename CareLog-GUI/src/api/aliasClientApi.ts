@@ -29,6 +29,9 @@ export function createHttpAliasClientGateway(organizationId: number): AliasClien
       let afterId = 0;
       while (true) {
         const rows = asRows(await requests.read<unknown>(`/v1/alias-clients?after_id=${afterId}&limit=50`));
+        if (rows.length > 50) {
+          throw new VisitGatewayError('unavailable');
+        }
         for (const row of rows) {
           const client = toAliasClientRecord(row);
           if (client.id <= afterId) {

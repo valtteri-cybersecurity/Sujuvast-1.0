@@ -81,7 +81,7 @@ export interface OrganizationRequests {
  * session context, never from user input; the backend checks the membership.
  */
 export function createOrganizationRequests(organizationId: number): OrganizationRequests {
-  if (!Number.isInteger(organizationId) || organizationId < 1) {
+  if (!isValidId(organizationId)) {
     throw new Error('Virheellinen organisaatio.');
   }
   const headers = { 'X-Organization-Id': String(organizationId) };

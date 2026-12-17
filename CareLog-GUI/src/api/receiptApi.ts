@@ -161,9 +161,14 @@ export function createHttpReceiptGateway(organizationId: number, protectedFields
     },
 
     async createReceipt(idempotencyKey: string, request: ReceiptCreateRequest) {
-      const created = asRow(
-        await requests.write<unknown>('/v1/receipts', 'POST', request, { 'Idempotency-Key': idempotencyKey }),
+      const response = await requests.write<unknown>(
+        '/v1/receipts', 'POST', request,
+        { 'Idempotency-Key': idempotencyKey },
       );
+      if (typeof response !== 'object' || response === null || Array.isArray(response)) {
+        throw new VisitGatewayError('unknown-outcome');
+      }
+      const created = response as Record<string, unknown>;
       // A save without a returned id cannot be confirmed.
       if (!isValidId(created.id)) {
         throw new VisitGatewayError('unknown-outcome');

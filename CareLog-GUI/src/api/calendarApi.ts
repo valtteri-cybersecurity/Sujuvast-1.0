@@ -1,3 +1,4 @@
+import { createHttpAliasClientGateway } from './aliasClientApi';
 // HTTP implementation of the calendar gateway. It reads visits only; the backend cannot yet
 // change every field the calendar edits. It is connected once authentication provides a
 // session and the selected organization.
@@ -329,16 +330,13 @@ export function createHttpVisitCalendarGateway(organizationId: number): VisitCal
     },
 
     async loadOptions() {
-      const clientRows = asRows(await requests.read<unknown>('/v1/alias-clients'));
+      const records = await createHttpAliasClientGateway(organizationId).loadClients();
       const serviceRows = asRows(await requests.read<unknown>('/v1/services'));
-      // Sujuvast 1.0 names a client only by the nickname; nothing else of a client is kept.
-      const clients: CalendarName[] = [];
-      for (const row of clientRows) {
-        if (!isValidId(row.id) || typeof row.nickname !== 'string' || typeof row.archived !== 'boolean') {
-          throw new VisitGatewayError('unavailable');
-        }
-        clients.push({ id: row.id, name: row.nickname, archived: row.archived });
-      }
+      const clients: CalendarName[] = records.map((record) => ({
+        id: record.id,
+        name: record.nickname,
+        archived: record.archived,
+      }));
       const services: CalendarName[] = [];
       for (const row of serviceRows) {
         if (!isValidId(row.id) || typeof row.name !== 'string') {

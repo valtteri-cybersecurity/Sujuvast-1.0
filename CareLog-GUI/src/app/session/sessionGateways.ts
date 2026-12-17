@@ -4,32 +4,32 @@ import { createContext, useContext } from 'react';
 import { createHttpAliasClientGateway } from '../../api/aliasClientApi';
 import { createHttpCalendarGateway } from '../../api/calendarApi';
 import { createHttpAliasHomeGateway } from '../../api/homeApi';
-import { createHttpReportGateway } from '../../api/reportApi';
-import { createHttpRouteGateway } from '../../api/routeApi';
+import { createHttpAliasReportGateway } from '../../api/reportApi';
+import { createHttpAliasRouteGateway } from '../../api/aliasRouteApi';
 import { createHttpServiceGateway } from '../../api/serviceApi';
-import { createHttpVisitGateway } from '../../api/visitApi';
+import { createHttpAliasVisitGateway } from '../../api/visitApi';
 
 export interface SessionGateways {
   organizationId: number;
   home: ReturnType<typeof createHttpAliasHomeGateway>;
-  visit: ReturnType<typeof createHttpVisitGateway>;
+  visit: ReturnType<typeof createHttpAliasVisitGateway>;
   calendar: ReturnType<typeof createHttpCalendarGateway>;
   aliasClients: ReturnType<typeof createHttpAliasClientGateway>;
   services: ReturnType<typeof createHttpServiceGateway>;
-  routes: ReturnType<typeof createHttpRouteGateway>;
-  reports: ReturnType<typeof createHttpReportGateway>;
+  routes: ReturnType<typeof createHttpAliasRouteGateway>;
+  reports: ReturnType<typeof createHttpAliasReportGateway>;
 }
 
 export function createSessionGateways(organizationId: number): SessionGateways {
   return {
     organizationId,
     home: createHttpAliasHomeGateway(organizationId),
-    visit: createHttpVisitGateway(organizationId),
+    visit: createHttpAliasVisitGateway(organizationId),
     calendar: createHttpCalendarGateway(organizationId),
     aliasClients: createHttpAliasClientGateway(organizationId),
     services: createHttpServiceGateway(organizationId),
-    routes: createHttpRouteGateway(organizationId),
-    reports: createHttpReportGateway(organizationId),
+    routes: createHttpAliasRouteGateway(organizationId),
+    reports: createHttpAliasReportGateway(organizationId),
   };
 }
 

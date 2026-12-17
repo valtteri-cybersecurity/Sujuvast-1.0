@@ -74,15 +74,13 @@ export function createHttpRouteGateway(organizationId: number): RouteGateway {
     errandSearch: null,
 
     async load() {
-      // Sujuvast 1.0 names a client only by the nickname.
+      // Business clients use the Business customer contract.
       const clients: RouteClient[] = [];
-      for (const row of asRows(await requests.read<unknown>('/v1/alias-clients'))) {
-        if (!isValidId(row.id) || typeof row.nickname !== 'string' || typeof row.archived !== 'boolean') {
+      for (const row of asRows(await requests.read<unknown>('/v1/clients'))) {
+        if (!isValidId(row.id) || typeof row.first_name !== 'string' || typeof row.last_name !== 'string') {
           throw new VisitGatewayError('unavailable');
         }
-        if (!row.archived) {
-          clients.push({ id: row.id, name: row.nickname });
-        }
+        clients.push({ id: row.id, name: `${row.first_name} ${row.last_name}` });
       }
       const clientRoutes: SavedRoute[] = [];
       for (const client of clients) {

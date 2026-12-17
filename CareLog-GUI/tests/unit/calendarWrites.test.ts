@@ -145,7 +145,7 @@ describe('HTTP calendar gateway', () => {
 
   it('names the clients by nickname of the 1.0 profile', async () => {
     const fetchMock = vi.fn(async (url: string) => {
-      if (url === '/api/v1/alias-clients') {
+      if (url === '/api/v1/alias-clients?after_id=0&limit=50') {
         return jsonResponse([{ id: 2, nickname: 'Pihlaja', archived: true, first_name: 'X' }]);
       }
       return jsonResponse([{ id: 3, name: 'Siivous', default_hourly_rate: null }]);
