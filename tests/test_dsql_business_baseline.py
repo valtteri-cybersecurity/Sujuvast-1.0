@@ -36,6 +36,16 @@ INDEXES_QUERY = """
 # The one PostgreSQL index that is knowingly missing from the baseline.
 BLOCKED_INDEX = "uq_users_email"
 
+# Profile support is not registered in the DSQL business baseline.
+# These exact PostgreSQL-only objects remain pending DSQL integration.
+POSTGRES_ONLY_PROFILE_COLUMN = (
+    "clients", "profile_type", "text", True, "", "'person'::text",
+)
+POSTGRES_ONLY_PROFILE_CHECK = (
+    "clients", "chk_clients_profile_type",
+    "CHECK ((profile_type = 'person'::text))",
+)
+
 
 def table_names():
     names = []
@@ -71,7 +81,7 @@ def both_schemas(migrated_cursor, postgres_cursor):
     return migrated_cursor, postgres_cursor, steps
 
 
-def test_columns_equal_postgresql_except_the_identity_width(both_schemas):
+def test_columns_equal_postgresql_except_identity_width_and_pending_profile(both_schemas):
     head, baseline, _ = both_schemas
     expected = []
     for row in read_schema(head, COLUMNS_QUERY):
@@ -80,13 +90,18 @@ def test_columns_equal_postgresql_except_the_identity_width(both_schemas):
             row[2] = "bigint"
         expected.append(tuple(row))
 
+    assert expected.count(POSTGRES_ONLY_PROFILE_COLUMN) == 1
+    expected.remove(POSTGRES_ONLY_PROFILE_COLUMN)
     assert read_schema(baseline, COLUMNS_QUERY) == expected
 
 
-def test_no_constraint_is_missing_added_or_weakened(both_schemas):
+def test_no_unexpected_constraint_is_missing_added_or_weakened(both_schemas):
     head, baseline, _ = both_schemas
 
-    assert read_schema(baseline, CONSTRAINTS_QUERY) == read_schema(head, CONSTRAINTS_QUERY)
+    expected = read_schema(head, CONSTRAINTS_QUERY)
+    assert expected.count(POSTGRES_ONLY_PROFILE_CHECK) == 1
+    expected.remove(POSTGRES_ONLY_PROFILE_CHECK)
+    assert read_schema(baseline, CONSTRAINTS_QUERY) == expected
 
 
 def test_only_the_documented_index_is_missing(both_schemas):

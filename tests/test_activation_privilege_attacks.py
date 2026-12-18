@@ -1195,6 +1195,7 @@ def test_the_runtime_logins_cannot_switch_to_a_predefined_role(setting, login):
 
 
 EXPECTED_MATRIX = {
+    "lock_organization_profile_guards": {"activation": False, "verifier": False, "auth": False, "public": False},
     "accept_invitation": {"activation": False, "verifier": False, "auth": False, "public": False},
     "accept_documented_invitation": {"activation": True, "verifier": False, "auth": False, "public": False},
     "accept_verified_invitation": {"activation": False, "verifier": False, "auth": False, "public": False},
@@ -1225,7 +1226,7 @@ def expected_matrix_of_every_login():
     return matrix
 
 
-def test_the_exact_execute_matrix_of_the_ten_definer_functions(setting):
+def test_the_exact_execute_matrix_of_the_registered_definer_functions(setting):
     env = setting.env
     matrix = execute_matrix(env)
     assert sorted(matrix.keys()) == sorted(EXPECTED_MATRIX.keys())
@@ -1259,7 +1260,7 @@ def test_every_other_definer_function_is_refused_for_the_activation_login(settin
     env = setting.env
     allowed = ("accept_documented_invitation", "read_verified_acceptance", SUMMARY_NAME)
     functions = definer_function_types(env)
-    assert len(functions) == 12
+    assert len(functions) == 13
     checked = 0
     for name, types in functions:
         if name in allowed:
@@ -1271,7 +1272,7 @@ def test_every_other_definer_function_is_refused_for_the_activation_login(settin
         state = sqlstate_of(env.connect_activation, statement, values)
         assert state == INSUFFICIENT_PRIVILEGE, name
         checked += 1
-    assert checked == 9
+    assert checked == 10
 
 
 def definer_function_types(env):

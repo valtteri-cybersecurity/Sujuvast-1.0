@@ -10,6 +10,7 @@ import pytest
 from psycopg import sql
 
 from carelog.database import postgres_migrate, postgres_permissions
+from carelog.database import profile_grant_permissions_candidate
 from carelog.services.authorization import authorize_read, authorize_write
 from carelog.services.clients import add_client, archive_client, update_client
 from carelog.services.expenses import add_expense, update_expense
@@ -38,7 +39,7 @@ from tests.postgres_helpers import (
 
 
 # The newest migration version
-ALL_VERSIONS = set(range(1, 26)) | {28}
+ALL_VERSIONS = set(range(1, 30))
 
 
 # The service modules that are run with the application account
@@ -813,6 +814,219 @@ NO_APP_ACCESS_AUTH_TABLES = (
     "one_time_tokens",
     "admin_guard",
 )
+
+PROFILE_GRANT_TABLES = (
+    "organization_profile_guards",
+    "organization_profile_grants",
+    "organization_profile_revocations",
+)
+
+
+def test_profile_grant_tables_and_identity_sequence_default_deny(app_database):
+    cursor, app_user, connect_as_app = app_database
+    postgres_permissions.grant_app_permissions(cursor, app_user, get_table_owner(cursor))
+
+    connection = connect_as_app()
+    connection.autocommit = True
+
+    with connection, connection.cursor() as app_cursor:
+        for table in PROFILE_GRANT_TABLES:
+            assert_postgres_error(
+                app_cursor,
+                psycopg.errors.InsufficientPrivilege,
+                "SELECT * FROM " + table,
+            )
+        assert_postgres_error(
+            app_cursor,
+            psycopg.errors.InsufficientPrivilege,
+            "SELECT nextval('organization_profile_grants_id_seq')",
+        )
+
+
+def test_profile_grant_candidate_excludes_alias_storage():
+    assert profile_grant_permissions_candidate.TABLES == (
+        "organization_profile_guards",
+        "organization_profile_grants",
+        "organization_profile_revocations",
+    )
+    assert "alias_lookup_keys" not in profile_grant_permissions_candidate.RUNTIME_PRIVILEGES
+    assert "alias_lookup_keys" not in profile_grant_permissions_candidate.OPERATOR_PRIVILEGES
+    assert "alias_lookup_keys" not in postgres_permissions.PROFILE_GRANT_RUNTIME_PRIVILEGES
+
+
+def test_profile_grant_candidate_is_not_active_runtime_capability():
+    assert "profile_grant" not in postgres_permissions.RUNTIME_CAPABILITIES
+    assert "profile_grant" not in postgres_permissions.RUNTIME_FUNCTIONS
+
+
+def test_profile_guard_function_contract_is_security_definer():
+    statement = profile_grant_permissions_candidate.build_guard_function()
+    assert "SECURITY DEFINER" in statement
+    assert "SET search_path = pg_catalog, pg_temp" in statement
+    assert "FOR UPDATE" in statement
+
+
+def test_profile_guard_function_contract_has_exact_identity():
+    assert profile_grant_permissions_candidate.GUARD_FUNCTION == (
+        "lock_organization_profile_guards",
+        "bigint",
+        "bigint",
+    )
+    assert profile_grant_permissions_candidate.GUARD_FUNCTION_SIGNATURE == (
+        "carelog_definer.lock_organization_profile_guards(bigint)"
+    )
+
+
+class GuardFunctionCursor:
+    def __init__(self, function_row, acl_rows):
+        self.function_row = function_row
+        self.acl_rows = acl_rows
+        self.queries = []
+
+    def execute(self, query, parameters):
+        self.queries.append((query, parameters))
+
+    def fetchone(self):
+        return self.function_row
+
+    def fetchall(self):
+        return self.acl_rows
+
+
+def guard_function_row(owner):
+    return (
+        "sql",
+        "f",
+        True,
+        "v",
+        True,
+        "u",
+        False,
+        False,
+        ["search_path=pg_catalog, pg_temp"],
+        owner,
+        profile_grant_permissions_candidate.GUARD[4],
+    )
+
+
+def test_profile_guard_validator_rejects_wrong_owner():
+    cursor = GuardFunctionCursor(
+        guard_function_row("wrong_owner"),
+        [],
+    )
+    with pytest.raises(RuntimeError, match="Invalid Profile Grant guard function"):
+        profile_grant_permissions_candidate.validate_guard_function(
+            cursor, "runtime", "owner"
+        )
+
+
+def test_profile_guard_validator_rejects_modified_function():
+    row = list(guard_function_row("owner"))
+    row[2] = False
+    cursor = GuardFunctionCursor(tuple(row), [])
+    with pytest.raises(RuntimeError, match="Invalid Profile Grant guard function"):
+        profile_grant_permissions_candidate.validate_guard_function(
+            cursor, "runtime", "owner"
+        )
+
+
+def test_profile_guard_validator_rejects_changed_body():
+    row = list(guard_function_row("owner"))
+    row[10] = row[10] + " -- changed"
+    cursor = GuardFunctionCursor(tuple(row), [])
+    with pytest.raises(RuntimeError, match="Changed definer function body"):
+        profile_grant_permissions_candidate.validate_guard_function(
+            cursor, "runtime", "owner"
+        )
+
+
+def test_profile_guard_validator_rejects_unauthorized_execute_grant():
+    acl_rows = [
+        ("owner", "EXECUTE", False),
+        ("runtime", "EXECUTE", False),
+        ("operator", "EXECUTE", False),
+    ]
+    cursor = GuardFunctionCursor(guard_function_row("owner"), acl_rows)
+    with pytest.raises(RuntimeError, match="Invalid Profile Grant guard function ACL"):
+        profile_grant_permissions_candidate.validate_guard_function(
+            cursor, "runtime", "owner"
+        )
+
+
+def test_profile_guard_validator_accepts_only_owner_execute():
+    cursor = GuardFunctionCursor(
+        guard_function_row("owner"),
+        [("owner", "EXECUTE", False)],
+    )
+    profile_grant_permissions_candidate.validate_guard_function(
+        cursor, "runtime", "owner"
+    )
+
+
+def test_profile_guard_validator_rejects_public_execute(migrated_cursor):
+    cursor = migrated_cursor
+    assert cursor.connection.info.dbname.startswith("carelog_test_")
+    owner = postgres_migrate.get_table_owner_name(cursor)
+
+    profile_grant_permissions_candidate.validate_guard_function(
+        cursor, "inactive", owner
+    )
+
+    with cursor.connection.transaction(force_rollback=True):
+        cursor.execute(
+            "GRANT EXECUTE ON FUNCTION "
+            "carelog_definer.lock_organization_profile_guards(bigint) "
+            "TO PUBLIC"
+        )
+
+        with pytest.raises(
+            RuntimeError,
+            match="Invalid Profile Grant guard function ACL",
+        ):
+            profile_grant_permissions_candidate.validate_guard_function(
+                cursor, "inactive", owner
+            )
+
+    profile_grant_permissions_candidate.validate_guard_function(
+        cursor, "inactive", owner
+    )
+
+
+def test_profile_guard_installation_does_not_activate_runtime_access():
+    class ApplyCursor:
+        def __init__(self):
+            self.statements = []
+
+        def execute(self, statement):
+            self.statements.append(statement)
+
+    cursor = ApplyCursor()
+    profile_grant_permissions_candidate.apply_guard_function(cursor)
+    assert len(cursor.statements) == 2
+    assert "CREATE FUNCTION" in cursor.statements[0]
+    assert "REVOKE ALL" in cursor.statements[1]
+    assert all("GRANT" not in statement for statement in cursor.statements)
+
+
+def test_alias_permission_helper_uses_the_migrated_guard_without_recreating_it():
+    from carelog.database import profile_alias_permissions_candidate
+
+    source = inspect.getsource(profile_alias_permissions_candidate.apply)
+    assert "validate_guard_function" in source
+    assert "apply_guard_function" not in source
+    assert "build_guard_function" not in source
+
+
+def test_current_definer_checks_default_to_v029():
+    assert inspect.signature(
+        postgres_migrate.validate_definer_functions
+    ).parameters["version"].default == postgres_migrate.PROFILE_GRANT_GUARD_VERSION
+    assert inspect.signature(
+        postgres_permissions.check_definer_permissions
+    ).parameters["version"].default == postgres_migrate.PROFILE_GRANT_GUARD_VERSION
+    assert inspect.signature(
+        postgres_permissions.check_runtime_permissions
+    ).parameters["definer_version"].default == postgres_migrate.PROFILE_GRANT_GUARD_VERSION
 
 
 @pytest.mark.parametrize("table", NO_APP_ACCESS_AUTH_TABLES)
@@ -1630,7 +1844,7 @@ def test_the_activation_verifier_validator_is_used_by_no_production_module():
 
     assert registered == []
     # The list is the real one: it ends with the documented invitation boundary
-    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
+    assert postgres_migrate.MIGRATIONS[-1][0] == postgres_migrate.PROFILE_GRANT_GUARD_VERSION
 
 
 def test_the_definer_checks_default_to_the_one_production_role():

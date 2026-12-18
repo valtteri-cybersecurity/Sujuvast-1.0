@@ -18,18 +18,23 @@ from carelog.database.repositories.select_client_visits import (
 from carelog.database.repositories.select_planned_visits import select_planned_visits
 from carelog.database.repositories.select_service import select_service
 from carelog.database.repositories.select_visit import select_visit
+from carelog.database.repositories.select_visit_client_state import (
+    select_visit_client_state,
+)
 from carelog.database.repositories.select_week_visits import select_week_visits
 from carelog.database.repositories.update_visit_worker import update_visit_worker_record
 from carelog.database.repositories.update_visit import (
     ALLOWED_FIELDS,
     update_visit_record,
 )
-from carelog.profiles.profile_types import CustomerOperation
+from carelog.profiles.profile_types import CustomerOperation, ProfileType
 from carelog.services.profile_gate import require_business_profile
+from carelog.services.profile_gate import require_alias_profile
 from carelog.services.profile_gate import require_plaintext_free_text
 from carelog.services.exceptions import (
     AdminRequiredError,
     ClientNotFoundError,
+    CustomerProfileRefusedError,
     InactiveUserError,
     InputValidationError,
     InvalidTargetUserError,
@@ -95,6 +100,38 @@ def select_client(
         return None
 
     return {"archived_at": row[0]}
+
+
+def _authorize_alias_visit_client(
+    cursor,
+    organization_id: int,
+    client_id: int,
+) -> dict:
+    """Authorize one Alias client for a visit operation.
+
+    The caller owns the transaction. The profile guard is checked with the
+    same cursor as the organization-scoped, locked client read, so neither
+    authorization decision can outlive this transaction.
+    """
+    require_alias_profile(cursor, organization_id, CustomerOperation.UPDATE)
+
+    client = select_visit_client_state(
+        cursor,
+        organization_id,
+        client_id,
+        for_update=True,
+    )
+
+    if client is None:
+        raise ClientNotFoundError("Client not found")
+
+    if client["profile_type"] is not ProfileType.ALIAS:
+        raise CustomerProfileRefusedError("Customer profile is not available")
+
+    if client["archived_at"] is not None:
+        raise InputValidationError("Cannot use an archived client for a visit")
+
+    return client
 
 
 def validate_duration_minutes(duration_minutes: int | None) -> int | None:

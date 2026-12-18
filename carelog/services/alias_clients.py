@@ -53,6 +53,7 @@ from carelog.services.exceptions import InputValidationError
 from carelog.services.exceptions import TransactionRolledBackError
 from carelog.services.profile_gate import load_organization_profile_policy
 from carelog.services.profile_gate import load_database_organization_profile_policy
+from carelog.services.profile_gate import require_alias_profile
 from carelog.services.profile_gate import resolve_profile
 from carelog.services.profile_runtime import build_profile_resolver
 from carelog.services.profile_runtime import build_available_alias_profile_resolver
@@ -168,16 +169,20 @@ def _resolve(
     if _requires_guard(components):
         if type(components.store) is not PostgresAliasClientStore:
             raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
-        # Serialize the write decision against an operator revocation. The
-        # operator increments this guard before inserting the revocation.
-        if not components.store.lock_profile_guard(cursor, organization_id):
-            raise CustomerProfileRefusedError("Customer profile is not available")
-        policy = components.store.load_profile_policy(cursor, organization_id)
-    else:
-        policy = components.organization_policy(organization_id)
+        definition = require_alias_profile(
+            cursor,
+            organization_id,
+            operation,
+            return_definition=True,
+            resolver=components.resolver,
+        )
+        if definition is None:
+            raise AliasStorageUnavailableError(STORAGE_UNAVAILABLE_ERROR)
+        return definition
+
     return resolve_profile(
         components.resolver,
-        policy,
+        components.organization_policy(organization_id),
         ProfileType.ALIAS,
         organization_id,
         operation,

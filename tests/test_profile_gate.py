@@ -20,7 +20,10 @@ from carelog.config.errors import ConfigurationError
 from carelog.profiles.profile_types import CustomerOperation
 from carelog.services.exceptions import CustomerProfileRefusedError
 from carelog.services.profile_gate import PROFILE_REFUSED_ERROR
+from carelog.services.profile_gate import require_alias_profile
 from carelog.services.profile_gate import require_business_profile
+from carelog.profiles.policies import OrganizationProfilePolicy
+from carelog.profiles.profile_types import ProfileType
 from tests.postgres_helpers import make_access
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -265,6 +268,129 @@ def test_unknown_operation_is_refused(monkeypatch, operation):
         require_business_profile(ORGANIZATION_ID, operation)
 
 
+class ProfileGateCursor:
+    pass
+
+
+def test_alias_profile_uses_the_callers_cursor_and_locks_before_grant_read(
+    monkeypatch,
+):
+    cursor = ProfileGateCursor()
+    events = []
+
+    def lock_guard(received_cursor, organization_id):
+        assert received_cursor is cursor
+        assert organization_id == ORGANIZATION_ID
+        events.append("lock")
+        return True
+
+    def load_policy(received_cursor, organization_id):
+        assert received_cursor is cursor
+        assert organization_id == ORGANIZATION_ID
+        events.append("load")
+        return OrganizationProfilePolicy(
+            organization_id=ORGANIZATION_ID,
+            allowed_profiles=frozenset({ProfileType.ALIAS}),
+        )
+
+    monkeypatch.setattr("carelog.services.profile_gate.lock_profile_guard", lock_guard)
+    monkeypatch.setattr("carelog.services.profile_gate.load_profile_policy", load_policy)
+    monkeypatch.setenv(POLICY_VARIABLE, "development")
+
+    assert require_alias_profile(
+        cursor, ORGANIZATION_ID, CustomerOperation.UPDATE
+    ) is None
+    assert events == ["lock", "load"]
+
+
+def test_alias_profile_refuses_when_guard_is_missing(monkeypatch):
+    cursor = ProfileGateCursor()
+
+    def missing_guard(received_cursor, organization_id):
+        return False
+
+    def grant_read_after_missing_guard(received_cursor, organization_id):
+        pytest.fail("grant read after missing guard")
+
+    monkeypatch.setattr(
+        "carelog.services.profile_gate.lock_profile_guard", missing_guard
+    )
+    monkeypatch.setattr(
+        "carelog.services.profile_gate.load_profile_policy",
+        grant_read_after_missing_guard,
+    )
+    monkeypatch.setenv(POLICY_VARIABLE, "development")
+
+    with pytest.raises(CustomerProfileRefusedError):
+        require_alias_profile(cursor, ORGANIZATION_ID, CustomerOperation.READ)
+
+
+def test_alias_profile_refuses_without_active_grant(monkeypatch):
+    cursor = ProfileGateCursor()
+    missing_policy = OrganizationProfilePolicy(
+        organization_id=ORGANIZATION_ID, allowed_profiles=frozenset()
+    )
+
+    def guard_exists(received_cursor, organization_id):
+        return True
+
+    def load_missing_policy(received_cursor, organization_id):
+        return missing_policy
+
+    monkeypatch.setattr(
+        "carelog.services.profile_gate.lock_profile_guard", guard_exists
+    )
+    monkeypatch.setattr(
+        "carelog.services.profile_gate.load_profile_policy", load_missing_policy
+    )
+    monkeypatch.setenv(POLICY_VARIABLE, "development")
+
+    with pytest.raises(CustomerProfileRefusedError):
+        require_alias_profile(cursor, ORGANIZATION_ID, CustomerOperation.UPDATE)
+
+
+def test_alias_profile_refuses_revoked_grant(monkeypatch):
+    cursor = ProfileGateCursor()
+    revoked_policy = OrganizationProfilePolicy(
+        organization_id=ORGANIZATION_ID, allowed_profiles=frozenset()
+    )
+
+    def guard_exists(received_cursor, organization_id):
+        return True
+
+    def load_revoked_policy(received_cursor, organization_id):
+        return revoked_policy
+
+    monkeypatch.setattr(
+        "carelog.services.profile_gate.lock_profile_guard", guard_exists
+    )
+    monkeypatch.setattr(
+        "carelog.services.profile_gate.load_profile_policy", load_revoked_policy
+    )
+    monkeypatch.setenv(POLICY_VARIABLE, "development")
+
+    with pytest.raises(CustomerProfileRefusedError):
+        require_alias_profile(cursor, ORGANIZATION_ID, CustomerOperation.ARCHIVE)
+
+
+def test_alias_profile_refuses_invalid_deployment_policy_before_database(
+    monkeypatch,
+):
+    cursor = ProfileGateCursor()
+
+    def database_access_is_not_allowed(received_cursor, organization_id):
+        pytest.fail("deployment policy must be checked first")
+
+    monkeypatch.setattr(
+        "carelog.services.profile_gate.lock_profile_guard",
+        database_access_is_not_allowed,
+    )
+    monkeypatch.setenv(POLICY_VARIABLE, "person")
+
+    with pytest.raises(ConfigurationError):
+        require_alias_profile(cursor, ORGANIZATION_ID, CustomerOperation.READ)
+
+
 # No new way around the gate
 
 
@@ -367,8 +493,16 @@ def test_every_service_that_uses_person_data_is_gated():
             checked = checked + 1
             if (path.stem, node.name) in EXEMPT_FUNCTIONS:
                 continue
-            if "require_business_profile" not in names:
-                ungated.append((path.stem, node.name))
+            if "require_business_profile" in names:
+                continue
+            if (
+                path.stem == "visits"
+                and node.name == "_authorize_alias_visit_client"
+                and names & repository_names == {"select_visit_client_state"}
+                and "require_alias_profile" in names
+            ):
+                continue
+            ungated.append((path.stem, node.name))
 
     assert checked > 10
     assert ungated == []

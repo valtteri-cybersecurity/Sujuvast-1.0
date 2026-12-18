@@ -16,6 +16,7 @@ belong to the database line), so every stored customer row is a business row.
 
 from carelog.profiles.definitions import ProfileDefinition
 from carelog.database.postgres_connection import get_postgres_connection
+from carelog.database.repositories.profile_grants import lock_profile_guard
 from carelog.database.repositories.profile_grants import load_profile_policy
 from carelog.profiles.errors import ProfileDeniedError
 from carelog.profiles.policies import OrganizationProfilePolicy
@@ -23,6 +24,7 @@ from carelog.profiles.profile_types import CustomerOperation
 from carelog.profiles.profile_types import ProfileType
 from carelog.profiles.resolver import ProfileResolver
 from carelog.services.exceptions import CustomerProfileRefusedError
+from carelog.services.profile_runtime import build_available_alias_profile_resolver
 from carelog.services.profile_runtime import build_profile_resolver
 
 # The only customer rows of the current schema are business rows, so every
@@ -106,6 +108,36 @@ def require_business_profile(
         organization_id,
         operation,
     )
+
+
+def require_alias_profile(
+    cursor: object,
+    organization_id: int,
+    operation: CustomerOperation,
+    return_definition: bool = False,
+    resolver: ProfileResolver | None = None,
+) -> ProfileDefinition | None:
+    """Refuse the operation unless Alias is granted in this transaction.
+
+    The guard lock and grant read use the caller's cursor. This keeps a write
+    decision serialized with an operator revocation and prevents a missing
+    guard from being treated as an available profile.
+    """
+    if resolver is None:
+        resolver = build_available_alias_profile_resolver()
+    if not lock_profile_guard(cursor, organization_id):
+        raise CustomerProfileRefusedError(PROFILE_REFUSED_ERROR)
+    organization_policy = load_profile_policy(cursor, organization_id)
+    definition = resolve_profile(
+        resolver,
+        organization_policy,
+        ProfileType.ALIAS,
+        organization_id,
+        operation,
+    )
+    if return_definition:
+        return definition
+    return None
 
 
 def require_plaintext_free_text(organization_id: int) -> None:

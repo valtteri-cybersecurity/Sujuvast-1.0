@@ -174,18 +174,24 @@ def v024_database(postgres_cursor, connect_to_test_postgres):
     admin_connection.close()
 
 
-def test_f_r04_is_version_25_and_profile_stays_unregistered():
+def test_f_r04_is_version_25_and_profile_is_version_26():
     versions = []
     upgrades = []
     for version, table, upgrade in postgres_migrate.MIGRATIONS:
         versions.append(version)
         upgrades.append(upgrade)
 
-    assert max(versions) == 28
-    assert versions[-2:] == [25, 28]
-    assert upgrades[-2:] == [v025.upgrade, v028.upgrade]
-    assert 27 not in versions
-    assert 26 not in versions
+    assert max(versions) == 29
+    assert versions[-5:] == [25, 26, 27, 28, 29]
+    assert upgrades[-5:] == [
+        v025.upgrade,
+        postgres_migrate.v026_customer_profile_type.upgrade,
+        postgres_migrate.profile_grants_candidate.upgrade,
+        v028.upgrade,
+        postgres_migrate.v029_profile_grant_guard.upgrade,
+    ]
+    assert 27 in versions
+    assert 26 in versions
     assert postgres_migrate.ACTIVATION_VERIFIER_VERSION == 25
 
 
@@ -193,10 +199,22 @@ def test_a_fresh_installation_has_the_objects_inert(migrated_cursor):
     cursor = migrated_cursor
 
     assert bindings_exist(cursor)
-    assert count_definer_functions(cursor) == len(postgres_permissions.DEFINER_FUNCTIONS)
-    assert count_definer_functions(cursor) == 12
+    assert count_definer_functions(cursor) == len(postgres_permissions.PROFILE_GRANT_GUARD_FUNCTIONS)
+    assert count_definer_functions(cursor) == 13
     # The owner of the tables owns every function, nobody else may execute
     postgres_migrate.validate_definer_functions(cursor)
+
+
+def test_v029_validator_refuses_a_missing_profile_guard(migrated_cursor):
+    cursor = migrated_cursor
+    cursor.execute(
+        "DROP FUNCTION carelog_definer.lock_organization_profile_guards(bigint)"
+    )
+    with pytest.raises(
+        RuntimeError,
+        match="Missing definer function: lock_organization_profile_guards",
+    ):
+        postgres_migrate.validate_definer_functions(cursor)
 
 
 def test_the_check_of_a_v024_history_still_expects_only_the_three_functions(
@@ -314,13 +332,19 @@ def test_the_upgrade_of_an_installation_closes_f_03_and_f_05(v024_database, monk
         assert not can_execute(cursor, activation, function)
     # The exact registered checks of install.sh accept the result
     postgres_permissions.check_definer_permissions(
-        cursor, definer_role, owner, (activation, verifier)
+        cursor,
+        definer_role,
+        owner,
+        (activation, verifier),
+        version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
     )
     postgres_permissions.check_runtime_permissions(
-        cursor, activation, "activation", definer_role=definer_role
+        cursor, activation, "activation", definer_role=definer_role,
+        definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
     )
     postgres_permissions.check_runtime_permissions(
-        cursor, verifier, "activation_verifier", definer_role=definer_role
+        cursor, verifier, "activation_verifier", definer_role=definer_role,
+        definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
     )
 
     # A second run of install.sh changes nothing (idempotent)
@@ -331,10 +355,15 @@ def test_the_upgrade_of_an_installation_closes_f_03_and_f_05(v024_database, monk
     )
     cursor.connection.commit()
     postgres_permissions.check_definer_permissions(
-        cursor, definer_role, owner, (activation, verifier)
+        cursor,
+        definer_role,
+        owner,
+        (activation, verifier),
+        version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
     )
     postgres_permissions.check_runtime_permissions(
-        cursor, activation, "activation", definer_role=definer_role
+        cursor, activation, "activation", definer_role=definer_role,
+        definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION
     )
 
 
@@ -361,7 +390,11 @@ def test_the_registered_check_refuses_a_legacy_grant_left_on_the_activation_logi
     # Refused exactly for the legacy EXECUTE grant
     with pytest.raises(RuntimeError) as raised:
         postgres_permissions.check_runtime_permissions(
-            cursor, activation, "activation", definer_role=definer_role
+            cursor,
+            activation,
+            "activation",
+            definer_role=definer_role,
+            definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
         )
     assert str(raised.value) == LEGACY_ACCEPTANCE_ERROR
     cursor.connection.rollback()
@@ -400,14 +433,22 @@ def test_an_inheriting_verifier_gets_no_grant_and_is_refused_by_the_registered_c
 
     with pytest.raises(RuntimeError) as raised:
         postgres_permissions.check_runtime_permissions(
-            cursor, verifier, "activation_verifier", definer_role=definer_role
+            cursor,
+            verifier,
+            "activation_verifier",
+            definer_role=definer_role,
+            definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
         )
     assert str(raised.value) == NOINHERIT_ERROR
 
     # Only the verifier must be NOINHERIT: the inheriting activation login
     # passes the same registered check
     postgres_permissions.check_runtime_permissions(
-        cursor, activation, "activation", definer_role=definer_role
+        cursor,
+        activation,
+        "activation",
+        definer_role=definer_role,
+        definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
     )
     cursor.connection.rollback()
 
@@ -428,7 +469,11 @@ def test_the_registered_check_refuses_a_verifier_that_was_made_inheriting(
     cursor.connection.commit()
     assert role_inherits(cursor, verifier) is False
     postgres_permissions.check_runtime_permissions(
-        cursor, verifier, "activation_verifier", definer_role=definer_role
+        cursor,
+        verifier,
+        "activation_verifier",
+        definer_role=definer_role,
+        definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
     )
 
     cursor.execute(sql.SQL("ALTER ROLE {} INHERIT").format(sql.Identifier(verifier)))
@@ -436,7 +481,11 @@ def test_the_registered_check_refuses_a_verifier_that_was_made_inheriting(
 
     with pytest.raises(RuntimeError) as raised:
         postgres_permissions.check_runtime_permissions(
-            cursor, verifier, "activation_verifier", definer_role=definer_role
+            cursor,
+            verifier,
+            "activation_verifier",
+            definer_role=definer_role,
+            definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
         )
     assert str(raised.value) == NOINHERIT_ERROR
 
@@ -452,7 +501,11 @@ def test_the_registered_check_refuses_a_verifier_that_was_made_inheriting(
 
     cursor.execute(sql.SQL("ALTER ROLE {} NOINHERIT").format(sql.Identifier(verifier)))
     postgres_permissions.check_runtime_permissions(
-        cursor, verifier, "activation_verifier", definer_role=definer_role
+        cursor,
+        verifier,
+        "activation_verifier",
+        definer_role=definer_role,
+        definer_version=postgres_migrate.DOCUMENTED_INVITATIONS_VERSION,
     )
     cursor.connection.rollback()
 

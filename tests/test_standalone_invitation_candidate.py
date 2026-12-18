@@ -13,8 +13,9 @@ def test_the_standalone_candidate_is_not_registered():
         upgrades.append(upgrade)
 
     assert standalone_invitation_candidate.upgrade not in upgrades
-    assert postgres_migrate.MIGRATIONS[-1][0] == 28
-    assert upgrades[-1].__module__.endswith(".v028_documented_invitations")
+    assert postgres_migrate.MIGRATIONS[-1][0] == 29
+    assert upgrades[-2].__module__.endswith(".v028_documented_invitations")
+    assert upgrades[-1].__module__.endswith(".v029_profile_grant_guard")
 
 
 def test_the_candidate_expands_the_invitation_and_permission_checks():

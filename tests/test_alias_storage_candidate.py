@@ -15,7 +15,6 @@ from carelog.database import postgres_migrate
 from carelog.database import profile_alias_permissions_candidate
 from carelog.database.postgres_migrations import alias_storage_candidate
 from carelog.database.postgres_migrations import profile_grants_candidate
-from carelog.database.postgres_migrations import v026_customer_profile_type
 from carelog.database.repositories.insert_client import (
     insert_client as repository_insert_client,
 )
@@ -56,10 +55,8 @@ class AliasDatabase:
 @pytest.fixture
 def alias_database(migrated_cursor, connect_to_test_postgres, monkeypatch, runtime_roles):
     cursor = migrated_cursor
-    v026_customer_profile_type.upgrade(cursor)
     alias_storage_candidate.upgrade(cursor)
     alias_storage_candidate.validate(cursor)
-    profile_grants_candidate.upgrade(cursor)
     profile_grants_candidate.validate(cursor)
 
     users = insert_test_users(cursor)
@@ -112,6 +109,60 @@ def test_the_registered_schema_has_no_alias_columns(migrated_cursor):
         "WHERE table_name = 'clients' AND column_name = 'alias_lookup_digest'"
     )
     assert migrated_cursor.fetchall() == []
+
+
+def profile_grant_schema(migrated_cursor):
+    profile_grants_candidate.validate(migrated_cursor)
+    return migrated_cursor
+
+
+def test_profile_grant_validator_rejects_missing_column(migrated_cursor):
+    cursor = profile_grant_schema(migrated_cursor)
+    cursor.execute(
+        "ALTER TABLE organization_profile_grants "
+        "DROP COLUMN generation CASCADE"
+    )
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_schema(cursor, set(range(1, 30)))
+
+
+def test_profile_grant_validator_rejects_extra_column(migrated_cursor):
+    cursor = profile_grant_schema(migrated_cursor)
+    cursor.execute(
+        "ALTER TABLE organization_profile_grants "
+        "ADD COLUMN unexpected_profile_grant_value TEXT"
+    )
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_schema(cursor, set(range(1, 30)))
+
+
+def test_profile_grant_validator_rejects_changed_column_definition(migrated_cursor):
+    cursor = profile_grant_schema(migrated_cursor)
+    cursor.execute(
+        "ALTER TABLE organization_profile_grants "
+        "ALTER COLUMN operator_reference TYPE VARCHAR(63)"
+    )
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_schema(cursor, set(range(1, 30)))
+
+
+def test_profile_grant_validator_rejects_same_named_wrong_check(migrated_cursor):
+    cursor = profile_grant_schema(migrated_cursor)
+    cursor.execute(
+        "ALTER TABLE organization_profile_grants "
+        "DROP CONSTRAINT chk_organization_profile_generation"
+    )
+    cursor.execute(
+        "ALTER TABLE organization_profile_grants "
+        "ADD CONSTRAINT chk_organization_profile_generation "
+        "CHECK (generation >= 0)"
+    )
+
+    with pytest.raises(RuntimeError):
+        postgres_migrate.validate_schema(cursor, set(range(1, 30)))
 
 
 # Uniqueness through the service and the store

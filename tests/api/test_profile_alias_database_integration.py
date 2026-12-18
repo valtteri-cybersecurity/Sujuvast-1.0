@@ -11,7 +11,6 @@ from carelog.api.main import app
 from carelog.database import profile_alias_permissions_candidate
 from carelog.database.postgres_migrations import alias_storage_candidate
 from carelog.database.postgres_migrations import profile_grants_candidate
-from carelog.database.postgres_migrations import v026_customer_profile_type
 from carelog.security import envelope
 from carelog.security.operator_commands import OperatorCommands
 from carelog.services import alias_clients
@@ -32,9 +31,7 @@ def test_real_alias_api_with_operator_grants_and_encrypted_storage(
     monkeypatch.setattr(envelope, "ORGANIZATION_SEALING_ENABLED", True)
 
     cursor = migrated_cursor
-    v026_customer_profile_type.upgrade(cursor)
     alias_storage_candidate.upgrade(cursor)
-    profile_grants_candidate.upgrade(cursor)
     alias_storage_candidate.validate(cursor)
     profile_grants_candidate.validate(cursor)
 

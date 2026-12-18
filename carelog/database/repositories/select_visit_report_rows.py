@@ -11,7 +11,8 @@ def select_visit_report_rows(
     start_date: date,
     end_date: date,
     owner_user_id: int | None = None,
-    summary_only: bool = False
+    summary_only: bool = False,
+    with_client_names: bool = True,
 ) -> list[dict]:
 
     # One aggregated row for every worker, service and client that has
@@ -89,13 +90,24 @@ def select_visit_report_rows(
             ), 0) AS value_duration_minutes,
     """
     if not summary_only:
+        client_name_column = "            NULL::text AS client_name,\n"
+        client_group_columns = "v.client_id, c.archived_at"
+
+        if with_client_names:
+            client_name_column = (
+                "            c.first_name || ' ' || c.last_name AS client_name,\n"
+            )
+            client_group_columns = (
+                "v.client_id, c.first_name, c.last_name, c.archived_at"
+            )
+
         sql += """
             v.user_id,
             u.display_name AS worker_name,
             v.service_id,
             s.name AS service_name,
             v.client_id,
-            c.first_name || ' ' || c.last_name AS client_name,
+        """ + client_name_column + """
             c.archived_at IS NOT NULL AS client_archived,
         """
     sql += """
@@ -156,7 +168,7 @@ def select_visit_report_rows(
             WHERE v.in_period OR v.partial_week
             GROUP BY
                 v.user_id, u.display_name, v.service_id, s.name,
-                v.client_id, c.first_name, c.last_name, c.archived_at
+                """ + client_group_columns + """
             ORDER BY v.user_id, v.service_id, v.client_id
         """
 

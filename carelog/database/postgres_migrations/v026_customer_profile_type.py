@@ -1,11 +1,13 @@
 # PROFILE-02: the customer profile type of a client row.
 #
-# NOT REGISTERED. This is a migration proposal. postgres_migrate.py does not
-# run it. Version 25 is F-R04 of SEC-V1-04 (numbering option B), so this file
-# is version 26 and can be registered only on top of v023, v024 and v025.
-# Registration also needs the column in the validator's expected columns and
-# the CHECK in its expected constraints, or validation fails. Never apply
-# this file by hand to a real database.
+# REGISTERED as PostgreSQL migration v026.
+# The migration runner applies it after v025.
+# Schema validation checks the column and its CHECK constraint.
+# Never apply this migration manually to a real database.
+#
+# Legacy histories containing v028 without v026 and v027
+# are intentionally rejected. Sujuvast 1.0 requires a fresh
+# database for this legacy development history.
 #
 # Only the person profile (the current name model) may be stored. The CHECK
 # refuses alias rows and every unknown value, and NOT NULL refuses a missing

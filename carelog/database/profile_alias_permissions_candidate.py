@@ -6,8 +6,8 @@ permission matrices must be updated with the final migration registration.
 
 from psycopg import sql
 
-from carelog.database.dsql_functions import GUARD
-from carelog.database.postgres_migrations.v024_activation_functions import build_create_function
+from carelog.database import postgres_migrate
+from carelog.database import profile_grant_permissions_candidate
 
 
 APP_COLUMNS = {
@@ -61,18 +61,13 @@ def _grant_columns(cursor, role: str, table: str, privilege: str, columns: tuple
 def apply(cursor, app_role: str, operator_role: str):
     if app_role == operator_role:
         raise ValueError("Profile roles must be separate")
-    # PostgreSQL requires UPDATE for FOR UPDATE. Expose only the fixed
-    # fence operation. No session may see the initial PUBLIC grant.
-    with cursor.connection.transaction():
-        name, parameters, signature, result, body = GUARD
-        cursor.execute(build_create_function(name, parameters, result, body))
-        cursor.execute(
-            "REVOKE ALL ON FUNCTION carelog_definer.lock_organization_profile_guards(bigint) FROM PUBLIC"
-        )
-        cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA carelog_definer TO {}").format(sql.Identifier(app_role)))
-        cursor.execute(sql.SQL(
-            "GRANT EXECUTE ON FUNCTION carelog_definer.lock_organization_profile_guards(bigint) TO {}"
-        ).format(sql.Identifier(app_role)))
+    # v029 installs and validates the inert guard. This helper only applies
+    # the candidate table grants and never creates or activates that function.
+    profile_grant_permissions_candidate.validate_guard_function(
+        cursor,
+        app_role,
+        postgres_migrate.get_table_owner_name(cursor),
+    )
     for table in APP_COLUMNS:
         cursor.execute(
             sql.SQL("REVOKE ALL ON TABLE {} FROM {} ").format(
