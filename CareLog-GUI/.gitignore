@@ -1,0 +1,14 @@
+node_modules/
+.npm-cache/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+blob-report/
+.vite/
+.eslintcache
+*.log
+.env
+.env.*
+.npmrc

@@ -8,6 +8,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 PG_DB_NAME="carelog"
 DB_USER="carelog_app"
 MIGRATION_USER="carelog_migrator"
+RUNTIME_ROLE_PREFIX="carelog_"
 PYTHON=".venv/bin/python"
 
 fail() {
@@ -17,7 +18,27 @@ fail() {
 
 # The PostgreSQL server, the carelog database and the carelog_app and
 # carelog_migrator accounts are created by the administrator beforehand,
-# for example in a Docker container. See README.md.
+# for example in a Docker container. See README.md. The optional runtime
+# capability accounts (carelog_auth, carelog_auth_state, carelog_credential,
+# carelog_identity, carelog_mfa, carelog_activation,
+# carelog_activation_verifier, carelog_recovery, carelog_operator and the
+# maintenance and rate-limit accounts) are also created by the administrator;
+# this script only sets their privileges. carelog_activation_verifier must
+# be created LOGIN NOINHERIT (F-R04): the check stops on an inheriting
+# verifier, and this script never changes a role attribute. The other
+# accounts may keep the default INHERIT. The activation and verifier
+# accounts need the NOLOGIN role carelog_activation_definer (the owner of the
+# definer functions of migrations v024 and v025, a role of which
+# carelog_migrator is a member WITH INHERIT TRUE, SET TRUE), the schema
+# carelog_definer owned by carelog_migrator, and the role settings
+# log_parameter_max_length = 0 and log_parameter_max_length_on_error = 0,
+# and exactly these: any other persistent setting of the account (in any
+# database) stops the check (SEC-V1-04D-R3). The administrator also revokes
+# the large object functions from PUBLIC in the carelog database (the
+# statement LARGE_OBJECT_ADMIN_STEP of postgres_permissions.py), and the
+# server must have max_prepared_transactions = 0 (SEC-V1-04D-R4); the checks
+# stop otherwise. The administrator creates them; this script never creates
+# a role, never resets a setting and never changes a function privilege.
 
 check_system_postgres() {
     # This installer is for development only. Production settings come from
@@ -112,19 +133,75 @@ run_postgres_migrations() {
 
     # The migration account owns the tables. After the migrations it
     # resets the privileges of carelog_app and checks that nothing extra
-    # remains.
+    # remains. Then it resets and checks the privileges of every runtime
+    # capability account (carelog_<capability>, for example carelog_auth)
+    # that the administrator has created. A missing account is skipped:
+    # nothing is created here. Resetting removes privileges that a newer
+    # migration took away from a capability. The definer role (owner of the
+    # definer functions) is set up before the capability accounts, because
+    # EXECUTE is granted only on functions that it owns. A capability
+    # account that executes definer functions stops the script if the
+    # definer role is missing.
     echo "Running PostgreSQL migrations with the migration account..."
     printf '%s\n' "$migration_password" | "$PYTHON" -c '
 import sys
 
+from carelog.database.postgres_connection import get_postgres_connection
 from carelog.database.postgres_migrate import run_postgres_migrations
+from carelog.database.postgres_permissions import DEFINER_ROLE
+from carelog.database.postgres_permissions import MIGRATION_USER
+from carelog.database.postgres_permissions import RUNTIME_CAPABILITIES
+from carelog.database.postgres_permissions import RUNTIME_FUNCTIONS
 from carelog.database.postgres_permissions import apply_app_permissions
+from carelog.database.postgres_permissions import apply_definer_permissions
+from carelog.database.postgres_permissions import apply_runtime_permissions
 
 app_user = sys.argv[1]
+role_prefix = sys.argv[2]
 password = sys.stdin.readline().rstrip("\n")
 run_postgres_migrations(password=password)
 apply_app_permissions(app_user, password=password)
-' "$DB_USER"
+
+capabilities = sorted(RUNTIME_CAPABILITIES)
+existing_roles = []
+definer_exists = False
+connection = get_postgres_connection(user=MIGRATION_USER, password=password)
+try:
+    cursor = connection.cursor()
+    cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (DEFINER_ROLE,))
+    if cursor.fetchone() is not None:
+        definer_exists = True
+    for capability in capabilities:
+        role_user = role_prefix + capability
+        cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role_user,))
+        if cursor.fetchone() is not None:
+            existing_roles.append((capability, role_user))
+        else:
+            print("Skipped runtime account " + role_user + ": it does not exist")
+    cursor.close()
+finally:
+    connection.close()
+
+executors = []
+for capability, role_user in existing_roles:
+    if role_user == app_user or role_user == MIGRATION_USER:
+        raise SystemExit("A runtime account cannot be the application or migration account")
+    if capability in RUNTIME_FUNCTIONS:
+        if not definer_exists:
+            raise SystemExit(
+                "Runtime account " + role_user + " needs the role " + DEFINER_ROLE
+                + ". An administrator must create it first"
+            )
+        executors.append(role_user)
+
+if definer_exists:
+    apply_definer_permissions(DEFINER_ROLE, allowed_executors=tuple(executors), password=password)
+    print("Definer role " + DEFINER_ROLE + " checked")
+
+for capability, role_user in existing_roles:
+    apply_runtime_permissions(role_user, capability, password=password)
+    print("Runtime account " + role_user + " checked for capability " + capability)
+' "$DB_USER" "$RUNTIME_ROLE_PREFIX"
     unset migration_password
 }
 

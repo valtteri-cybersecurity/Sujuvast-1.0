@@ -1,0 +1,43 @@
+name: Cloud checks
+
+# Local infrastructure checks only (D1). This workflow never receives AWS
+# credentials, never requests an OIDC token and never deploys anything.
+on:
+  # No path filter, so the job can be a required check of every pull request.
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+      - development
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  infra:
+    name: Infrastructure policy and gate checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the YAML parser
+        run: |
+          python3 -m venv "$RUNNER_TEMP/checks"
+          "$RUNNER_TEMP/checks/bin/python" -m pip install --require-hashes --only-binary=:all: -r infra/checks/requirements-checks.txt
+
+      - name: Self-tests of the checks
+        run: '"$RUNNER_TEMP/checks/bin/python" -I infra/checks/infra_checks_selftest.py'
+
+      - name: IAM, environment, workflow, secret and deploy gate checks
+        run: '"$RUNNER_TEMP/checks/bin/python" -I infra/checks/infra_checks.py'
+
+      - name: Cost model runs
+        run: '"$RUNNER_TEMP/checks/bin/python" -I infra/cost/cost_model.py'

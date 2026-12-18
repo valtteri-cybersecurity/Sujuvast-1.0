@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -8,6 +9,7 @@ import pytest
 
 from fastapi import status
 
+from carelog.api.auth_errors import SecurityRuntimeUnavailableError
 from carelog.api.dependencies import get_current_access
 from carelog.api.main import app
 from carelog.api.security_runtime import RUNTIME_ATTRIBUTE
@@ -24,12 +26,17 @@ from carelog.security.session_policy import DEVELOPMENT_POLICY
 from carelog.security.session_service import REASON_NOT_FOUND
 from carelog.security.session_service import REASON_VALID
 from carelog.security.session_service import SessionUnavailableError
+from carelog.security.tokens import generate_token
+from carelog.security.tokens import hash_token
 from tests.security.test_rate_limiter_unit import FakeStore
 
 CLIENTS_URL = "/api/v1/clients"
-SESSION_COOKIE = "__Host-carelog_session=" + "A" * 43
 USER_ID = 5
 ORGANIZATION_ID = 3
+# The raw session token of the context; the context holds only its digest.
+SESSION_TOKEN = generate_token()
+# The cookie of the same session that make_context describes
+SESSION_COOKIE = "__Host-carelog_session=" + SESSION_TOKEN
 
 
 def unused_connect():
@@ -63,10 +70,56 @@ def make_runtime():
     )
 
 
+@pytest.mark.parametrize("mode", ("production", "staging", "invalid", None))
+def test_legacy_activation_runtime_requires_a_local_mode(monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv("CARELOG_ENV", raising=False)
+    else:
+        monkeypatch.setenv("CARELOG_ENV", mode)
+
+    runtime = make_runtime()
+
+    with pytest.raises(SecurityRuntimeUnavailableError):
+        replace(runtime, activation_connect=unused_connect)
+
+
+@pytest.mark.parametrize("mode", ("development", "test"))
+def test_legacy_activation_runtime_accepts_local_mode(monkeypatch, mode):
+    monkeypatch.setenv("CARELOG_ENV", mode)
+
+    runtime = replace(make_runtime(), activation_connect=unused_connect)
+
+    assert runtime.activation_connect is unused_connect
+
+
+@pytest.mark.parametrize("mode", ("production", "staging", "invalid", None))
+def test_activation_verifier_runtime_requires_a_local_mode(monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv("CARELOG_ENV", raising=False)
+    else:
+        monkeypatch.setenv("CARELOG_ENV", mode)
+
+    with pytest.raises(SecurityRuntimeUnavailableError):
+        replace(make_runtime(), activation_verifier_connect=unused_connect)
+
+
+@pytest.mark.parametrize("mode", ("development", "test"))
+def test_activation_verifier_runtime_refuses_the_activation_connector(monkeypatch, mode):
+    monkeypatch.setenv("CARELOG_ENV", mode)
+
+    with pytest.raises(SecurityRuntimeUnavailableError):
+        replace(
+            make_runtime(),
+            activation_connect=unused_connect,
+            activation_verifier_connect=unused_connect,
+        )
+
+
 def make_context():
     now = datetime.now(timezone.utc)
+    digest = hash_token(SESSION_TOKEN, purpose="session")
     return SecurityContext(
-        _CONTEXT_KEY, USER_ID, 1, 1, "aal2", now, now + timedelta(hours=1)
+        _CONTEXT_KEY, USER_ID, 1, 1, "aal2", now, now + timedelta(hours=1), digest
     )
 
 
@@ -141,7 +194,7 @@ def test_access_is_built_from_the_session_and_the_header(
     assert seen_access[0].organization_id == ORGANIZATION_ID
     assert type(seen_access[0].principal) is SecurityContext
     # The token of the cookie and the policy minimum reach the service
-    assert valid_session == [("A" * 43, "aal2")]
+    assert valid_session == [(SESSION_TOKEN, "aal2")]
 
 
 def test_request_without_a_cookie_is_unauthenticated(api_client, runtime, seen_access):

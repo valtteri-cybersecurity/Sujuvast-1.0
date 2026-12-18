@@ -18,9 +18,11 @@ from carelog.security.key_lifecycle import KEY_STATE_QUARANTINED
 
 BUSINESS = km.KEY_PURPOSE_BUSINESS_FIELD
 MFA = km.KEY_PURPOSE_AUTHENTICATOR_SEED
+RECOVERY = km.KEY_PURPOSE_RECOVERY_CODE_DIGEST
 PROVIDER_ID = "fake-kms"
 KEK_ID = "retire-kek"
 MFA_KEK_ID = "retire-mfa-kek"
+RECOVERY_KEK_ID = "retire-recovery-kek"
 OTHER_KEK_ID = "retire-other-kek"
 PROFILE = "kms-context-v1"
 ENVIRONMENT = "production"
@@ -62,15 +64,25 @@ def registry_with_target(target_state):
     mfa_entry = make_entry(
         kek_id=MFA_KEK_ID, key_purpose=MFA, key_state=KEY_STATE_ACTIVE
     )
+    recovery_entry = make_entry(
+        kek_id=RECOVERY_KEK_ID, key_purpose=RECOVERY, key_state=KEY_STATE_ACTIVE
+    )
+    alias_entry = make_entry(
+        kek_id="retire-alias-kek",
+        key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+        key_state=KEY_STATE_ACTIVE,
+    )
     if target_state == KEY_STATE_ACTIVE:
         target = make_entry(kek_version=ACTIVE_VERSION, key_state=KEY_STATE_ACTIVE)
-        entries = [target, mfa_entry]
+        entries = [target, mfa_entry, recovery_entry, alias_entry]
     else:
         target = make_entry(key_state=target_state)
         entries = [
             make_entry(kek_version=ACTIVE_VERSION, key_state=KEY_STATE_ACTIVE),
             target,
             mfa_entry,
+            recovery_entry,
+            alias_entry,
         ]
     return kr.KeyRegistry(environment="production", entries=entries), target
 

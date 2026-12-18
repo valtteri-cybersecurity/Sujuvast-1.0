@@ -1,3 +1,4 @@
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -9,20 +10,31 @@ from carelog.database.repositories.cancel_visit import cancel_visit_record
 from carelog.database.repositories.complete_visit import complete_visit_record
 from carelog.database.repositories.insert_visit import insert_visit
 from carelog.database.repositories.insert_visit_note import insert_visit_note
-from carelog.database.repositories.select_client import select_client
-from carelog.database.repositories.select_client_visits import select_client_visits
+from carelog.database.repositories.select_client_visits import (
+    VISIT_SORT_DIRECTIONS,
+    select_client_visits,
+    select_visit_summaries,
+)
 from carelog.database.repositories.select_planned_visits import select_planned_visits
 from carelog.database.repositories.select_service import select_service
 from carelog.database.repositories.select_visit import select_visit
+from carelog.database.repositories.select_visit_client_state import (
+    select_visit_client_state,
+)
 from carelog.database.repositories.select_week_visits import select_week_visits
 from carelog.database.repositories.update_visit_worker import update_visit_worker_record
 from carelog.database.repositories.update_visit import (
     ALLOWED_FIELDS,
     update_visit_record,
 )
+from carelog.profiles.profile_types import CustomerOperation, ProfileType
+from carelog.services.profile_gate import require_business_profile
+from carelog.services.profile_gate import require_alias_profile
+from carelog.services.profile_gate import require_plaintext_free_text
 from carelog.services.exceptions import (
     AdminRequiredError,
     ClientNotFoundError,
+    CustomerProfileRefusedError,
     InactiveUserError,
     InputValidationError,
     InvalidTargetUserError,
@@ -33,6 +45,7 @@ from carelog.services.exceptions import (
 from carelog.services.price_validation import validate_price
 from carelog.services.trips import validate_distance_km
 from carelog.services.text_validation import reject_null_character
+from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
 from carelog.services.user_validation import (
     get_owner_filter,
@@ -53,10 +66,72 @@ MAX_INT_VALUE = 2147483647
 # The statuses of the visits table (CHECK constraint chk_visits_status)
 VISIT_STATUSES = ("planned", "completed", "cancelled")
 
+MAX_SEARCH_DAYS = 366
+MAX_SEARCH_LIMIT = 100
+MAX_SEARCH_OFFSET = 10_000
+DEFAULT_SEARCH_LIMIT = 50
+
 # The foreign keys of visits.service_id: to services.id, and the one that
 # keeps the visit in the organization of its service. A service of another
 # organization violates the second one and looks like a missing service.
 VISIT_SERVICE_CONSTRAINTS = ("visits_service_id_fkey", "fk_visits_organization_service")
+
+
+def select_client(
+    cursor,
+    organization_id: int,
+    client_id: int,
+    for_update: bool = False,
+) -> dict | None:
+    """Read only the client state required for visit creation."""
+    sql = """
+        SELECT archived_at
+        FROM clients
+        WHERE id = %s AND organization_id = %s
+    """
+
+    if for_update:
+        sql += " FOR UPDATE"
+
+    cursor.execute(sql, (client_id, organization_id))
+    row = cursor.fetchone()
+
+    if row is None:
+        return None
+
+    return {"archived_at": row[0]}
+
+
+def _authorize_alias_visit_client(
+    cursor,
+    organization_id: int,
+    client_id: int,
+) -> dict:
+    """Authorize one Alias client for a visit operation.
+
+    The caller owns the transaction. The profile guard is checked with the
+    same cursor as the organization-scoped, locked client read, so neither
+    authorization decision can outlive this transaction.
+    """
+    require_alias_profile(cursor, organization_id, CustomerOperation.UPDATE)
+
+    client = select_visit_client_state(
+        cursor,
+        organization_id,
+        client_id,
+        for_update=True,
+    )
+
+    if client is None:
+        raise ClientNotFoundError("Client not found")
+
+    if client["profile_type"] is not ProfileType.ALIAS:
+        raise CustomerProfileRefusedError("Customer profile is not available")
+
+    if client["archived_at"] is not None:
+        raise InputValidationError("Cannot use an archived client for a visit")
+
+    return client
 
 
 def validate_duration_minutes(duration_minutes: int | None) -> int | None:
@@ -331,16 +406,17 @@ def add_planned_visit(
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         # The users are checked first, then the client row is locked, in
         # the same order in every visit function.
         actor = authorize_write(cursor, access)
+        if description is not None or note is not None:
+            require_plaintext_free_text(actor["organization_id"])
         worker_id = resolve_owner_id(cursor, actor, user_id)
 
         # New visits are not allowed for missing or archived clients.
@@ -363,11 +439,13 @@ def add_planned_visit(
         # rate, the current default rate of the service is copied, so a
         # later change of the service does not change this visit. A
         # missing service is rejected by the foreign key below.
-        if price is None:
+        # A local name: the rate read in one attempt is never used by the next.
+        visit_price = price
+        if visit_price is None:
             service = select_service(cursor, actor["organization_id"], service_id)
 
             if service is not None:
-                price = service["default_hourly_rate"]
+                visit_price = service["default_hourly_rate"]
 
         try:
             visit_id = insert_visit(
@@ -384,7 +462,7 @@ def add_planned_visit(
                 planned_at,
                 planned_duration_minutes,
                 description,
-                price=price
+                price=visit_price
             )
         except ForeignKeyViolation as error:
             # Only a missing service is translated. Every other database
@@ -405,21 +483,9 @@ def add_planned_visit(
                 note
             )
 
-        connection.commit()
-
         return visit_id
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 def add_completed_visit(
@@ -480,14 +546,15 @@ def add_completed_visit(
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         actor = authorize_write(cursor, access)
+        if description is not None or note is not None:
+            require_plaintext_free_text(actor["organization_id"])
         worker_id = resolve_owner_id(cursor, actor, user_id)
 
         # New visits are not allowed for missing or archived clients.
@@ -508,11 +575,13 @@ def add_completed_visit(
 
         # Without a given hourly rate, the current default rate of the
         # service is copied to the visit, as in add_planned_visit().
-        if price is None:
+        # A local name: the rate read in one attempt is never used by the next.
+        visit_price = price
+        if visit_price is None:
             service = select_service(cursor, actor["organization_id"], service_id)
 
             if service is not None:
-                price = service["default_hourly_rate"]
+                visit_price = service["default_hourly_rate"]
 
         # Planning fields stay NULL. Priority only matters for planning,
         # so the normal priority is stored.
@@ -532,7 +601,7 @@ def add_completed_visit(
                 ended_at=ended_at,
                 duration_minutes=duration_minutes,
                 distance_km=distance_km,
-                price=price
+                price=visit_price
             )
         except ForeignKeyViolation as error:
             # Only a missing service is translated. Every other database
@@ -552,21 +621,9 @@ def add_completed_visit(
                 note
             )
 
-        connection.commit()
-
         return visit_id
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 def get_visit(access, visit_id: int) -> dict | None:
@@ -617,13 +674,95 @@ def get_visit(access, visit_id: int) -> dict | None:
             connection.close()
 
 
+def _validate_visit_filters(
+    status: str | None, start_date: date | None, end_date: date | None,
+) -> None:
+    # A datetime is also a date in Python, so type() is used to reject it.
+
+    if status is not None and status not in VISIT_STATUSES:
+        raise InputValidationError("Invalid visit status")
+
+    if start_date is not None and type(start_date) is not date:
+        raise InputValidationError("Start date must be a date")
+
+    if end_date is not None and type(end_date) is not date:
+        raise InputValidationError("End date must be a date")
+
+    if start_date is not None and end_date is not None:
+        if start_date > end_date:
+            raise InputValidationError("Start date cannot be after end date")
+
+
+def _search_dates(start_date: date | None, end_date: date | None) -> tuple[date, date]:
+    if start_date is None and end_date is None:
+        today = datetime.now(LOCAL_TIMEZONE).date()
+        last_day = monthrange(today.year, today.month)[1]
+        return today.replace(day=1), today.replace(day=last_day)
+
+    # One supplied boundary selects 31 inclusive days, within the date domain.
+    if start_date is None:
+        start_date = date.fromordinal(max(date.min.toordinal(), end_date.toordinal() - 30))
+    if end_date is None:
+        end_date = date.fromordinal(min(date.max.toordinal(), start_date.toordinal() + 30))
+    if (end_date - start_date).days >= MAX_SEARCH_DAYS:
+        raise InputValidationError("Visit search period is too long")
+    return start_date, end_date
+
+
+def search_visits(
+    access, *, client_id: int | None = None, service_id: int | None = None, status: str | None = None,
+    start_date: date | None = None, end_date: date | None = None,
+    sort: str = "newest", limit: int = DEFAULT_SEARCH_LIMIT, offset: int = 0,
+) -> list[dict]:
+    validate_access(access)
+    if client_id is not None:
+        if type(client_id) is not int or not 1 <= client_id <= MAX_INT_VALUE:
+            raise InputValidationError("Invalid client ID")
+    if service_id is not None:
+        if type(service_id) is not int or not 1 <= service_id <= MAX_INT_VALUE:
+            raise InputValidationError("Invalid service ID")
+    _validate_visit_filters(status, start_date, end_date)
+    start_date, end_date = _search_dates(start_date, end_date)
+    if type(sort) is not str or sort not in VISIT_SORT_DIRECTIONS:
+        raise InputValidationError("Invalid visit order")
+    if type(limit) is not int or not 1 <= limit <= MAX_SEARCH_LIMIT:
+        raise InputValidationError("Invalid visit limit")
+    if type(offset) is not int or not 0 <= offset <= MAX_SEARCH_OFFSET:
+        raise InputValidationError("Invalid visit offset")
+
+    # Database operation. A read only search: nothing is committed.
+    connection = None
+    cursor = None
+
+    try:
+        connection = get_postgres_connection()
+        cursor = connection.cursor()
+
+        actor = authorize_read(cursor, access)
+        owner_user_id = get_owner_filter(actor, None)
+
+        return select_visit_summaries(
+            cursor, actor["organization_id"], owner_user_id,
+            client_id=client_id, service_id=service_id, status=status, start_date=start_date,
+            end_date=end_date, sort=sort, limit=limit, offset=offset,
+        )
+
+    finally:
+        if cursor is not None:
+            cursor.close()
+
+        if connection is not None:
+            connection.close()
+
+
 def get_client_visits(
     access,
     client_id: int,
     user_id: int | None = None,
     status: str | None = None,
     start_date: date | None = None,
-    end_date: date | None = None
+    end_date: date | None = None,
+    service_id: int | None = None,
 ) -> list[dict]:
 
     # A worker gets only their own visits of the client. An admin gets
@@ -646,24 +785,16 @@ def get_client_visits(
     if client_id <= 0:
         raise InputValidationError("Client ID must be positive")
 
-    # Filter validation
-    # A datetime is also a date in Python, so type() is used to reject it.
+    if service_id is not None:
+        if type(service_id) is not int or not 1 <= service_id <= MAX_INT_VALUE:
+            raise InputValidationError("Invalid service ID")
 
-    if status is not None and status not in VISIT_STATUSES:
-        raise InputValidationError("Invalid visit status")
-
-    if start_date is not None and type(start_date) is not date:
-        raise InputValidationError("Start date must be a date")
-
-    if end_date is not None and type(end_date) is not date:
-        raise InputValidationError("End date must be a date")
-
-    if start_date is not None and end_date is not None:
-
-        if start_date > end_date:
-            raise InputValidationError("Start date cannot be after end date")
+    _validate_visit_filters(status, start_date, end_date)
 
     filters = {}
+
+    if service_id is not None:
+        filters["service_id"] = service_id
 
     if status is not None:
         filters["status"] = status
@@ -726,6 +857,7 @@ def get_planned_visits(access, user_id: int | None = None) -> list[dict]:
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, user_id)
 
         visits = select_planned_visits(
@@ -806,6 +938,7 @@ def get_week_visits(
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, user_id)
 
         # Cancelled visits are asked for only when they are needed.
@@ -1040,14 +1173,19 @@ def update_visit(access, visit_id: int, changes: dict) -> bool:
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
+        # A copy for this attempt: the schedule of a failed attempt is never
+        # kept in the validated changes.
+        attempt_changes = dict(validated_changes)
 
         actor = authorize_write(cursor, access)
+        if attempt_changes.get("description") is not None:
+            require_plaintext_free_text(actor["organization_id"])
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit is read and locked before anything is calculated from
@@ -1076,9 +1214,9 @@ def update_visit(access, visit_id: int, changes: dict) -> bool:
                 changes
             )
 
-            validated_changes["planned_week"] = planned_week
-            validated_changes["planned_date"] = planned_date
-            validated_changes["planned_at"] = planned_at
+            attempt_changes["planned_week"] = planned_week
+            attempt_changes["planned_date"] = planned_date
+            attempt_changes["planned_at"] = planned_at
 
         # The record function checks the status again. The row is already
         # locked by this transaction, so locking it again does not wait.
@@ -1088,7 +1226,7 @@ def update_visit(access, visit_id: int, changes: dict) -> bool:
                 actor["organization_id"],
                 actor["id"],
                 visit_id,
-                validated_changes
+                attempt_changes
             )
         except ForeignKeyViolation as error:
             # Only a missing service is translated. Every other database
@@ -1098,21 +1236,9 @@ def update_visit(access, visit_id: int, changes: dict) -> bool:
 
             raise ServiceNotFoundError("Service not found") from error
 
-        connection.commit()
-
         return updated
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 def complete_visit(
@@ -1156,14 +1282,15 @@ def complete_visit(
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         actor = authorize_write(cursor, access)
+        if note is not None:
+            require_plaintext_free_text(actor["organization_id"])
         owner_user_id = get_owner_filter(actor, None)
 
         # Lock the visit so its status and worker stay fixed until commit.
@@ -1185,18 +1312,21 @@ def complete_visit(
         # Default day: the planned day, then the day of the planned time,
         # and for a visit planned only for a week, today.
 
-        if completed_date is None:
+        # A local name: the day chosen in one attempt is never used by the
+        # next one, which reads the visit again.
+        visit_completed_date = completed_date
+        if visit_completed_date is None:
             today = datetime.now(LOCAL_TIMEZONE).date()
 
             if visit["planned_date"] is not None:
-                completed_date = visit["planned_date"]
+                visit_completed_date = visit["planned_date"]
             elif visit["planned_at"] is not None:
                 planned_at = visit["planned_at"].replace(tzinfo=timezone.utc)
-                completed_date = planned_at.astimezone(LOCAL_TIMEZONE).date()
+                visit_completed_date = planned_at.astimezone(LOCAL_TIMEZONE).date()
             else:
-                completed_date = today
+                visit_completed_date = today
 
-            if completed_date > today:
+            if visit_completed_date > today:
                 raise InputValidationError("Completed date cannot be in the future")
 
         completed = complete_visit_record(
@@ -1204,7 +1334,7 @@ def complete_visit(
             actor["organization_id"],
             actor["id"],
             visit_id,
-            completed_date,
+            visit_completed_date,
             duration_minutes,
             started_at,
             ended_at
@@ -1221,21 +1351,9 @@ def complete_visit(
                 note
             )
 
-        connection.commit()
-
         return completed
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 def cancel_visit(access, visit_id: int) -> bool:
@@ -1261,13 +1379,12 @@ def cancel_visit(access, visit_id: int) -> bool:
     # The record function locks the row, checks the worker and that the
     # visit is planned, and changes the status in the same transaction.
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         actor = authorize_write(cursor, access)
         owner_user_id = get_owner_filter(actor, None)
 
@@ -1284,21 +1401,9 @@ def cancel_visit(access, visit_id: int) -> bool:
         except ValueError as error:
             raise InputValidationError(str(error)) from error
 
-        connection.commit()
-
         return cancelled
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)
 
 
 def change_visit_worker(access, visit_id: int, user_id: int) -> bool:
@@ -1329,13 +1434,12 @@ def change_visit_worker(access, visit_id: int, user_id: int) -> bool:
 
     # Database operation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def work(cursor):
         # The users are checked first, then the visit row is locked, as
         # in the other visit functions.
         actor = authorize_write(cursor, access)
@@ -1374,18 +1478,6 @@ def change_visit_worker(access, visit_id: int, user_id: int) -> bool:
             worker_id
         )
 
-        connection.commit()
-
         return changed
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(get_postgres_connection, work)

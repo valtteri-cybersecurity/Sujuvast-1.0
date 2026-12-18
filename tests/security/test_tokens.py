@@ -634,7 +634,13 @@ def test_compare_digest_rejects_unequal_32_byte_verifiers(received):
 # Module interface and dependencies
 
 
-def test_public_functions_are_only_generate_token_and_hash_token():
+def test_public_functions_are_only_the_reviewed_token_functions():
+    # decode_token is public on purpose (design 20.7 of SEC-V1-04): it returns
+    # the raw bytes of a well formed token for the definer functions of the
+    # activation boundary (carelog/security/lifecycle_support.py), which verify
+    # the token in the database. The bytes are only a bind parameter of that
+    # call, never stored or logged. Any other public function must be reviewed
+    # and added here by name.
     public_functions = []
     for name in vars(tokens):
         if name.startswith("_"):
@@ -643,7 +649,7 @@ def test_public_functions_are_only_generate_token_and_hash_token():
         if inspect.isfunction(value) and value.__module__ == tokens.__name__:
             public_functions.append(name)
 
-    assert sorted(public_functions) == ["generate_token", "hash_token"]
+    assert sorted(public_functions) == ["decode_token", "generate_token", "hash_token"]
 
 
 def test_module_imports_only_standard_library():

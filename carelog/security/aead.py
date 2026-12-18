@@ -23,7 +23,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from carelog.security.errors import EncryptedDataError
 
 KEY_BYTE_LENGTH = 32
+# The AAD of version 1 (61 bytes) and of version 2 (111 bytes, SEC-V1-05),
+# see aad.py. No other length is accepted.
 AAD_BYTE_LENGTH = 61
+AAD_V2_BYTE_LENGTH = 111
+ACCEPTED_AAD_BYTE_LENGTHS = (AAD_BYTE_LENGTH, AAD_V2_BYTE_LENGTH)
 NONCE_BYTE_LENGTH = 12
 TAG_BYTE_LENGTH = 16
 MAX_PLAINTEXT_BYTE_LENGTH = 65535
@@ -152,8 +156,8 @@ def _check_plaintext(plaintext: bytes) -> None:
 
 
 def _check_aad(aad: bytes) -> None:
-    """Raise an error unless the aad is exactly 61 bytes."""
+    """Raise an error unless the aad is exactly 61 or exactly 111 bytes."""
     _check_bytes_type(aad, AAD_TYPE_ERROR)
     # A fixed length means that encryption without a context is not possible.
-    if len(aad) != AAD_BYTE_LENGTH:
+    if len(aad) not in ACCEPTED_AAD_BYTE_LENGTHS:
         raise ValueError(AAD_LENGTH_ERROR)

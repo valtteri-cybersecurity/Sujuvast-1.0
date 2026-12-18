@@ -1,3 +1,6 @@
+import os
+import stat
+
 from dotenv import dotenv_values
 
 
@@ -38,6 +41,17 @@ LOCAL_HOST_NAMES = ("localhost", "127.0.0.1", "::1")
 # server than CARELOG_TEST_PG_HOST and CARELOG_TEST_PG_PORT say
 REROUTING_LIBPQ_VARIABLES = ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE", "PGSYSCONFDIR")
 
+# The port of the real CareLog development database on this machine
+DEVELOPMENT_DATABASE_PORT = 5433
+
+# A password file larger than this is not a password file
+MAX_PASSWORD_FILE_BYTES = 1024
+
+# Host name endings of AWS managed databases (Aurora DSQL, RDS and others).
+# The tests create and remove databases and accounts, so they never run against
+# a cloud database, even a development cluster (DSQL-LIVE-01).
+CLOUD_DATABASE_HOST_SUFFIXES = (".on.aws", ".amazonaws.com", ".amazonaws.com.cn")
+
 
 class DatabaseConnectionBlocked(BaseException):
     # Raised when a test opens a database connection without the
@@ -54,6 +68,107 @@ class UnsafeTestServerError(Exception):
     pass
 
 
+class HiddenPassword(str):
+    # A password that works as a normal string (psycopg, comparisons),
+    # but whose repr is hidden. pytest shows the repr of arguments and
+    # local variables in tracebacks, so the password is never printed.
+
+    def __repr__(self):
+        return "'<hidden password>'"
+
+
+def refuse_password_file(reason):
+    # The reason never contains anything read from the file
+    raise UnsafeTestServerError(f"CARELOG_TEST_PG_PASSWORD_FILE {reason}")
+
+
+def read_password_file(path_text):
+    # Reads the test server password from an owner-only file. Fails
+    # closed with UnsafeTestServerError on anything unexpected. The file
+    # is read again on every call, so a new password is used at once.
+    if not os.path.isabs(path_text):
+        refuse_password_file("must be an absolute path")
+
+    # O_NOFOLLOW refuses a symbolic link, O_NONBLOCK keeps a FIFO from
+    # blocking the open. The checks below use the opened file itself.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+
+    try:
+        descriptor = os.open(path_text, flags)
+    except OSError as error:
+        refuse_password_file(f"could not be opened: {error.strerror}")
+
+    try:
+        file_status = os.fstat(descriptor)
+
+        if not stat.S_ISREG(file_status.st_mode):
+            refuse_password_file("is not a regular file")
+
+        if file_status.st_uid != os.geteuid():
+            refuse_password_file("is not owned by the current user")
+
+        if file_status.st_mode & 0o077:
+            refuse_password_file("must not be readable or writable by group or others")
+
+        if file_status.st_size > MAX_PASSWORD_FILE_BYTES:
+            refuse_password_file("is too large")
+
+        # Read one byte more than allowed, in case the file grew
+        content = b""
+
+        while len(content) <= MAX_PASSWORD_FILE_BYTES:
+            chunk = os.read(descriptor, MAX_PASSWORD_FILE_BYTES + 1 - len(content))
+
+            if not chunk:
+                break
+
+            content = content + chunk
+    except OSError as error:
+        refuse_password_file(f"could not be read: {error.strerror}")
+    finally:
+        os.close(descriptor)
+
+    if len(content) > MAX_PASSWORD_FILE_BYTES:
+        refuse_password_file("is too large")
+
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        # The error text of the codec shows bytes of the file
+        text = None
+
+    if text is None:
+        refuse_password_file("is not valid UTF-8")
+
+    if "\x00" in text:
+        refuse_password_file("contains a NUL character")
+
+    if text.endswith("\n"):
+        text = text[:-1]
+
+    if "\n" in text or "\r" in text:
+        refuse_password_file("must contain exactly one line")
+
+    if not text:
+        refuse_password_file("is empty")
+
+    return HiddenPassword(text)
+
+
+def is_cloud_database_host(host):
+    # Tells whether a host name belongs to an AWS managed database. The
+    # comparison ignores case and a trailing dot, which a resolver accepts.
+    name = host.strip().lower()
+    while name.endswith("."):
+        name = name[:-1]
+
+    for suffix in CLOUD_DATABASE_HOST_SUFFIXES:
+        if name.endswith(suffix):
+            return True
+
+    return False
+
+
 def read_test_server_settings(environment):
     # Reads the CARELOG_TEST_PG_* settings. Returns None when
     # CARELOG_TEST_PG_USER is not set: the database tests are then
@@ -67,6 +182,12 @@ def read_test_server_settings(environment):
     host = environment.get("CARELOG_TEST_PG_HOST", "")
     port_text = environment.get("CARELOG_TEST_PG_PORT", "")
     password = environment.get("CARELOG_TEST_PG_PASSWORD", "")
+    password_file = environment.get("CARELOG_TEST_PG_PASSWORD_FILE", "")
+
+    if password and password_file:
+        raise UnsafeTestServerError(
+            "Set either CARELOG_TEST_PG_PASSWORD or CARELOG_TEST_PG_PASSWORD_FILE, not both"
+        )
 
     for variable in REROUTING_LIBPQ_VARIABLES:
         if environment.get(variable):
@@ -77,6 +198,11 @@ def read_test_server_settings(environment):
     # No defaults: a default port such as 5432 could be a real server
     if not host:
         raise UnsafeTestServerError("CARELOG_TEST_PG_HOST is not set")
+
+    if is_cloud_database_host(host):
+        raise UnsafeTestServerError(
+            "CARELOG_TEST_PG_HOST is a cloud database; the tests only use a local server"
+        )
 
     if not port_text:
         raise UnsafeTestServerError("CARELOG_TEST_PG_PORT is not set")
@@ -89,11 +215,22 @@ def read_test_server_settings(environment):
     if port < 1 or port > 65535:
         raise UnsafeTestServerError("CARELOG_TEST_PG_PORT must be between 1 and 65535")
 
+    # Refused for every host: 127.1, 0.0.0.0 or a host name can all reach
+    # the real database of this machine
+    if port == DEVELOPMENT_DATABASE_PORT:
+        raise UnsafeTestServerError(
+            f"CARELOG_TEST_PG_PORT {DEVELOPMENT_DATABASE_PORT} is the port of the "
+            "real CareLog database"
+        )
+
+    if password_file:
+        password = read_password_file(password_file)
+
     return {
         "host": host,
         "port": port,
         "user": user,
-        "password": password,
+        "password": HiddenPassword(password),
     }
 
 

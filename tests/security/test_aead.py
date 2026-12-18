@@ -43,6 +43,8 @@ OTHER_KEY = bytes([1]) * 32
 # Fixture key and AAD for round trips, not the golden fixture.
 ROUND_TRIP_KEY = bytes(range(32))
 ROUND_TRIP_AAD = bytes(range(61))
+# The length of AAD version 2 (SEC-V1-05). aead.py accepts exactly 61 and 111.
+ROUND_TRIP_AAD_V2 = bytes(range(100, 211))
 
 # Golden fixture from docs/security/cryptographic-testing-strategy.md.
 # The AAD is the 61-byte AAD v1 fixture: "CLAD", versions 1/1/1, scope,
@@ -299,6 +301,39 @@ def test_round_trip_returns_original_plaintext(label, plaintext):
     assert recovered == plaintext
 
 
+def test_the_two_accepted_aad_lengths_are_exactly_61_and_111():
+    assert aead.ACCEPTED_AAD_BYTE_LENGTHS == (61, 111)
+    assert len(ROUND_TRIP_AAD_V2) == 111
+
+
+@pytest.mark.parametrize(
+    ("label", "plaintext"),
+    ROUND_TRIP_CASES,
+    ids=get_case_labels(ROUND_TRIP_CASES),
+)
+def test_round_trip_with_a_111_byte_aad_returns_original_plaintext(label, plaintext):
+    payload = aead.encrypt_bytes(ROUND_TRIP_KEY, plaintext, ROUND_TRIP_AAD_V2)
+
+    recovered = aead.decrypt_bytes(ROUND_TRIP_KEY, payload, ROUND_TRIP_AAD_V2)
+
+    assert type(recovered) is bytes
+    assert recovered == plaintext
+
+
+def test_a_payload_of_one_accepted_aad_length_never_opens_with_the_other():
+    # Both lengths are accepted, so the refusal is the authentication itself
+    short_payload = aead.encrypt_bytes(ROUND_TRIP_KEY, UTF8_TEXT, ROUND_TRIP_AAD)
+    long_payload = aead.encrypt_bytes(ROUND_TRIP_KEY, UTF8_TEXT, ROUND_TRIP_AAD_V2)
+
+    with pytest.raises(EncryptedDataError) as short_excinfo:
+        aead.decrypt_bytes(ROUND_TRIP_KEY, short_payload, ROUND_TRIP_AAD + bytes(50))
+    with pytest.raises(EncryptedDataError) as long_excinfo:
+        aead.decrypt_bytes(ROUND_TRIP_KEY, long_payload, ROUND_TRIP_AAD_V2[:61])
+
+    assert_fixed_rejection(short_excinfo)
+    assert_fixed_rejection(long_excinfo)
+
+
 @pytest.mark.parametrize(
     "plaintext_length",
     [0, 1, 100],
@@ -445,6 +480,22 @@ def test_truncated_tag_is_rejected():
 
 @pytest.mark.parametrize(
     "aad_index",
+    [0, 60, 61, 110],
+    ids=["first-byte", "last-byte-of-61", "first-extra-byte", "last-byte-of-111"],
+)
+def test_changed_byte_of_a_111_byte_aad_is_rejected(aad_index):
+    payload = aead.encrypt_bytes(ROUND_TRIP_KEY, UTF8_TEXT, ROUND_TRIP_AAD_V2)
+    changed_aad = bytearray(ROUND_TRIP_AAD_V2)
+    changed_aad[aad_index] ^= 0x01
+
+    with pytest.raises(EncryptedDataError) as excinfo:
+        aead.decrypt_bytes(ROUND_TRIP_KEY, payload, bytes(changed_aad))
+
+    assert_fixed_rejection(excinfo)
+
+
+@pytest.mark.parametrize(
+    "aad_index",
     [0, 60],
     ids=["first-byte", "last-byte"],
 )
@@ -547,8 +598,8 @@ def test_decrypt_rejects_invalid_key_length(monkeypatch, key_length):
 
 @pytest.mark.parametrize(
     "aad_length",
-    [0, 60, 62],
-    ids=["length-0", "length-60", "length-62"],
+    [0, 60, 62, 110, 112, 122, 222],
+    ids=["length-0", "length-60", "length-62", "length-110", "length-112", "length-122", "length-222"],
 )
 def test_encrypt_rejects_invalid_aad_length(monkeypatch, aad_length):
     spy = install_aesgcm_spy(monkeypatch)
@@ -564,8 +615,8 @@ def test_encrypt_rejects_invalid_aad_length(monkeypatch, aad_length):
 
 @pytest.mark.parametrize(
     "aad_length",
-    [0, 60, 62],
-    ids=["length-0", "length-60", "length-62"],
+    [0, 60, 62, 110, 112, 122, 222],
+    ids=["length-0", "length-60", "length-62", "length-110", "length-112", "length-122", "length-222"],
 )
 def test_decrypt_rejects_invalid_aad_length(monkeypatch, aad_length):
     spy = install_aesgcm_spy(monkeypatch)

@@ -30,6 +30,7 @@ from tests.security.test_kms_key_provider import FakeSleep
 
 BUSINESS = km.KEY_PURPOSE_BUSINESS_FIELD
 MFA = km.KEY_PURPOSE_AUTHENTICATOR_SEED
+RECOVERY = km.KEY_PURPOSE_RECOVERY_CODE_DIGEST
 PROVIDER_ID = "fake-kms"
 PROFILE = "kms-context-v1"
 KEK_ID = "life-kek"
@@ -47,6 +48,7 @@ ARN_PREFIX = "arn:aws:kms:eu-north-1:000000000000:key/LIFE-"
 ARN_ACTIVE = ARN_PREFIX + "active-2"
 ARN_TARGET = ARN_PREFIX + "target-1"
 ARN_MFA = ARN_PREFIX + "mfa-1"
+ARN_RECOVERY = ARN_PREFIX + "recovery-1"
 ARN_MFA_ACTIVE = ARN_PREFIX + "mfa-active-2"
 ARN_OLD = ARN_PREFIX + "old-1"
 ARN_NEW = ARN_PREFIX + "new-1"
@@ -101,14 +103,32 @@ def kms_entry(
 
 
 def make_registry(entries):
-    """Return a registry; an active MFA key is added when the entries lack one."""
+    """Return a registry with active keys for the other purposes."""
     entries_list = list(entries)
     has_mfa = False
+    has_recovery = False
+    has_alias = False
     for entry in entries_list:
         if entry.key_purpose == MFA:
             has_mfa = True
+        if entry.key_purpose == RECOVERY:
+            has_recovery = True
+        if entry.key_purpose == km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST:
+            has_alias = True
     if not has_mfa:
         entries_list.append(mfa_active_entry())
+    if not has_recovery:
+        entries_list.append(recovery_active_entry())
+    if not has_alias:
+        entries_list.append(
+            kms_entry(
+                kek_id="life-alias",
+                kek_version=1,
+                key_state=STATE_ACTIVE,
+                backend_reference=ARN_PREFIX + "alias-1",
+                key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+            )
+        )
     return kr.KeyRegistry(environment="test", entries=entries_list)
 
 
@@ -119,6 +139,16 @@ def mfa_active_entry():
         key_state=STATE_ACTIVE,
         backend_reference=ARN_MFA,
         key_purpose=MFA,
+    )
+
+
+def recovery_active_entry():
+    return kms_entry(
+        kek_id="life-recovery",
+        kek_version=1,
+        key_state=STATE_ACTIVE,
+        backend_reference=ARN_RECOVERY,
+        key_purpose=RECOVERY,
     )
 
 

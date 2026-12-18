@@ -49,6 +49,8 @@ from carelog.security.key_management import ALIAS_FIRST_CHARACTERS
 from carelog.security.key_management import APPROVED_KEY_PURPOSES
 from carelog.security.key_management import KEY_PURPOSE_AUTHENTICATOR_SEED
 from carelog.security.key_management import KEY_PURPOSE_BUSINESS_FIELD
+from carelog.security.key_management import KEY_PURPOSE_ALIAS_LOOKUP_DIGEST
+from carelog.security.key_management import KEY_PURPOSE_RECOVERY_CODE_DIGEST
 from carelog.security.key_management import MAX_ALIAS_LENGTH
 from carelog.security.key_management import NON_PRODUCTION_ID_PREFIXES
 from carelog.security.key_management import REJECTED_KEY_DATA_ERROR
@@ -92,6 +94,7 @@ ENCRYPTION_CONTEXT_APP = "CareLog"
 
 CAPABILITY_BUSINESS_RUNTIME = "business-runtime"
 CAPABILITY_MFA_RUNTIME = "mfa-runtime"
+CAPABILITY_ALIAS_RUNTIME = "alias-runtime"
 
 OPERATION_GENERATE_DATA_KEY = "GenerateDataKey"
 OPERATION_DECRYPT = "Decrypt"
@@ -119,6 +122,19 @@ RUNTIME_GRANTS = frozenset(
             CAPABILITY_MFA_RUNTIME,
             OPERATION_DECRYPT,
             KEY_PURPOSE_AUTHENTICATOR_SEED,
+        ),
+        # The runtime only unwraps the recovery code digest key. A new key is
+        # created by the operator provisioning path (SEC-V1-04, section 8).
+        (
+            CAPABILITY_MFA_RUNTIME,
+            OPERATION_DECRYPT,
+            KEY_PURPOSE_RECOVERY_CODE_DIGEST,
+        ),
+        # Provisioning creates this long-lived key outside the HTTP runtime.
+        (
+            CAPABILITY_ALIAS_RUNTIME,
+            OPERATION_DECRYPT,
+            KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
         ),
     }
 )
@@ -462,12 +478,20 @@ def encryption_context_values(
     # This context binds a wrapped key to a scope and a purpose. It does not by
     # itself authorize a tenant. The application must still authorize the caller
     # and take the scope id from trusted server state.
+    #
+    # The form of the profile "kms-context-v1": the keys app, scope (hex),
+    # purpose and profile, and since SEC-V1-05 the key "organization" (the
+    # decimal organization id) only when the KeyContext has one (AAD version
+    # 2). Without it the context of every existing key is byte for byte the
+    # same as before, so the profile name is not changed.
     values = {
         "app": ENCRYPTION_CONTEXT_APP,
         "scope": context.scope_id.hex(),
         "purpose": context.key_purpose,
         "profile": entry.context_profile,
     }
+    if context.organization_id is not None:
+        values["organization"] = str(context.organization_id)
 
     return MappingProxyType(values)
 

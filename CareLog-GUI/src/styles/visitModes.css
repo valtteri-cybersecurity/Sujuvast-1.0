@@ -1,0 +1,1075 @@
+/*
+ * Detailed view (GUI-03B) and completion view (GUI-03C) of visit creation.
+ * Both use the frame, card, sections and controls of quick entry. This file only adds
+ * the parts quick entry does not have, and every selector starts from a class that only
+ * these two modes render, so quick entry, home, login and the header keep their look.
+ * New parts copy the declarations of the nearest existing element, named in each comment.
+ */
+
+/* Planned or actual duration, below the time fields. */
+.visit-duration {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.visit-duration strong {
+  font-weight: var(--font-weight-bold);
+}
+
+/* Kesto and Tulos side by side; each name keeps its value beside it. */
+.visit-summary {
+  flex-wrap: wrap;
+  column-gap: var(--space-6);
+  row-gap: var(--space-1);
+}
+
+.visit-summary__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Short facts, as the time hint of quick entry. */
+.visit-mode-note,
+.visit-receipt__notice {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.visit-subheading {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-family: var(--font-body);
+  font-size: var(--font-size-base);
+  line-height: 1.3;
+}
+
+/*
+ * Collapsible rows render the classes of the note button (visit-note__toggle), which
+ * mobile.css styles on compact screens. Wide screens have no note button, so the same
+ * declarations are repeated here for them.
+ */
+@media (min-width: 1024px) {
+  .visit-disclosure {
+    display: flex;
+    width: 100%;
+    min-height: var(--control-min-height);
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: var(--border-width) solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-cream-50);
+    color: var(--color-text-primary);
+    font: inherit;
+    font-weight: var(--font-weight-bold);
+  }
+
+  .visit-disclosure svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  .visit-disclosure .visit-note__status {
+    margin-left: auto;
+    font-size: var(--font-size-sm);
+  }
+
+  .visit-disclosure + div {
+    margin-top: var(--space-2);
+  }
+}
+
+.visit-options,
+.visit-complete__side {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.visit-complete__side {
+  gap: var(--space-5);
+}
+
+/*
+ * The detailed view on a wide screen: Kirjaa matka with its route and the additional options,
+ * together above the note. From 1200px they sit in the two columns of the client and the service.
+ * Kesto and Tulos sit with the times (visitPlanning.css).
+ */
+/* A compact screen keeps its own layout: the parts inside the wrapper are laid out as parts of the form. */
+@media (max-width: 1023px) {
+  .visit-plan__summary {
+    display: contents;
+  }
+}
+
+@media (min-width: 1024px) {
+  .visit-plan__summary {
+    display: grid;
+    align-items: start;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+}
+
+@media (min-width: 1200px) {
+  .visit-plan__summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-6);
+  }
+}
+
+.visit-options[hidden],
+.visit-pick-menu__panel[hidden] {
+  display: none;
+}
+
+.visit-options__text {
+  min-height: 6rem;
+  resize: vertical;
+}
+
+/* Rows of a route. The fields are the visit-control fields of quick entry. */
+.visit-legs,
+.visit-legs__list {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.visit-legs {
+  container-type: inline-size;
+}
+
+.visit-legs__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.visit-legs__head,
+.visit-legs__row {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) 1.25rem minmax(0, 1fr) var(--control-min-height);
+  align-items: start;
+  gap: var(--space-2) var(--space-3);
+}
+
+.visit-legs--distance .visit-legs__head,
+.visit-legs--distance .visit-legs__row {
+  grid-template-columns: 2rem minmax(0, 1fr) 1.25rem minmax(0, 1fr) 6.5rem var(--control-min-height);
+}
+
+/* As the label of a form field. */
+.visit-legs__head {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.visit-legs__cell {
+  min-width: 0;
+}
+
+.visit-legs__number {
+  display: grid;
+  width: 2rem;
+  height: 2rem;
+  margin-top: 0.5rem;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--color-pink-200);
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-bold);
+}
+
+.visit-legs__arrow {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: 0.875rem;
+  color: var(--color-text-primary);
+}
+
+.visit-legs__remove {
+  display: inline-flex;
+  width: var(--control-min-height);
+  height: var(--control-min-height);
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.visit-legs__remove:hover {
+  background: var(--color-pink-100);
+}
+
+.visit-legs__remove svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+/* Secondary buttons inside the form copy the back button of the time field (visit-time__back). */
+.visit-legs__add,
+.visit-receipt__button,
+.visit-receipt__remove {
+  display: flex;
+  min-height: var(--control-min-height);
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-cream-50);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: var(--font-weight-bold);
+  cursor: pointer;
+}
+
+.visit-legs__add {
+  justify-self: start;
+}
+
+.visit-legs__add svg,
+.visit-receipt__button svg,
+.visit-receipt__remove svg,
+.visit-receipt__chosen > svg {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+}
+
+/* A narrow editor shows each leg on two lines: where it starts, and below it where it ends. */
+@container (max-width: 34rem) {
+  .visit-legs__head {
+    display: none;
+  }
+
+  .visit-legs__list {
+    gap: var(--space-3);
+  }
+
+  .visit-legs__row,
+  .visit-legs--distance .visit-legs__row {
+    grid-template-columns: 1.5rem minmax(0, 1fr) var(--control-min-height);
+    gap: 6px;
+  }
+
+  .visit-legs--distance .visit-legs__row {
+    grid-template-columns: 1.5rem minmax(0, 1fr) 6rem;
+  }
+
+  .visit-legs__number {
+    grid-column: 1;
+    grid-row: 1;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-top: 0.75rem;
+    font-size: var(--font-size-sm);
+  }
+
+  .visit-legs__from {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .visit-legs__remove {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .visit-legs__arrow {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: center;
+    transform: rotate(90deg);
+  }
+
+  .visit-legs__to {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .visit-legs__distance {
+    grid-column: 3;
+    grid-row: 2;
+  }
+}
+
+/*
+ * A day and a time. On a wide screen the day has its label above it, as a form field,
+ * and the time field sits beside the day field.
+ */
+.visit-moment {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: start;
+  column-gap: var(--space-3);
+}
+
+.visit-moment__date {
+  display: contents;
+}
+
+.visit-moment__label {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.visit-moment__input {
+  grid-column: 1;
+  grid-row: 2;
+  min-height: max(52px, var(--control-min-height));
+}
+
+.visit-moment__date > .form-field__error {
+  grid-column: 1;
+  grid-row: 3;
+}
+
+.visit-moment > .visit-time {
+  grid-column: 2;
+  grid-row: 2 / span 2;
+}
+
+/* On a wide screen the open choices span the day and the time, as large as the note box. */
+@media (min-width: 1024px) {
+  .visit-moment > .visit-time {
+    display: contents;
+  }
+
+  .visit-moment > .visit-time > .visit-time__head {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .visit-moment > .visit-time > .form-field__error {
+    grid-column: 2;
+    grid-row: 3;
+  }
+
+  .visit-moment > .visit-time > .visit-time__panel {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    margin-top: var(--space-2);
+    border-radius: var(--radius-md);
+    background: var(--color-pink-200);
+  }
+}
+
+/* Planned visits to choose from. Each one is a choice button (visit-choice). */
+.visit-picks {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.visit-picks__status {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.visit-picks__status > .status-banner {
+  width: 100%;
+}
+
+.visit-picks__wrapper {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.visit-pick {
+  display: flex;
+  width: 100%;
+  min-height: var(--control-min-height);
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-cream-50);
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.visit-pick[aria-pressed='true'] {
+  border: var(--border-width-strong) solid var(--color-gold-500);
+  background: var(--color-pink-200);
+}
+
+.visit-pick__icon,
+.visit-pick__mark {
+  width: 1.375rem;
+  height: 1.375rem;
+  flex: none;
+}
+
+.visit-pick__mark {
+  margin-left: auto;
+}
+
+.visit-pick__text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+
+.visit-pick__title {
+  font-weight: var(--font-weight-bold);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.visit-pick__meta {
+  display: grid;
+  font-size: var(--font-size-sm);
+  line-height: 1.3;
+}
+
+.visit-pick__separator {
+  display: none;
+}
+
+/*
+ * A narrow desktop keeps the completion in one column, as before: the day and the time of each
+ * moment need the whole width side by side.
+ */
+@media (min-width: 1024px) and (max-width: 1199px) {
+  .visit-complete .visit-form__selection {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A wide screen: larger visit cards with room for their names and times. */
+@media (min-width: 1024px) {
+  .visit-pick {
+    min-height: 4.5rem;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .visit-pick__icon,
+  .visit-pick__mark {
+    width: var(--icon-size-lg);
+    height: var(--icon-size-lg);
+  }
+
+  .visit-pick__title {
+    font-size: var(--font-size-md);
+  }
+
+  .visit-pick__meta {
+    font-size: var(--font-size-base);
+  }
+}
+
+/* The compact control is a visit-control field, as the selects of quick entry. */
+.visit-pick-menu {
+  position: relative;
+}
+
+.visit-pick-menu__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.visit-pick-menu__toggle[data-invalid='true'] {
+  border: var(--border-width-strong) solid var(--color-error);
+}
+
+.visit-pick-menu__placeholder {
+  flex: 1;
+}
+
+.visit-pick-menu__toggle .visit-pick__title,
+.visit-pick-menu__toggle .visit-pick__meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.visit-pick-menu__toggle .visit-pick__title {
+  font-size: var(--font-size-base);
+  line-height: 1.2;
+}
+
+.visit-pick-menu__toggle .visit-pick__meta {
+  display: block;
+  line-height: 1.2;
+}
+
+.visit-pick-menu__chevron {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+  margin-left: auto;
+}
+
+/* The list floats over the form as the time drop-down of quick entry. */
+.visit-pick-menu__panel {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 100%;
+  overflow-y: auto;
+  padding: var(--space-2);
+  border: var(--border-width-strong) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-pink-200);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.visit-pick-menu__panel .visit-picks {
+  gap: 6px;
+}
+
+.visit-pick-menu .visit-pick__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-1);
+}
+
+.visit-pick-menu .visit-pick__separator {
+  display: inline;
+}
+
+/* Receipt */
+.visit-receipt,
+.visit-trip {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.visit-receipt__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.visit-receipt__input:focus-visible + .visit-receipt__button {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-offset);
+}
+
+.visit-receipt__chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-primary);
+}
+
+.visit-receipt__name {
+  min-width: 0;
+  flex: 1 1 8rem;
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+  .visit-options,
+  .visit-complete__side {
+    gap: 8px;
+  }
+
+  /* The same headings as quick entry hides: they remain for screen readers. */
+  .visit-complete__visits > .form-section__title,
+  .visit-complete__times > .form-section__title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+
+  /* Room for the labels that sit on the top edge of the day fields. */
+  .visit-complete__times {
+    gap: 12px;
+    padding-top: 4px;
+  }
+
+  .visit-plan__times .visit-duration {
+    grid-column: 1 / -1;
+  }
+
+  .visit-duration {
+    gap: var(--space-1);
+    padding: 0 var(--space-1);
+    font-size: var(--font-size-sm);
+    line-height: 1.2;
+  }
+
+  .visit-summary {
+    column-gap: var(--space-4);
+  }
+
+  .visit-summary__item {
+    gap: var(--space-1);
+  }
+
+  /* Day and time side by side, with the label on the field's top edge as the compact price field. */
+  .visit-moment {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-2);
+  }
+
+  .visit-moment__date {
+    position: relative;
+    display: block;
+    min-width: 0;
+  }
+
+  .visit-moment > .visit-time {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .visit-moment__label {
+    position: absolute;
+    z-index: 1;
+    top: -0.5rem;
+    left: var(--space-2);
+    margin: 0;
+    padding: 0 var(--space-1);
+    border-radius: var(--space-1);
+    background: var(--color-cream-100);
+    font-size: 0.8125rem;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  /* As tall as the time field beside it; narrower padding so the day fits. */
+  .visit-moment__input {
+    min-height: 52px;
+    padding-right: var(--space-2);
+    padding-left: var(--space-2);
+  }
+
+  /* Each time drop-down, and the open field's row, spans the whole row, as in quick entry. */
+  .visit-moment > .visit-time .visit-time__panel {
+    right: 0;
+    left: auto;
+    width: calc(200% + var(--space-2));
+  }
+
+  .visit-moment > .visit-time {
+    min-height: 52px;
+  }
+
+  .visit-moment > .visit-time[data-open='true'] > .visit-time__head {
+    left: auto;
+    width: calc(200% + var(--space-2));
+  }
+
+  .visit-pick__icon {
+    display: none;
+  }
+
+  .visit-pick {
+    padding: 4px var(--space-3);
+  }
+
+  .visit-pick-menu__toggle {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .visit-legs__add,
+  .visit-receipt__button,
+  .visit-receipt__remove {
+    padding-right: var(--space-3);
+  }
+}
+
+@media (max-width: 767px) and (max-height: 700px) {
+  .visit-complete__side {
+    gap: 7px;
+  }
+
+  .visit-pick-menu__panel {
+    padding: 4px 6px;
+  }
+}
+
+@media (max-width: 359px) {
+  /*
+   * The completion button keeps the size, icon and font of the quick entry button. Its long
+   * name fits on one line at the narrowest width when only the side padding gives way; the
+   * content stays centred, so the padding is not visible.
+   */
+  .visit-complete .visit-form__save {
+    padding-right: var(--space-2);
+    padding-left: var(--space-2);
+  }
+
+  /* The narrowest day field needs a smaller size for the whole date and its picker icon. */
+  .visit-moment__input {
+    font-size: var(--font-size-base);
+  }
+}
+
+/*
+ * GUI-04: routes, errand places, manual completion and extra costs. The parts reuse the
+ * list picks (visit-pick), the add and remove buttons and the fields above.
+ */
+.visit-route__manual,
+.visit-errand,
+.visit-costs,
+.visit-manual {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+/* Check boxes: the whole row is the target, as tall as the other controls. */
+.visit-check-field {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.visit-check {
+  display: flex;
+  min-height: var(--control-min-height);
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.25;
+  cursor: pointer;
+}
+
+.visit-check__input {
+  width: 1.375rem;
+  height: 1.375rem;
+  flex: none;
+  margin: 0;
+  accent-color: var(--color-burgundy-800);
+  cursor: pointer;
+}
+
+.visit-check__input:disabled,
+.visit-check__input:disabled + span {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.visit-check__hint {
+  padding-left: calc(1.375rem + var(--space-2));
+}
+
+/* Kirjaa matka, its total and the route menu on one row; a manual route opens below it. */
+.visit-trip__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.visit-trip__row > .visit-check-field--inline {
+  flex: none;
+}
+
+.visit-trip__route {
+  min-width: 0;
+  max-width: 22rem;
+  flex: 1;
+}
+
+.visit-trip__route > .visit-control {
+  width: 100%;
+}
+
+.visit-check-field--inline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.visit-check-field--inline .visit-check {
+  flex: none;
+}
+
+.visit-check__detail {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+/* A manual route: the places in order, then the legs with their kilometres. */
+.visit-route__places,
+.visit-route__legs {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.visit-route__place {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.visit-route__place-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.visit-route__place-row > .visit-control {
+  min-width: 0;
+  flex: 1;
+}
+
+.visit-route__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.visit-route__leg {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.5rem;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.visit-route__leg > .form-field__error {
+  grid-column: 1 / -1;
+}
+
+.visit-route__leg-places {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.visit-route__leg-places svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+.visit-route__km {
+  text-align: right;
+}
+
+.visit-route__total {
+  justify-content: flex-end;
+}
+
+/* A new errand place is found and named in a framed panel below its menu. */
+.visit-errand {
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-cream-50);
+}
+
+.visit-errand__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.visit-plan__trip .visit-route__manual {
+  max-width: 40rem;
+}
+
+/* The date of a visit filled by hand: the name above the field, as in the other fields. */
+.visit-manual__date {
+  display: grid;
+}
+
+.visit-errand__results {
+  margin-bottom: 0;
+}
+
+/* Errand search: the field and its button on one row. */
+.visit-errand__row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.visit-errand__row > .visit-control {
+  min-width: 0;
+  flex: 1;
+}
+
+.visit-errand__button {
+  flex: none;
+}
+
+.visit-errand__button:disabled,
+.visit-errand__row > .visit-control:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* Extra costs: amount, description and the remove button on one row. */
+.visit-costs__list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.visit-costs__row {
+  display: grid;
+  grid-template-columns: minmax(5.5rem, 8rem) minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+/* The lock while saving must not change the layout of the form. */
+.visit-form__lock {
+  display: contents;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Collapsible row with a second line, for example the chosen route. */
+.visit-disclosure__text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+
+.visit-disclosure__label {
+  line-height: 1;
+}
+
+.visit-disclosure__detail {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  font-weight: var(--font-weight-semibold);
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.visit-disclosure__text + .visit-note__status:empty {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  /* The manual choice beside the visit list; the list still opens over the whole row. */
+  .visit-complete__pick-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+
+  .visit-complete__pick-row > .visit-pick-menu,
+  .visit-complete__pick-row > .visit-picks__status,
+  .visit-complete__pick-row > .status-banner {
+    position: static;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .visit-complete__pick-row > .visit-check-field {
+    flex: none;
+  }
+
+  .visit-complete__pick-row .visit-check {
+    max-width: 8rem;
+    min-height: 52px;
+    font-size: 0.8125rem;
+    line-height: 1.2;
+  }
+
+  /* The narrower list button keeps one line for each part and cuts what does not fit. */
+  .visit-complete__pick-row .visit-pick-menu__toggle {
+    padding-right: var(--space-2);
+    padding-left: var(--space-3);
+  }
+
+  .visit-complete__pick-row .visit-pick-menu__placeholder {
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--font-size-base);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .visit-complete__pick-row .visit-pick-menu__toggle .visit-pick__meta {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Kirjaa matka with its total below the name, so that the route menu keeps its room. */
+  .visit-trip__row {
+    gap: var(--space-2);
+  }
+
+  .visit-trip__row > .visit-check-field--inline {
+    position: relative;
+    display: block;
+  }
+
+  .visit-trip__row .visit-check {
+    min-height: 52px;
+  }
+
+  .visit-trip__row .visit-check:has(+ .visit-check__detail) {
+    align-items: flex-start;
+    padding-top: 6px;
+  }
+
+  /* The total sits over the lower half of the row; a press there still reaches the box. */
+  .visit-trip__row .visit-check__detail {
+    position: absolute;
+    bottom: 6px;
+    left: calc(1.375rem + var(--space-2));
+    font-size: 0.8125rem;
+    line-height: 1.2;
+    pointer-events: none;
+  }
+
+  .visit-trip__route {
+    max-width: none;
+  }
+}
+
+@media (max-width: 599px) {
+  .visit-costs__row {
+    grid-template-columns: minmax(0, 6rem) minmax(0, 1fr) auto;
+  }
+}

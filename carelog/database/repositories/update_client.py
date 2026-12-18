@@ -55,6 +55,10 @@ def update_client_record(
     # from the user who performs the update.
     updates.append("updated_by_user_id = %s")
     values.append(updated_by_user_id)
+    # updated_at is set from the database clock in the statement (F15-F24):
+    # Aurora DSQL has no trigger. On PostgreSQL the trigger
+    # set_updated_at() writes the same clock value.
+    updates.append("updated_at = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')")
 
     sql = "UPDATE clients SET "
     sql += ", ".join(updates)

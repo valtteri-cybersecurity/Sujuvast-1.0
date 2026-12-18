@@ -53,7 +53,9 @@ unverified assumptions that must be checked against the AWS documentation:
     EncryptionContext  a fixed application name, the opaque scope id, the key
                        purpose and the name of the wrapping profile. Scope and
                        purpose come from the KeyContext and are the same on
-                       both sides of a rewrap. It may appear in AWS audit logs,
+                       both sides of a rewrap. Since SEC-V1-05 it also holds
+                       the decimal organization id when the KeyContext has
+                       one (AAD version 2). It may appear in AWS audit logs,
                        so it holds no record ids and no personal data.
     kek_id             a short alias. The adapter's configuration maps it to
                        the full key ARN, which does not fit this grammar.
@@ -84,12 +86,31 @@ from carelog.security.errors import KeyUnavailableError
 # of the additional authenticated data in aad.py.
 KEY_PURPOSE_BUSINESS_FIELD = "business-field"
 KEY_PURPOSE_AUTHENTICATOR_SEED = "authenticator-seed"
+# The HMAC key of the recovery code digests (SEC-V1-04). It has no AAD purpose
+# id, because it never encrypts data: it is only wrapped and unwrapped.
+KEY_PURPOSE_RECOVERY_CODE_DIGEST = "recovery-code-digest"
+KEY_PURPOSE_ALIAS_LOOKUP_DIGEST = "alias-lookup-digest"
 APPROVED_KEY_PURPOSES = frozenset(
     {
         KEY_PURPOSE_BUSINESS_FIELD,
         KEY_PURPOSE_AUTHENTICATOR_SEED,
+        KEY_PURPOSE_RECOVERY_CODE_DIGEST,
+        KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
     }
 )
+# A registry must now include a distinct active KEK for this purpose. A
+# missing entry refuses use; registration creates no production key.
+
+# The purposes whose key context may carry an organization id (AAD version
+# 2). The user-global purposes never do.
+ORGANIZATION_KEY_PURPOSES = frozenset(
+    {
+        KEY_PURPOSE_BUSINESS_FIELD,
+        KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
+    }
+)
+MIN_ORGANIZATION_ID = 1
+MAX_ORGANIZATION_ID = 2**63 - 1
 
 # Provider ids and key ids are short names chosen in server configuration. A
 # narrow set of characters keeps them safe to store and to compare.
@@ -125,6 +146,8 @@ KEY_PURPOSE_TYPE_ERROR = "key_purpose must be str"
 KEY_PURPOSE_VALUE_ERROR = "unsupported key_purpose"
 KEY_CONTEXT_TYPE_ERROR = "context must be KeyContext"
 KEY_CONTEXT_VALUE_ERROR = "incomplete key context"
+ORGANIZATION_ID_TYPE_ERROR = "organization_id must be int"
+ORGANIZATION_ID_VALUE_ERROR = "invalid organization_id"
 PURPOSE_ID_TYPE_ERROR = "purpose_id must be int"
 PURPOSE_ID_VALUE_ERROR = "unsupported purpose_id"
 APPROVED_PROVIDERS_TYPE_ERROR = "approved_providers must be a mapping"
@@ -143,10 +166,17 @@ class KeyContext:
 
     The scope id is exactly 16 bytes and not all zero. The object cannot be
     changed after it is created.
+
+    organization_id (SEC-V1-05) is set by AAD version 2 only, from the
+    authorized actor. It is allowed only for ORGANIZATION_KEY_PURPOSES. Every
+    provider must bind it to the wrapped key when it is set, and must bind
+    nothing extra when it is None, so every key of version 1 stays exactly as
+    it was.
     """
 
     scope_id: bytes
     key_purpose: str
+    organization_id: int | None = None
 
     def __post_init__(self) -> None:
         self.check_values()
@@ -159,6 +189,7 @@ class KeyContext:
         """
         _check_scope_id(self.scope_id)
         check_key_purpose(self.key_purpose)
+        _check_context_organization(self.organization_id, self.key_purpose)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -473,6 +504,25 @@ def _check_scope_id(scope_id: bytes) -> None:
     # A scope of only zero bytes usually means that it was never set.
     if scope_id == bytes(SCOPE_ID_BYTE_LENGTH):
         raise ValueError(SCOPE_ID_VALUE_ERROR)
+
+
+def _check_context_organization(organization_id: object, key_purpose: str) -> None:
+    """Raise an error unless the organization id fits the key purpose."""
+    if organization_id is None:
+        if key_purpose == KEY_PURPOSE_ALIAS_LOOKUP_DIGEST:
+            raise ValueError(ORGANIZATION_ID_VALUE_ERROR)
+        return
+    # Compare the exact type, because True would otherwise be equal to 1.
+    if type(organization_id) is not int:
+        raise TypeError(ORGANIZATION_ID_TYPE_ERROR)
+    if organization_id < MIN_ORGANIZATION_ID:
+        raise ValueError(ORGANIZATION_ID_VALUE_ERROR)
+    if organization_id > MAX_ORGANIZATION_ID:
+        raise ValueError(ORGANIZATION_ID_VALUE_ERROR)
+    # A user-global key (authenticator seed, recovery code digest) never
+    # belongs to an organization.
+    if key_purpose not in ORGANIZATION_KEY_PURPOSES:
+        raise ValueError(ORGANIZATION_ID_VALUE_ERROR)
 
 
 def _check_alias(value: str, type_error: str, value_error: str) -> None:

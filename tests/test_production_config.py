@@ -4,6 +4,7 @@ All values are synthetic. No test connects to a real database: psycopg.connect
 is replaced by a recorder in every test that reaches a connection call.
 """
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -13,8 +14,10 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
+from types import MappingProxyType
 
 import psycopg
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -36,6 +39,7 @@ from carelog.database.database_settings import load_production_database_settings
 from carelog.database.workload_credentials import WorkloadCredential
 from carelog.database.workload_credentials import get_checked_credential
 from carelog.database.workload_credentials import utc_now
+from carelog.notifications.synthetic import SyntheticNotificationProvider
 from carelog.security.dev_key_provider import DevKeyProvider
 from tests.environment_isolation import clean_ambient_environment
 from tests.environment_isolation import is_ambient_name
@@ -157,6 +161,7 @@ def make_production_environ(root_cert, changes=None):
         "CARELOG_PG_SSLROOTCERT": str(root_cert),
         "CARELOG_ALLOWED_HOSTS": "api.carelog.example",
         "CARELOG_ALLOWED_ORIGINS": "https://app.carelog.example",
+        "CARELOG_PUBLIC_BASE_URL": "https://app.carelog.example",
     }
     if changes is not None:
         for name in changes:
@@ -194,17 +199,56 @@ class SubclassOfProductionKeyProvider(FakeProductionKeyProvider):
 
 APPROVED_FAKE_PROVIDERS = {"prod-kms-x": FakeProductionKeyProvider}
 
+# A loaded digester of the recovery codes (SEC-V1-04). Production startup
+# refuses to start without one, so every positive control passes it.
+RECOVERY_KEY_AVAILABLE = True
 
-def read_blockers(environ, key_provider=None, approved_providers=None):
+
+class FakeProductionNotificationProvider:
+    provider_id = "prod-mail-x"
+
+    def send(self, notification):
+        return None
+
+
+# Production startup also refuses to start without an approved notification
+# provider and an approved lifecycle policy (SEC-V1-04), so every positive
+# control passes both. The shipped allowlists are empty; the policy approval is
+# a flag that trusted code sets after it checked the list.
+NOTIFICATION_PROVIDER = FakeProductionNotificationProvider()
+APPROVED_FAKE_NOTIFICATION_PROVIDERS = MappingProxyType(
+    {"prod-mail-x": FakeProductionNotificationProvider}
+)
+LIFECYCLE_ARGUMENTS = {
+    "notification_provider": NOTIFICATION_PROVIDER,
+    "approved_notification_providers": APPROVED_FAKE_NOTIFICATION_PROVIDERS,
+    "lifecycle_policy_approved": True,
+}
+
+
+def read_blockers(
+    environ,
+    key_provider=None,
+    approved_providers=None,
+    recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
+    lifecycle_arguments=None,
+):
     # The default allowlist approves FakeProductionKeyProvider, so that a test
     # only sees the blocker it is about. Tests of the allowlist pass their own.
+    # The recovery key is available by default for the same reason.
+    # The notification provider and the lifecycle policy are approved by
+    # default for the same reason. Tests of those blockers pass their own.
     if approved_providers is None:
         approved_providers = APPROVED_FAKE_PROVIDERS
+    if lifecycle_arguments is None:
+        lifecycle_arguments = LIFECYCLE_ARGUMENTS
     with pytest.raises(StartupSecurityError) as exc:
         startup.check_production_startup(
             environ=environ,
             key_provider=key_provider,
             approved_providers=approved_providers,
+            recovery_digest_key_available=recovery_digest_key_available,
+            **lifecycle_arguments,
         )
     return exc.value.blockers
 
@@ -748,6 +792,19 @@ def test_dev_identity_check_ignores_name_case(root_cert):
     assert "dev-identity-present" in blockers
 
 
+def test_development_outbox_blocks_production_startup(root_cert):
+    # The outbox of the operator command line writes the emailed links to
+    # files. It is a development tool and production refuses its setting.
+    environ = make_production_environ(
+        root_cert, changes={"CARELOG_LOCAL_OUTBOX_DIR": "/var/tmp/carelog-outbox"}
+    )
+
+    blockers = read_blockers(environ, key_provider=FakeProductionKeyProvider())
+
+    assert "dev-outbox-present" in blockers
+    assert startup.BLOCKER_DEV_OUTBOX_PRESENT == "dev-outbox-present"
+
+
 def test_http_dependencies_have_no_development_identity_path():
     # SEC-V1-03: the identity comes from the session cookie only. The .env
     # file and CARELOG_DEV_* variables are not part of the HTTP path.
@@ -826,9 +883,43 @@ def test_fully_valid_production_startup_passes(root_cert):
         key_provider=FakeProductionKeyProvider(),
         approved_providers=APPROVED_FAKE_PROVIDERS,
         approved_root_fingerprints=approved_root,
+        recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
+        **LIFECYCLE_ARGUMENTS,
     )
 
     assert mode == "production"
+
+
+def test_missing_recovery_key_blocks_production_startup(root_cert):
+    # Everything else is valid: only the recovery key is missing.
+    environ = make_production_environ(root_cert)
+
+    blockers = read_blockers(
+        environ,
+        key_provider=FakeProductionKeyProvider(),
+        recovery_digest_key_available=False,
+    )
+
+    assert blockers == ("recovery-key-unavailable",)
+
+
+@pytest.mark.parametrize("not_available", [False, None, 1, "yes", b"k" * 32, object()])
+def test_recovery_key_flag_must_be_exactly_true(root_cert, not_available):
+    # The caller states that the key was loaded. Only the boolean True counts.
+    environ = make_production_environ(root_cert)
+
+    blockers = read_blockers(
+        environ,
+        key_provider=FakeProductionKeyProvider(),
+        recovery_digest_key_available=not_available,
+    )
+
+    assert blockers == ("recovery-key-unavailable",)
+
+
+def test_recovery_key_blocker_holds_no_key():
+    # A blocker is only a fixed code.
+    assert startup.BLOCKER_RECOVERY_KEY_UNAVAILABLE == "recovery-key-unavailable"
 
 
 def test_unapproved_root_blocks_startup_even_with_valid_provider(monkeypatch, root_cert):
@@ -893,6 +984,8 @@ def test_platform_temporary_credentials_on_lambda_pass_aws_check(root_cert):
         environ=environ,
         key_provider=FakeProductionKeyProvider(),
         approved_providers=APPROVED_FAKE_PROVIDERS,
+        recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
+        **LIFECYCLE_ARGUMENTS,
     )
 
     assert mode == "production"
@@ -932,6 +1025,8 @@ def test_all_three_markers_with_temporary_credentials_pass_aws_check(root_cert):
         environ=environ,
         key_provider=FakeProductionKeyProvider(),
         approved_providers=APPROVED_FAKE_PROVIDERS,
+        recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
+        **LIFECYCLE_ARGUMENTS,
     )
 
     assert mode == "production"
@@ -1250,6 +1345,34 @@ def test_install_script_refuses_on_lambda_in_development(lambda_name):
     assert "must not run on AWS Lambda" in result.stderr
 
 
+def test_install_script_checks_every_runtime_capability_that_exists():
+    # SEC-V1-04: a new capability (activation, recovery, operator) must be reset
+    # and checked by the installer without a change of the script. The script
+    # takes the capabilities from RUNTIME_CAPABILITIES and does not hard-code a
+    # list, and the check function of the database package does the work.
+    from carelog.database.postgres_permissions import RUNTIME_CAPABILITIES
+
+    script = INSTALL_SCRIPT.read_text(encoding="utf-8")
+
+    assert "import RUNTIME_CAPABILITIES" in script
+    assert "import apply_runtime_permissions" in script
+    assert "capabilities = sorted(RUNTIME_CAPABILITIES)" in script
+    assert "for capability in capabilities:" in script
+    assert "apply_runtime_permissions(role_user, capability, password=password)" in script
+    for capability in RUNTIME_CAPABILITIES:
+        # No capability is named in a list of the script itself
+        assert '"' + capability + '"' not in script
+        assert "'" + capability + "'" not in script
+
+
+def test_install_script_never_creates_a_role():
+    # The roles are made by the administrator. A missing one is skipped.
+    script = INSTALL_SCRIPT.read_text(encoding="utf-8")
+
+    assert "CREATE ROLE" not in script.upper()
+    assert "Skipped runtime account" in script
+
+
 # ---------------------------------------------------------------------------
 # 6. No secrets in repr, errors or logs
 # ---------------------------------------------------------------------------
@@ -1316,7 +1439,12 @@ def test_startup_error_holds_no_values_and_has_fixed_format(root_cert):
     )
 
     with pytest.raises(StartupSecurityError) as exc:
-        startup.check_production_startup(environ=environ, key_provider=None)
+        startup.check_production_startup(
+            environ=environ,
+            key_provider=None,
+            recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
+            **LIFECYCLE_ARGUMENTS,
+        )
 
     text = str(exc.value) + repr(exc.value)
     assert exc.value.blockers == (
@@ -1419,6 +1547,8 @@ def check_valid_startup(root_cert, changes):
         key_provider=FakeProductionKeyProvider(),
         approved_providers=APPROVED_FAKE_PROVIDERS,
         approved_root_fingerprints=frozenset({file_fingerprint(root_cert)}),
+        recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
+        **LIFECYCLE_ARGUMENTS,
     )
 
 
@@ -1579,6 +1709,7 @@ def test_proxy_headers_blocker_holds_no_value(root_cert):
             environ=environ,
             key_provider=FakeProductionKeyProvider(),
             approved_providers=APPROVED_FAKE_PROVIDERS,
+            recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
         )
 
     assert "secret-marker" not in str(exc.value) + repr(exc.value)
@@ -1594,6 +1725,7 @@ def test_http_settings_blocker_holds_no_value(root_cert):
             environ=environ,
             key_provider=FakeProductionKeyProvider(),
             approved_providers=APPROVED_FAKE_PROVIDERS,
+            recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
         )
 
     assert "secret-marker" not in str(exc.value) + repr(exc.value)
@@ -1656,7 +1788,12 @@ def test_production_request_without_startup_check_gets_503(monkeypatch, reset_ga
     monkeypatch.setenv("CARELOG_ENV", "production")
     record_startup_check(app, False)
 
-    response = TestClient(app).get("/health")
+    async def request():
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.get("/health")
+
+    response = asyncio.run(request())
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}
@@ -1721,6 +1858,13 @@ def test_development_connection_kwargs_are_unchanged(monkeypatch, tmp_path):
             "password": SYNTHETIC_DEV_PASSWORD,
             "connect_timeout": 10,
             "options": "-c timezone=UTC",
+            # SEC-V1-04D-R4B (H2): a peer that stops answering fails the
+            # socket after about 4 to 5 s on Linux
+            "keepalives": 1,
+            "keepalives_idle": 2,
+            "keepalives_interval": 1,
+            "keepalives_count": 2,
+            "tcp_user_timeout": 4000,
         }
     ]
 
@@ -1803,3 +1947,141 @@ def test_clean_environment_values_return_after_cleaning():
             os.environ.pop(name, None)
         else:
             os.environ[name] = previous_value
+
+
+# ---------------------------------------------------------------------------
+# Notification provider, public base URL and lifecycle policy (SEC-V1-04)
+# ---------------------------------------------------------------------------
+
+
+def test_missing_notification_provider_blocks_production_startup(root_cert):
+    environ = make_production_environ(root_cert)
+    arguments = dict(LIFECYCLE_ARGUMENTS)
+    arguments["notification_provider"] = None
+
+    blockers = read_blockers(
+        environ,
+        key_provider=FakeProductionKeyProvider(),
+        lifecycle_arguments=arguments,
+    )
+
+    assert blockers == ("notification-provider-missing",)
+
+
+def test_notification_provider_that_is_not_approved_blocks_production_startup(root_cert):
+    # A development provider is never approved, also not when it is listed.
+    environ = make_production_environ(root_cert)
+    arguments = dict(LIFECYCLE_ARGUMENTS)
+    arguments["notification_provider"] = SyntheticNotificationProvider()
+    arguments["approved_notification_providers"] = MappingProxyType(
+        {"dev-synthetic": SyntheticNotificationProvider}
+    )
+
+    blockers = read_blockers(
+        environ,
+        key_provider=FakeProductionKeyProvider(),
+        lifecycle_arguments=arguments,
+    )
+
+    assert blockers == ("notification-provider-missing",)
+
+
+def test_shipped_notification_allowlist_approves_no_provider(root_cert):
+    # No approved mapping is passed: the allowlist of the code is empty.
+    environ = make_production_environ(root_cert)
+    arguments = {
+        "notification_provider": NOTIFICATION_PROVIDER,
+        "lifecycle_policy_approved": True,
+    }
+
+    blockers = read_blockers(
+        environ,
+        key_provider=FakeProductionKeyProvider(),
+        lifecycle_arguments=arguments,
+    )
+
+    assert blockers == ("notification-provider-missing",)
+
+
+def test_lifecycle_policy_that_is_not_approved_blocks_production_startup(root_cert):
+    environ = make_production_environ(root_cert)
+    arguments = dict(LIFECYCLE_ARGUMENTS)
+    arguments["lifecycle_policy_approved"] = False
+
+    blockers = read_blockers(
+        environ,
+        key_provider=FakeProductionKeyProvider(),
+        lifecycle_arguments=arguments,
+    )
+
+    assert blockers == ("lifecycle-policy-not-approved",)
+
+
+def test_production_startup_is_closed_by_default_for_the_lifecycle(root_cert):
+    # The three new inputs are not passed: the defaults keep production closed.
+    environ = make_production_environ(root_cert)
+
+    with pytest.raises(StartupSecurityError) as exc:
+        startup.check_production_startup(
+            environ=environ,
+            key_provider=FakeProductionKeyProvider(),
+            approved_providers=APPROVED_FAKE_PROVIDERS,
+            recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
+        )
+
+    assert exc.value.blockers == (
+        "notification-provider-missing",
+        "lifecycle-policy-not-approved",
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "http://app.carelog.example",
+        "https://app.carelog.example/",
+        "https://app.carelog.example/kutsu",
+        "https://app.carelog.example?x=1",
+        "https://app.carelog.example#t=1",
+        "https://user@app.carelog.example",
+        "https://other.carelog.example",
+        "https://app.carelog.example,https://other.carelog.example",
+        "*",
+    ],
+)
+def test_invalid_public_base_url_blocks_production_startup(root_cert, value):
+    environ = make_production_environ(
+        root_cert, changes={"CARELOG_PUBLIC_BASE_URL": value}
+    )
+
+    blockers = read_blockers(environ, key_provider=FakeProductionKeyProvider())
+
+    assert blockers == ("public-base-url-invalid",)
+
+
+def test_public_base_url_blocker_holds_no_value(root_cert):
+    environ = make_production_environ(
+        root_cert, changes={"CARELOG_PUBLIC_BASE_URL": "https://secret-marker.example"}
+    )
+
+    with pytest.raises(StartupSecurityError) as exc:
+        startup.check_production_startup(
+            environ=environ,
+            key_provider=FakeProductionKeyProvider(),
+            approved_providers=APPROVED_FAKE_PROVIDERS,
+            recovery_digest_key_available=RECOVERY_KEY_AVAILABLE,
+            **LIFECYCLE_ARGUMENTS,
+        )
+
+    assert "public-base-url-invalid" in exc.value.blockers
+    assert "secret-marker" not in str(exc.value) + repr(exc.value)
+
+
+def test_public_base_url_is_not_checked_in_development():
+    mode = startup.check_production_startup(
+        environ={"CARELOG_ENV": "development", "CARELOG_PUBLIC_BASE_URL": "not-a-url"},
+    )
+
+    assert mode == "development"

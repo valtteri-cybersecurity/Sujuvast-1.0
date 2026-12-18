@@ -18,6 +18,7 @@ import pytest
 
 from carelog.security import aad
 from carelog.security import disaster_recovery as dr
+from carelog.security import envelope as env
 from carelog.security import key_management as km
 from carelog.security import key_retirement as ret
 from carelog.security import recovery_bundle as rb
@@ -46,8 +47,10 @@ ENDPOINT_ID = "dsql-restore-1"
 OTHER_ENDPOINT_ID = "dsql-other-1"
 BUSINESS = km.KEY_PURPOSE_BUSINESS_FIELD
 AUTHENTICATOR = km.KEY_PURPOSE_AUTHENTICATOR_SEED
+RECOVERY_DIGEST = km.KEY_PURPOSE_RECOVERY_CODE_DIGEST
 BIZ_KEK = "biz-kek"
 AUTH_KEK = "auth-kek"
+RECOVERY_KEK = "recovery-kek"
 KEY_OLD = bytes(range(1, 33))
 KEY_NEW = bytes(range(33, 65))
 AUTH_KEY = bytes(range(97, 129))
@@ -170,6 +173,21 @@ def default_entries(provider_id=DEV_PROVIDER_ID):
             kek_id=AUTH_KEK,
             kek_version=1,
             key_purpose=AUTHENTICATOR,
+            key_state="active",
+            provider_id=provider_id,
+        ),
+        # Every approved key purpose needs one active entry (SEC-V1-04).
+        make_entry(
+            kek_id=RECOVERY_KEK,
+            kek_version=1,
+            key_purpose=RECOVERY_DIGEST,
+            key_state="active",
+            provider_id=provider_id,
+        ),
+        make_entry(
+            kek_id="alias-lookup-kek",
+            kek_version=1,
+            key_purpose=km.KEY_PURPOSE_ALIAS_LOOKUP_DIGEST,
             key_state="active",
             provider_id=provider_id,
         ),
@@ -1458,6 +1476,80 @@ def test_moved_record_location_is_unreadable():
     blockers = step_blockers(world)
 
     assert blockers == (dr.BLOCKER_ENVELOPE_UNREADABLE,)
+
+
+# KNOWN LIMIT (SEC-INTEGRATION-FINAL): disaster recovery cannot verify AAD
+# version 2 yet. StoredLocation has no OrganizationBinding and the integrity
+# step opens with open_field (version 1 only). A version 2 value in a bundle is
+# therefore reported as unreadable and traffic stays closed (fail closed); it
+# is never opened as version 1. This test pins that limit. It must change
+# together with the disaster recovery support of version 2, which is a
+# condition before the version 2 write gate is opened.
+
+
+class RecordingRecoveryProvider:
+    """The recovery key provider of a world, recording every unwrap."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.unwrapped = []
+
+    @property
+    def provider_id(self):
+        return self.inner.provider_id
+
+    @property
+    def environment(self):
+        return self.inner.environment
+
+    def create_data_key(self, *, context):
+        return self.inner.create_data_key(context=context)
+
+    def unwrap_data_key(self, wrapped, *, context):
+        self.unwrapped.append((wrapped, context))
+        return self.inner.unwrap_data_key(wrapped, context=context)
+
+
+def test_a_version_2_value_in_a_bundle_is_unreadable_and_never_opened_as_version_1(monkeypatch):
+    world = standard_world()
+    binding = aad.OrganizationBinding(
+        organization_id=1, client_id=4, profile_type=aad.PROFILE_TYPE_BUSINESS_CUSTOMER
+    )
+    # The value is made with the write gate opened for this one call only
+    with monkeypatch.context() as patch:
+        patch.setattr(env, "ORGANIZATION_SEALING_ENABLED", True)
+        sealed = env.seal_organization_field(
+            world.sealing_provider,
+            scope_id=SCOPE_ONE,
+            field=aad.CLIENT_CITY,
+            record_id=4,
+            revision=1,
+            binding=binding,
+            plaintext=b"synthetic-4-rev-1",
+        )
+    assert sealed.aad_version == 2
+    world.records.append(
+        rb.StoredVersion(
+            location=rb.StoredLocation(scope_id=SCOPE_ONE, field=aad.CLIENT_CITY, record_id=4),
+            revision=1,
+            envelope=sealed,
+        )
+    )
+    provider = RecordingRecoveryProvider(world.key_provider)
+    world.key_provider = provider
+
+    run_steps(world, 4)
+    blockers = step_blockers(world)
+
+    assert blockers == (dr.BLOCKER_ENVELOPE_UNREADABLE,)
+    assert world.gate.is_isolated() is True
+    # The version 1 values before it (the bundle order is kept) were opened;
+    # the version 2 value never reached the key provider, so it was not tried
+    # as version 1, and every unwrap of the run had a version 1 context
+    assert len(provider.unwrapped) > 0
+    for wrapped, context in provider.unwrapped:
+        assert wrapped != sealed.wrapped
+        assert context.organization_id is None
 
 
 # Interruption, restart and repetition

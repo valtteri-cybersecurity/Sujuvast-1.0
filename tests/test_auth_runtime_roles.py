@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import datetime
 from secrets import token_bytes, token_hex
 
@@ -6,6 +7,7 @@ import pytest
 from psycopg import sql
 
 from carelog.database import postgres_permissions
+from carelog.database.postgres_migrations import activation_verifier_candidate
 from carelog.database.repositories.advance_auth_generation import advance_auth_generation
 from carelog.database.repositories.auth_statement import AuthStatementError
 from carelog.database.repositories.consume_one_time_token import consume_one_time_token
@@ -36,11 +38,16 @@ from carelog.database.repositories.revoke_user_sessions import revoke_user_sessi
 from carelog.database.repositories.update_password_credential import (
     update_password_credential,
 )
+from tests.legacy_activation_matrix import LEGACY_ACTIVATION
+from tests.legacy_activation_matrix import legacy_activation_registered
 from tests.postgres_helpers import (
     assert_postgres_error,
+    create_definer_role,
+    drop_definer_role,
     insert_membership,
     insert_organization,
     insert_user,
+    set_token_logging_settings,
 )
 
 
@@ -71,6 +78,9 @@ CAPABILITIES = (
     "rate_limit",
     "rate_limit_maintenance",
     "mfa_maintenance",
+    "activation",
+    "recovery",
+    "operator",
 )
 
 
@@ -88,25 +98,102 @@ def runtime_roles(migrated_cursor, connect_to_test_postgres):
     # autocommit: CREATE ROLE and DROP ROLE cannot run in a transaction
     admin_connection = connect_to_test_postgres(autocommit=True)
     created = []
+    # The owner role of the definer functions (v024), made once per test for
+    # the first capability that executes them, and the runtime roles that
+    # may execute them.
+    definer_roles = []
+    executors = []
 
     def create_role(capability):
         role = f"carelog_test_{capability.replace('_', '')}_{token_hex(6)}"
         password = token_hex(16)
 
+        # F-R04: as in production, the verifier login is NOINHERIT (the
+        # check refuses an inheriting one); every other login keeps the
+        # default INHERIT.
+        attributes = "LOGIN"
+        if capability == "activation_verifier":
+            attributes = "LOGIN NOINHERIT"
+
         admin_connection.execute(
-            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+            sql.SQL("CREATE ROLE {} " + attributes + " PASSWORD {}").format(
                 sql.Identifier(role), sql.Literal(password)
             )
         )
 
         created.append(role)
-        postgres_permissions.grant_runtime_permissions(migrated_cursor, role, owner, capability)
-        postgres_permissions.check_runtime_permissions(migrated_cursor, role, capability)
+        # The test-only v024 activation matrix exists only for this grant
+        # and check (tests/legacy_activation_matrix.py).
+        registration = nullcontext()
+        if capability == LEGACY_ACTIVATION:
+            registration = legacy_activation_registered()
+        with registration:
+            executes_functions = len(postgres_permissions.get_runtime_functions(capability)) > 0
+
+            if executes_functions:
+                # As in an installation: the definer role owns the functions
+                # before EXECUTE is granted, and the role settings keep the raw
+                # token out of the server log.
+                if len(definer_roles) == 0:
+                    definer_roles.append(
+                        create_definer_role(admin_connection, migrated_cursor, owner)
+                    )
+                set_token_logging_settings(admin_connection, role)
+                executors.append(role)
+
+            postgres_permissions.grant_runtime_permissions(migrated_cursor, role, owner, capability)
+
+            if executes_functions:
+                # SEC-V1-04C: the check accepts only the definer role that this
+                # fixture created, never the production default name
+                postgres_permissions.check_runtime_permissions(
+                    migrated_cursor, role, capability, definer_role=definer_roles[0]
+                )
+                postgres_permissions.check_definer_permissions(
+                    migrated_cursor, definer_roles[0], owner, tuple(executors)
+                )
+            else:
+                postgres_permissions.check_runtime_permissions(migrated_cursor, role, capability)
 
         def connect_as_role():
             return connect_to_test_postgres(database=database, user=role, password=password)
 
         return role, connect_as_role
+
+    def create_activation_verifier(activation_role):
+        role = f"carelog_test_verifier_{token_hex(6)}"
+        password = token_hex(16)
+        with admin_connection.cursor() as admin_cursor:
+            activation_verifier_candidate.create_verifier_role(admin_cursor, role)
+            created.append(role)
+            admin_cursor.execute(
+                sql.SQL("ALTER ROLE {} PASSWORD {}").format(
+                    sql.Identifier(role), sql.Literal(password)
+                )
+            )
+        # The registered matrix of v025, as install.sh applies it
+        postgres_permissions.grant_runtime_permissions(
+            migrated_cursor, role, owner, "activation_verifier"
+        )
+        executors.append(role)
+        activation_verifier_candidate.validate(
+            migrated_cursor,
+            activation_role=activation_role,
+            verifier_role=role,
+            owner=owner,
+            definer_role=definer_roles[0],
+        )
+
+        def connect_as_verifier():
+            return connect_to_test_postgres(database=database, user=role, password=password)
+
+        return role, connect_as_verifier
+
+    # The definer role of this test (none until a capability that executes
+    # the definer functions is created). check_capability_permissions reads
+    # it, so a test can run the check again without a second fixture.
+    create_role.definer_roles = definer_roles
+    create_role.create_activation_verifier = create_activation_verifier
 
     yield owner, create_role
 
@@ -121,10 +208,30 @@ def runtime_roles(migrated_cursor, connect_to_test_postgres):
         migrated_cursor.execute(
             sql.SQL("REVOKE ALL ON SCHEMA public FROM {}").format(user)
         )
+        # Also the EXECUTE and USAGE of the definer functions and their schema
+        migrated_cursor.execute(sql.SQL("DROP OWNED BY {}").format(user))
 
         admin_connection.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(user))
 
+    for definer_role in definer_roles:
+        drop_definer_role(admin_connection, migrated_cursor, definer_role, owner)
+
     admin_connection.close()
+
+
+def check_capability_permissions(cursor, create_role, role, capability):
+    # check_runtime_permissions for a role made by create_role of
+    # runtime_roles. A capability that executes the definer functions is
+    # checked against the random definer role that the fixture created for
+    # this test (SEC-V1-04C): the production default name does not own the
+    # functions on the test server.
+    if len(postgres_permissions.get_runtime_functions(capability)) == 0:
+        postgres_permissions.check_runtime_permissions(cursor, role, capability)
+        return
+
+    postgres_permissions.check_runtime_permissions(
+        cursor, role, capability, definer_role=create_role.definer_roles[0]
+    )
 
 
 def seed_account(cursor):
@@ -209,6 +316,22 @@ APPEND_ONLY_TABLES = (
     "session_revocations",
     "one_time_tokens",
     "one_time_token_consumptions",
+    # The account lifecycle tables of v023 (SEC-V1-04). A marker, a grant or
+    # a process row is never updated; only the expiry cleanup of the
+    # maintenance capability deletes the process rows.
+    "invitations",
+    "invitation_consumptions",
+    "invitation_revocations",
+    "account_activations",
+    "account_activation_completions",
+    "password_resets",
+    "password_reset_consumptions",
+    "step_up_proofs",
+    "step_up_proof_consumptions",
+    "platform_permissions",
+    "platform_permission_revocations",
+    "organization_provisioning_requests",
+    "recovery_digest_keys",
 )
 
 
@@ -257,11 +380,11 @@ def test_grant_removes_update_and_delete_left_from_an_older_environment(
 
     # The check refuses the leftover privileges
     with pytest.raises(RuntimeError, match="excessive privilege"):
-        postgres_permissions.check_runtime_permissions(migrated_cursor, role, capability)
+        check_capability_permissions(migrated_cursor, create_role, role, capability)
 
     # The approved grant process removes them, and the check then passes
     postgres_permissions.grant_runtime_permissions(migrated_cursor, role, owner, capability)
-    postgres_permissions.check_runtime_permissions(migrated_cursor, role, capability)
+    check_capability_permissions(migrated_cursor, create_role, role, capability)
     assert count_forbidden_privileges(migrated_cursor, role, capability) == 0
 
 
@@ -311,7 +434,10 @@ def test_credential_role_can_run_its_statements(migrated_cursor, runtime_roles):
 # MEMBERSHIP FENCES (SEC-V1-02)
 
 
-FENCE_CAPABILITIES = ("auth", "auth_state", "credential")
+# "activation" is in neither list: it reads memberships and organizations
+# for the activation of an invitation. Since SEC-V1-04 section 20 it writes
+# neither; its definer functions do.
+FENCE_CAPABILITIES = ("auth", "auth_state", "credential", "recovery", "operator")
 NO_FENCE_CAPABILITIES = (
     "identity",
     "auth_maintenance",
@@ -611,7 +737,7 @@ def test_auth_maintenance_role_removes_expired_rows(migrated_cursor, runtime_rol
     connection.autocommit = True
 
     with connection, connection.cursor() as cursor:
-        deleted = delete_expired_auth_records(cursor)
+        deleted = delete_expired_auth_records(cursor, 100)
         cursor.execute("SELECT id, expires_at FROM sessions")
         remaining = cursor.fetchall()
 

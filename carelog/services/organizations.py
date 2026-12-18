@@ -25,6 +25,7 @@ from carelog.database.postgres_migrations.v022_organizations import INDUSTRIES
 from carelog.database.postgres_migrations.v022_organizations import (
     MAX_ORGANIZATION_NAME_LENGTH,
 )
+from carelog.database.repositories.bump_account_fence import bump_account_fence
 from carelog.database.repositories.bump_organization_fences import (
     bump_organization_fences,
 )
@@ -32,17 +33,28 @@ from carelog.database.repositories.insert_membership import insert_membership
 from carelog.database.repositories.insert_organization import insert_organization
 from carelog.database.repositories.lock_organization import lock_organization
 from carelog.database.repositories.select_organization import select_organization
+from carelog.database.repositories.select_session_is_current import (
+    select_session_is_current,
+)
 from carelog.database.repositories.select_user_account import select_user_account
+from carelog.database.repositories.select_user_memberships import (
+    select_user_memberships,
+)
 from carelog.database.repositories.update_organization_active import (
     update_organization_active,
 )
 from carelog.services.authorization import ALLOWED_ROLES
 from carelog.services.authorization import authorize_read
+from carelog.services.authorization import context_has_expired
+from carelog.services.authorization import require_security_context
 from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import validate_access
 from carelog.services.exceptions import InputValidationError
 from carelog.services.exceptions import InvalidTargetUserError
+from carelog.services.exceptions import OrganizationAccessDeniedError
 from carelog.services.text_validation import reject_null_character
+
+MEMBERSHIPS_DENIED = "Organization access denied"
 
 
 def validate_organization_name(name: object) -> str:
@@ -112,6 +124,32 @@ def get_organization(access) -> dict:
             connection.close()
 
 
+def list_own_memberships(context: object, connect: object = None) -> list[dict]:
+    """The active memberships of the authenticated user (protected read).
+
+    The user and the session come ONLY from the SecurityContext of the
+    validated session, never from a request, so a person sees only their own
+    memberships. Each item has the organization id, its name, its industry and
+    the role of the user in it. Inactive memberships and inactive
+    organizations are not listed, and nothing about other members is read. The
+    account and the session are checked again in the transaction, so a session
+    that was revoked a moment ago sees nothing.
+    """
+    context = require_security_context(context)
+    if connect is None:
+        connect = get_postgres_connection
+
+    if context_has_expired(context):
+        raise OrganizationAccessDeniedError(MEMBERSHIPS_DENIED)
+
+    def work(cursor):
+        if not select_session_is_current(cursor, context.user_id, context.session_id):
+            raise OrganizationAccessDeniedError(MEMBERSHIPS_DENIED)
+        return select_user_memberships(cursor, context.user_id)
+
+    return run_protected_transaction(connect, work)
+
+
 def create_organization(name: str, industry: str, first_admin_user_id: int) -> int:
     """Operator: create an organization with an existing active first admin."""
     name = validate_organization_name(name)
@@ -119,8 +157,14 @@ def create_organization(name: str, industry: str, first_admin_user_id: int) -> i
     first_admin_user_id = validate_member_user_id(first_admin_user_id)
 
     def work(cursor):
-        # The account row is locked, as in services/users.py
-        user = select_user_account(cursor, first_admin_user_id, for_update=True)
+        # The account fence is written first, so the account cannot be
+        # deactivated while the organization is created (a deactivation writes
+        # the same fence). The application has no privilege to lock the
+        # account row itself. The state is read after the fence.
+        if not bump_account_fence(cursor, first_admin_user_id):
+            raise InvalidTargetUserError("The first admin must be an active user")
+
+        user = select_user_account(cursor, first_admin_user_id)
 
         if user is None or not user["is_active"]:
             raise InvalidTargetUserError("The first admin must be an active user")
@@ -142,9 +186,14 @@ def add_existing_member(organization_id: int, user_id: int, role: str) -> int:
         if lock_organization(cursor, organization_id) is None:
             raise InputValidationError("Organization not found")
 
-        # The account row is locked, as in services/users.py, so the account
-        # cannot be deactivated while the membership is added
-        user = select_user_account(cursor, user_id, for_update=True)
+        # The account fence is written after the organization row (design 5.1)
+        # and before the state is read, so the account cannot be deactivated
+        # while the membership is added. The application has no privilege to
+        # lock the account row itself.
+        if not bump_account_fence(cursor, user_id):
+            raise InvalidTargetUserError("The member must be an active user")
+
+        user = select_user_account(cursor, user_id)
 
         if user is None or not user["is_active"]:
             raise InvalidTargetUserError("The member must be an active user")
@@ -158,7 +207,18 @@ def add_existing_member(organization_id: int, user_id: int, role: str) -> int:
 
 
 def set_organization_active(organization_id: int, is_active: bool) -> bool:
-    """Operator: activate or deactivate an organization. False if unknown."""
+    """Operator: activate or deactivate an organization. False if unknown.
+
+    Open invitations (SEC-V1-04): nothing is written to them here, on purpose.
+    An invitation is checked when it is used: the redemption, the activation
+    completion and the acceptance lock this organization row and their
+    statements require an active organization, so while the organization is
+    inactive no invitation of it can be redeemed, completed or accepted. The
+    invitations stay in the list of the admins, and they work again if the
+    organization is activated before they expire. Revoking them here would
+    make a short pause irreversible and would add a write that the rows
+    cannot use. An admin or an operator can still revoke an invitation.
+    """
     organization_id = validate_organization_id(organization_id)
 
     if type(is_active) is not bool:

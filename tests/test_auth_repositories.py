@@ -507,7 +507,7 @@ def test_delete_expired_auth_records_removes_only_expired_rows(migrated_cursor):
     )
     insert_one_time_token(migrated_cursor, user_id, "activation", live_digest, FUTURE)
 
-    deleted = delete_expired_auth_records(migrated_cursor)
+    deleted = delete_expired_auth_records(migrated_cursor, 100)
 
     assert deleted == {"sessions": 1, "one_time_tokens": 1}
     assert select_session(migrated_cursor, expired_digest) is None
@@ -516,7 +516,7 @@ def test_delete_expired_auth_records_removes_only_expired_rows(migrated_cursor):
 
 
 def test_delete_expired_auth_records_with_nothing_to_remove(migrated_cursor):
-    assert delete_expired_auth_records(migrated_cursor) == {
+    assert delete_expired_auth_records(migrated_cursor, 100) == {
         "sessions": 0,
         "one_time_tokens": 0,
     }

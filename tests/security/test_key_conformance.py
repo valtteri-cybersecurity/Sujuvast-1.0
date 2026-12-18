@@ -69,7 +69,14 @@ class FakeVault:
 
     def wrap_key(self, context, plaintext_key):
         handle = secrets.token_bytes(16)
-        self._table[handle] = (context.key_purpose, context.scope_id, plaintext_key)
+        # SEC-V1-05: the organization of the context is bound too, as every
+        # provider must do (None for a context without one)
+        self._table[handle] = (
+            context.key_purpose,
+            context.scope_id,
+            context.organization_id,
+            plaintext_key,
+        )
         return km.WrappedDataKey(
             provider_id=FAKE_PROVIDER_ID,
             kek_id=KEK_ID,
@@ -85,8 +92,10 @@ class FakeVault:
         entry = self._table.get(wrapped.wrapped_key)
         if entry is None:
             raise KeyUnavailableError(FAKE_MISSING_KEY_MESSAGE)
-        purpose, scope_id, plaintext_key = entry
+        purpose, scope_id, organization_id, plaintext_key = entry
         if purpose != context.key_purpose or scope_id != context.scope_id:
+            raise EncryptedDataError("wrapped key data was rejected")
+        if organization_id != context.organization_id:
             raise EncryptedDataError("wrapped key data was rejected")
         return plaintext_key
 
@@ -317,6 +326,58 @@ def test_wrong_purpose_prevents_unwrap_and_rewrap(pair):
         km.unwrap_checked_data_key(pair.runtime, generated.wrapped, context=other_purpose)
     with pytest.raises(EncryptedDataError):
         maint.rewrap_checked_data_key(pair.maintenance, generated.wrapped, context=other_purpose)
+
+
+# SEC-V1-05: the organization id of the key context (AAD version 2). Every
+# provider must bind it: a key of organization A never opens or rewraps with
+# the context of organization B, or with no organization, and a key without
+# an organization never opens with one. A provider that ignored the field
+# would fail these tests.
+ORGANIZATION_A_CONTEXT = km.KeyContext(scope_id=SCOPE_ID, key_purpose=PURPOSE, organization_id=7)
+ORGANIZATION_B_CONTEXT = km.KeyContext(scope_id=SCOPE_ID, key_purpose=PURPOSE, organization_id=8)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [ORGANIZATION_B_CONTEXT, CONTEXT],
+    ids=["other-organization", "no-organization"],
+)
+def test_a_key_of_one_organization_never_opens_or_rewraps_in_another_context(pair, other):
+    generated = km.create_checked_data_key(pair.runtime, context=ORGANIZATION_A_CONTEXT)
+
+    with pytest.raises(EncryptedDataError):
+        km.unwrap_checked_data_key(pair.runtime, generated.wrapped, context=other)
+    with pytest.raises(EncryptedDataError):
+        maint.rewrap_checked_data_key(pair.maintenance, generated.wrapped, context=other)
+
+    data_key = km.unwrap_checked_data_key(
+        pair.runtime, generated.wrapped, context=ORGANIZATION_A_CONTEXT
+    )
+    assert data_key == generated.plaintext_key
+
+
+def test_a_key_without_an_organization_never_opens_with_one(pair):
+    generated = km.create_checked_data_key(pair.runtime, context=CONTEXT)
+
+    with pytest.raises(EncryptedDataError):
+        km.unwrap_checked_data_key(pair.runtime, generated.wrapped, context=ORGANIZATION_A_CONTEXT)
+    with pytest.raises(EncryptedDataError):
+        maint.rewrap_checked_data_key(
+            pair.maintenance, generated.wrapped, context=ORGANIZATION_A_CONTEXT
+        )
+
+
+def test_a_rewrap_keeps_the_organization_of_the_key(pair):
+    generated = km.create_checked_data_key(pair.runtime, context=ORGANIZATION_A_CONTEXT)
+
+    rewrapped = maint.rewrap_checked_data_key(
+        pair.maintenance, generated.wrapped, context=ORGANIZATION_A_CONTEXT
+    )
+
+    data_key = km.unwrap_checked_data_key(pair.runtime, rewrapped, context=ORGANIZATION_A_CONTEXT)
+    assert data_key == generated.plaintext_key
+    with pytest.raises(EncryptedDataError):
+        km.unwrap_checked_data_key(pair.runtime, rewrapped, context=ORGANIZATION_B_CONTEXT)
 
 
 UNKNOWN_KEY_CHANGES = [

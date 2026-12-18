@@ -56,6 +56,7 @@ from tests.api.auth_http_support import runtime_roles
 from tests.api.auth_http_support import send_case
 from tests.api.auth_http_support import take_snapshot
 from tests.api.auth_http_support import world
+from tests.postgres_helpers import insert_pending_identity
 from tests.test_session_service import WIDE_POLICY
 from tests.test_session_service import ledger_max
 
@@ -67,9 +68,19 @@ FORBIDDEN = {"detail": "Forbidden"}
 INVALID_INPUT = {"detail": "Invalid input"}
 
 MISSING_ID = 9_999_999
+ALIAS_ROUTE_PREFIX = "/api/v1/alias-clients"
 UNKNOWN_ORGANIZATION = 2_000_000
 
-PATH_KIND_NAMES = ("client", "service", "trip", "visit", "note", "expense", "user")
+PATH_KIND_NAMES = (
+    "client",
+    "service",
+    "trip",
+    "visit",
+    "note",
+    "expense",
+    "user",
+    "invitation",
+)
 
 PUBLIC_ROUTE_LIST = (
     ("GET", "/health"),
@@ -82,11 +93,50 @@ PUBLIC_ROUTE_LIST = (
     ("POST", "/api/v1/auth/login"),
     ("POST", "/api/v1/auth/mfa"),
     ("POST", "/api/v1/auth/logout"),
+    # SEC-V1-04: the request for a password reset has no session and no token
+    ("POST", "/api/v1/auth/password-reset/request"),
 )
 
+# The routes that need a session but no organization
 SESSION_ROUTE_LIST = (
     ("GET", "/api/v1/auth/session"),
     ("POST", "/api/v1/auth/logout-all"),
+    # SEC-V1-04: the account lifecycle of a signed-in person
+    ("GET", "/api/v1/auth/organizations"),
+    ("GET", "/api/v1/auth/mfa/status"),
+    ("POST", "/api/v1/auth/step-up"),
+    ("POST", "/api/v1/auth/password"),
+    ("POST", "/api/v1/auth/mfa/authenticator"),
+    ("POST", "/api/v1/auth/mfa/authenticator/confirm"),
+    ("POST", "/api/v1/auth/mfa/recovery-codes"),
+    ("POST", "/api/v1/auth/invitations/accept"),
+    ("POST", "/api/v1/platform/organizations"),
+)
+
+# SEC-V1-04: the routes that a person without a session uses with a token (an
+# emailed token in the body, or a process cookie)
+TOKEN_ROUTE_LIST = (
+    ("POST", "/api/v1/auth/invitations/inspect"),
+    ("POST", "/api/v1/auth/invitations/redeem"),
+    ("POST", "/api/v1/auth/password-reset/complete"),
+    ("POST", "/api/v1/auth/activation/authenticator"),
+    ("POST", "/api/v1/auth/activation/complete"),
+    ("POST", "/api/v1/auth/mfa/recovery"),
+    ("POST", "/api/v1/auth/recovery/authenticator"),
+    ("POST", "/api/v1/auth/recovery/complete"),
+)
+
+# The organization routes of the lifecycle (SEC-V1-04). Everything else with
+# "organization" in its path is refused below: the operator functions of the
+# organization (create, add a member, set the active flag) have no route.
+REVIEWED_ORGANIZATION_ROUTES = (
+    ("GET", "/api/v1/organization"),
+    ("GET", "/api/v1/auth/organizations"),
+    ("POST", "/api/v1/platform/organizations"),
+    ("GET", "/api/v1/organization/invitations"),
+    ("POST", "/api/v1/organization/invitations"),
+    ("DELETE", "/api/v1/organization/invitations/{invitation_id}"),
+    ("POST", "/api/v1/organization/invitations/{invitation_id}/resend"),
 )
 
 
@@ -198,16 +248,20 @@ def test_cases_cover_every_organization_route():
     assert found == covered
 
 
-def test_only_the_reviewed_routes_are_public_or_session_only():
+def test_only_the_reviewed_routes_are_public_token_or_session_only():
     public = set()
+    token = set()
     session_only = set()
     for info in list_routes():
         if info.kind == "public":
             public.add((info.method, info.path))
+        elif info.kind == "token":
+            token.add((info.method, info.path))
         elif info.kind == "session":
             session_only.add((info.method, info.path))
 
     assert public == set(PUBLIC_ROUTE_LIST)
+    assert token == set(TOKEN_ROUTE_LIST)
     assert session_only == set(SESSION_ROUTE_LIST)
 
 
@@ -220,9 +274,13 @@ def test_organization_routes_have_no_operator_function():
         assert "operator" not in text
         assert "admin" not in text
         if "organization" in text:
-            # Only the read of the own organization exists
-            assert (info.method, info.path) == ("GET", "/api/v1/organization")
+            # Only the reviewed routes exist: the own organization, the own
+            # memberships, the invitations of the organization and the
+            # provisioning of a new organization
+            assert (info.method, info.path) in REVIEWED_ORGANIZATION_ROUTES
     assert ("GET", "/api/v1/organization") in paths
+    for reviewed in REVIEWED_ORGANIZATION_ROUTES:
+        assert reviewed in paths
 
 
 # B. NO SESSION
@@ -504,17 +562,25 @@ def test_a_role_is_decided_per_organization(world):
     assert "bob.sec23@example.com" in emails
     assert "alice.sec23@example.com" not in emails
 
-    new_user = {"email": "added.sec23@example.com", "display_name": "Added", "role": "worker"}
-    refused = dual.post("/api/v1/users", new_user, org=org_a)
-    created = dual.post("/api/v1/users", new_user, org=org_b)
+    # Changing the role of a member is admin only, in the organization of the
+    # request
+    worker_a_path = "/api/v1/users/" + str(world.user["worker_a"])
+    worker_b_path = "/api/v1/users/" + str(world.user["worker_b"])
+    refused = dual.send("PATCH", worker_a_path, body={"role": "admin"}, org=org_a)
+    changed = dual.send("PATCH", worker_b_path, body={"role": "admin"}, org=org_b)
     assert refused.status_code == 403
-    assert created.status_code == 201
+    assert changed.status_code == 204
     env.cursor.execute(
-        "SELECT organization_id FROM organization_memberships WHERE user_id = %s",
-        (created.json()["id"],),
+        "SELECT organization_id, role FROM organization_memberships WHERE user_id = %s "
+        "ORDER BY organization_id",
+        (world.user["worker_b"],),
     )
-    rows = env.cursor.fetchall()
-    assert rows == [(org_b,)]
+    assert env.cursor.fetchall() == [(org_b, "admin")]
+    env.cursor.execute(
+        "SELECT role FROM organization_memberships WHERE user_id = %s",
+        (world.user["worker_a"],),
+    )
+    assert env.cursor.fetchall() == [("worker",)]
 
     # Changing the worker of a visit is admin only
     visit_a = world.ids["A"]["visit"]
@@ -543,7 +609,6 @@ def test_the_global_role_of_an_account_is_not_an_authorization(world):
 
     for method, path, body in (
         ("GET", "/api/v1/users", None),
-        ("POST", "/api/v1/users", {"email": "x.sec23@example.com", "display_name": "X", "role": "admin"}),
         ("PATCH", "/api/v1/users/" + str(world.user["worker_a"]), {"role": "admin"}),
         ("POST", "/api/v1/users/" + str(world.user["worker_a"]) + "/deactivate", None),
     ):
@@ -560,11 +625,6 @@ def test_a_worker_cannot_use_the_admin_functions_of_the_own_organization(world):
     before = take_snapshot(world.env.cursor)
 
     users = worker.get("/api/v1/users", org=org_a)
-    created = worker.post(
-        "/api/v1/users",
-        {"email": "w.sec23@example.com", "display_name": "W", "role": "worker"},
-        org=org_a,
-    )
     promoted = worker.send(
         "PATCH",
         "/api/v1/users/" + str(world.user["worker_a"]),
@@ -572,7 +632,7 @@ def test_a_worker_cannot_use_the_admin_functions_of_the_own_organization(world):
         org=org_a,
     )
 
-    for response in (users, created, promoted):
+    for response in (users, promoted):
         assert response.status_code == 403
     assert take_snapshot(world.env.cursor) == before
 
@@ -601,7 +661,7 @@ def test_inactive_membership_is_denied_on_every_route(world):
 def test_deactivated_account_is_denied_on_every_route(world):
     env = world.env
     worker = world.browser("worker_a")
-    env.cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (world.user["worker_a"],))
+    env.cursor.execute("UPDATE users SET is_active = false, lifecycle_state = 'deactivated' WHERE id = %s", (world.user["worker_a"],))
     before = take_snapshot(env.cursor)
     failures = []
 
@@ -723,6 +783,55 @@ def test_every_unsafe_route_with_a_session_needs_origin_and_csrf(world, name, ke
     assert alice.get(SESSION_PATH).status_code == 200
 
 
+def unsafe_lifecycle_routes():
+    # Every unsafe route of the account lifecycle: the request for a reset, the
+    # token routes and the session routes
+    routes = []
+    for method, path in PUBLIC_ROUTE_LIST:
+        if path == "/api/v1/auth/password-reset/request":
+            routes.append((method, path))
+    for method, path in TOKEN_ROUTE_LIST:
+        routes.append((method, path))
+    for method, path in SESSION_ROUTE_LIST:
+        if method != "GET":
+            routes.append((method, path))
+    return routes
+
+
+def test_the_unsafe_lifecycle_routes_are_enumerated_from_the_route_table():
+    in_table = set()
+    for info in list_routes():
+        if info.kind in ("token", "session", "public"):
+            if info.method not in ("GET", "HEAD", "OPTIONS"):
+                in_table.add((info.method, info.path))
+
+    listed = set(unsafe_lifecycle_routes())
+    listed.add(("POST", "/api/v1/auth/login"))
+    listed.add(("POST", "/api/v1/auth/mfa"))
+    listed.add(("POST", "/api/v1/auth/logout"))
+
+    assert in_table == listed
+
+
+@pytest.mark.parametrize("name,keywords", UNSAFE_ATTACKS)
+def test_every_unsafe_lifecycle_route_needs_origin_and_csrf(world, name, keywords):
+    env = world.env
+    alice = world.browser("alice")
+    alice.fetch_csrf()
+    before = take_snapshot(env.cursor)
+    failures = []
+
+    for method, path in unsafe_lifecycle_routes():
+        response = alice.send(method, path, **keywords)
+        if response.status_code != 403 or response.json() != FORBIDDEN:
+            failures.append(method + " " + path + " -> " + str(response.status_code))
+
+    assert failures == []
+    assert take_snapshot(env.cursor) == before
+    # Nothing was revoked either
+    assert alice.get(SESSION_PATH).status_code == 200
+
+
 def test_the_csrf_token_of_another_browser_is_not_accepted(world):
     alice = world.browser("alice")
     other = Browser()
@@ -753,11 +862,18 @@ def test_safe_methods_need_no_csrf_and_do_not_change_anything(world):
     results = run_cases(alice, get_cases, world.org["A"], csrf=False, origin=False)
 
     for case, response in results:
-        assert response.status_code in (200, 404), describe(case)
+        if case.template.startswith(ALIAS_ROUTE_PREFIX):
+            # The alias profile is not available yet: a member gets 403.
+            assert response.status_code == 403, describe(case)
+        else:
+            assert response.status_code in (200, 404), describe(case)
     assert take_snapshot(world.env.cursor) == before
 
 
 # H. PRIVILEGED FIELDS AND NEW ACCOUNTS
+#
+# SEC-V1-04: no route creates an account. An account starts as a pending
+# identity (an invitation) and becomes active by its activation.
 
 
 def test_user_routes_cannot_set_privileged_fields(world):
@@ -774,6 +890,9 @@ def test_user_routes_cannot_set_privileged_fields(world):
         {"mfa_enabled": True},
         {"auth_generation": 99},
         {"id": 12345},
+        {"email": "priv.sec23@example.com"},
+        {"display_name": "Priv"},
+        {"lifecycle_state": "deactivated"},
         {"organization_id": world.org["B"]},
         {"is_admin": True},
         {"created_at": "2020-01-01T00:00:00"},
@@ -781,13 +900,7 @@ def test_user_routes_cannot_set_privileged_fields(world):
     before = take_snapshot(env.cursor)
 
     for extra in extras:
-        create_body = {"email": "priv.sec23@example.com", "display_name": "Priv", "role": "worker"}
-        create_body.update(extra)
-        created = alice.post("/api/v1/users", create_body, org=org_a)
-        assert created.status_code == 422, extra
-        assert created.json() == INVALID_INPUT
-
-        update_body = {"display_name": "Changed"}
+        update_body = {"role": "admin"}
         update_body.update(extra)
         updated = alice.send("PATCH", worker_path, body=update_body, org=org_a)
         assert updated.status_code == 422, extra
@@ -797,27 +910,26 @@ def test_user_routes_cannot_set_privileged_fields(world):
     assert env.count("password_credentials", world.user["worker_a"]) == 1
 
 
-def test_created_account_cannot_log_in(world):
+def test_no_route_creates_an_account(world):
     env = world.env
     alice = world.browser("alice")
-    email = "newhire.sec23@example.com"
+    before = take_snapshot(env.cursor)
+    body = {"email": "newhire.sec23@example.com", "display_name": "New Hire", "role": "worker"}
 
-    created = alice.post(
-        "/api/v1/users",
-        {"email": email, "display_name": "New Hire", "role": "worker"},
-        org=world.org["A"],
-    )
-    assert created.status_code == 201
-    user_id = created.json()["id"]
+    created = alice.post("/api/v1/users", body, org=world.org["A"])
+
+    assert created.status_code == 405
+    assert take_snapshot(env.cursor) == before
+
+
+def test_pending_account_cannot_log_in(world):
+    env = world.env
+    email = "newhire.sec23@example.com"
+    user_id = insert_pending_identity(env.cursor, email)
 
     assert env.count("password_credentials", user_id) == 0
     assert env.count("mfa_authenticators", user_id) == 0
     assert env.count("sessions", user_id) == 0
-    env.cursor.execute(
-        "SELECT organization_id, role FROM organization_memberships WHERE user_id = %s",
-        (user_id,),
-    )
-    assert env.cursor.fetchall() == [(world.org["A"], "worker")]
 
     unknown = Browser().login("unknown.sec23@example.com", "synthetic guess one")
     attempts = []
@@ -907,14 +1019,25 @@ def test_the_module_level_application_allows_no_origin_by_default():
 @pytest.fixture
 def application_with_origin(monkeypatch):
     # CORS is wired when the module is imported, so the module is imported
-    # again with the setting in place, and once more afterwards without it.
+    # again with the setting in place. Afterwards the module gets back the
+    # very objects of its first import, not a third import: other modules
+    # keep references to them (devtools/local_app.py reads
+    # main.app.router.lifespan_context when it is loaded, and other tests
+    # import main.app), so a new app object would make them stale and make
+    # later tests depend on the order of the run.
+    original_values = dict(vars(main_module))
     monkeypatch.setenv("CARELOG_ALLOWED_ORIGINS", ORIGIN)
     reloaded = importlib.reload(main_module)
     try:
         yield reloaded.app
     finally:
         monkeypatch.delenv("CARELOG_ALLOWED_ORIGINS", raising=False)
-        importlib.reload(main_module)
+        for name in list(vars(main_module)):
+            if name not in original_values:
+                delattr(main_module, name)
+        for name in original_values:
+            setattr(main_module, name, original_values[name])
+        assert main_module.app is original_values["app"]
 
 
 def test_an_allowed_origin_gets_an_exact_echo_and_credentials(application_with_origin):

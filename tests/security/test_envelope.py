@@ -290,7 +290,9 @@ def test_envelope_repr_hides_payload_and_wrapped_key():
     ("name", "value", "error"),
     [
         ("aad_version", True, TypeError),
-        ("aad_version", 2, ValueError),
+        # SEC-V1-05: version 2 is a valid stored version now, so the
+        # unknown version is 3 (version separation: test_organization_envelope)
+        ("aad_version", 3, ValueError),
         ("dek_id", bytearray(16), TypeError),
         ("dek_id", bytes(16), ValueError),
         ("dek_id", bytes(range(1, 16)), ValueError),
@@ -325,7 +327,7 @@ DAMAGED_STORAGE_VALUES = [
     ("aad_version", "1"),
     ("aad_version", True),
     ("aad_version", 0),
-    ("aad_version", 2),
+    ("aad_version", 3),
     ("dek_id", None),
     ("dek_id", bytes(16)),
     ("dek_id", bytes(range(1, 18))),
@@ -360,7 +362,7 @@ def test_damaged_storage_value_is_rejected_as_encrypted_data(name, value):
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("aad_version", 2),
+        ("aad_version", 3),
         ("aad_version", True),
         ("dek_id", bytes(16)),
         ("wrapped", None),

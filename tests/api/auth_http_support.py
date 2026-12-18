@@ -39,6 +39,7 @@ from fastapi.testclient import TestClient
 from carelog.api.dependencies import get_current_access
 from carelog.api.main import app
 from carelog.api.route_protection import PUBLIC_ROUTES
+from carelog.api.route_protection import TOKEN_ROUTES
 from carelog.api.security_runtime import RUNTIME_ATTRIBUTE
 from carelog.api.security_runtime import SecurityRuntime
 from carelog.api.session_transport import CSRF_COOKIE_NAME
@@ -51,8 +52,20 @@ from carelog.database.repositories.insert_account_auth_state import (
 from carelog.database.repositories.insert_password_credential import (
     insert_password_credential,
 )
+from carelog.notifications.delivery import LifecycleNotifier
+from carelog.notifications.synthetic import SyntheticNotificationProvider
 from carelog.security import rate_limit_policy as policy
+from carelog.security.lifecycle_api import LifecycleApi
+from carelog.security.lifecycle_gates import InvitationIssuer
+from carelog.security.lifecycle_gates import ProvisioningGate
+from carelog.security.lifecycle_policy import DEVELOPMENT_INVITATION_ISSUE_POLICY
+from carelog.security.lifecycle_policy import DEVELOPMENT_LIFECYCLE_TOKEN_POLICY
+from carelog.security.lifecycle_policy import DEVELOPMENT_PASSWORD_RESET_REQUEST_POLICY
+from carelog.security.lifecycle_policy import DEVELOPMENT_REAUTHENTICATION_POLICY
+from carelog.security.mfa_policy import DEVELOPMENT_ACCOUNT_RECOVERY_POLICY
 from carelog.security.mfa_policy import DEVELOPMENT_MFA_VERIFY_POLICY
+from carelog.security.mfa_recovery import RecoveryCodeDigester
+from carelog.security.organization_key_hook import DevelopmentOrganizationKeyHook
 from carelog.security.passwords import hash_password
 from carelog.security.postgres_rate_limit_store import PostgresRateLimitStore
 from carelog.security.rate_limiter import DistributedRateLimiter
@@ -64,12 +77,16 @@ from carelog.services.trips import add_trip
 from carelog.services.visit_notes import add_visit_note
 from carelog.services.visits import add_planned_visit
 from carelog.services.visits import complete_visit
+from tests.document_support import install_test_documents
+from tests.postgres_helpers import insert_invitation
 from tests.postgres_helpers import insert_membership
 from tests.postgres_helpers import insert_organization
+from tests.postgres_helpers import insert_recovery_digest_key_row
 from tests.postgres_helpers import insert_user
 from tests.postgres_helpers import make_access
 from tests.test_auth_runtime_roles import runtime_roles
 from tests.security.test_rate_limiter_unit import FakeStore
+from tests.test_mfa_flow import DIGEST_KEY
 from tests.test_mfa_flow import SCOPE_ID
 from tests.test_mfa_flow import activate
 from tests.test_mfa_flow import code_at
@@ -481,9 +498,12 @@ def with_standard_slots(base, standard_slots):
 # them get the application account (as in test_organization_isolation).
 APP_SERVICE_MODULES = SERVICE_MODULES + (
     "carelog.services.users",
+    "carelog.services.alias_clients",
     "carelog.services.organizations",
     "carelog.services.reports",
     "carelog.services.reporting_source",
+    "carelog.services.invitations",
+    "carelog.services.platform_provisioning",
 )
 
 
@@ -499,9 +519,20 @@ def http_env(
     state_role, connect_state = create_role("auth_state")
     mfa_role, connect_mfa = create_role("mfa")
     rate_role, connect_rate_limit = create_role("rate_limit")
+    # The roles of the account lifecycle (SEC-V1-04): the invitation and the
+    # activation, the password reset and the recovery, the password change.
+    activation_role, connect_activation = create_role("activation")
+    recovery_role, connect_recovery = create_role("recovery")
+    credential_role, connect_credential = create_role("credential")
+    verifier_role, connect_verifier = create_role.create_activation_verifier(activation_role)
 
     for module in APP_SERVICE_MODULES:
         monkeypatch.setattr(module + ".get_postgres_connection", connect_as_app)
+
+    # The recovery digester of the runtime has material version 1, and a set of
+    # recovery codes is stored only under the current key version.
+    insert_recovery_digest_key_row(cursor)
+    install_test_documents(cursor, monkeypatch)
 
     env = HttpEnv(
         cursor,
@@ -517,9 +548,16 @@ def http_env(
     env.connect_rate_limit = connect_rate_limit
     env.auth_role = auth_role
     env.rate_role = rate_role
+    env.connect_activation = connect_activation
+    env.activation_role = activation_role
+    env.connect_verifier = connect_verifier
+    env.verifier_role = verifier_role
+    env.connect_recovery = connect_recovery
+    env.connect_credential = connect_credential
 
     login_limiter = env.make_limiter(relaxed_policy(policy.DEVELOPMENT_PASSWORD_LOGIN_POLICY))
     mfa_limiter = env.make_limiter(relaxed_policy(DEVELOPMENT_MFA_VERIFY_POLICY))
+    lifecycle_parts = make_lifecycle_parts(env)
     runtime = SecurityRuntime(
         directory_connect=connect_as_app,
         auth_connect=connect_auth,
@@ -533,6 +571,7 @@ def http_env(
         clock=env.clock,
         allowed_origins=(ORIGIN,),
         trusted_proxy_networks=(),
+        **lifecycle_parts,
     )
     previous_runtime = getattr(app.state, RUNTIME_ATTRIBUTE, None)
     try:
@@ -540,6 +579,40 @@ def http_env(
         yield env
     finally:
         restore_runtime(previous_runtime)
+
+
+def make_lifecycle_parts(env):
+    # The parts of the runtime of the account lifecycle (SEC-V1-04, P4): the
+    # connections of the three roles, one limiter per purpose with limits that
+    # no test reaches, the invitation issuer and the provisioning gate, the
+    # notifier with an in-memory provider (env.mailbox reads the messages), the
+    # recovery digester, the development key hook and the facade.
+    env.mailbox = SyntheticNotificationProvider()
+    notifier = LifecycleNotifier(env.mailbox, ORIGIN)
+    invitation_limiter = env.make_limiter(relaxed_policy(DEVELOPMENT_INVITATION_ISSUE_POLICY))
+    return {
+        "activation_connect": env.connect_activation,
+        "activation_verifier_connect": env.connect_verifier,
+        "recovery_connect": env.connect_recovery,
+        "credential_connect": env.connect_credential,
+        "recovery_digester": RecoveryCodeDigester(key=DIGEST_KEY),
+        "password_reset_limiter": env.make_limiter(
+            relaxed_policy(DEVELOPMENT_PASSWORD_RESET_REQUEST_POLICY)
+        ),
+        "lifecycle_token_limiter": env.make_limiter(
+            relaxed_policy(DEVELOPMENT_LIFECYCLE_TOKEN_POLICY)
+        ),
+        "reauthentication_limiter": env.make_limiter(
+            relaxed_policy(DEVELOPMENT_REAUTHENTICATION_POLICY)
+        ),
+        "recovery_limiter": env.make_limiter(relaxed_policy(DEVELOPMENT_ACCOUNT_RECOVERY_POLICY)),
+        "invitation_issuer": InvitationIssuer(limiter=invitation_limiter),
+        "provisioning_gate": ProvisioningGate(),
+        "notifier": notifier,
+        "public_base_url": ORIGIN,
+        "key_hook": DevelopmentOrganizationKeyHook(),
+        "lifecycle": LifecycleApi(),
+    }
 
 
 def refuse_connection():
@@ -704,6 +777,17 @@ def create_organization_data(world, org_name, admin_name, worker_name):
     )
     ids["user"] = worker_id
     ids["admin_user"] = world.user[admin_name]
+    # An open invitation of the organization, as the owner of the tables made
+    # it (no token is known: the digest is random).
+    invitation_id, digest = insert_invitation(
+        world.env.cursor,
+        "member",
+        org_id,
+        "invited." + org_name.lower() + ".sec23@example.com",
+        "worker",
+        world.user[admin_name],
+    )
+    ids["invitation"] = invitation_id
     return ids
 
 
@@ -793,7 +877,8 @@ class RouteInfo:
     def __init__(self, method, path, kind):
         self.method = method
         self.path = path
-        # "public", "organization" (needs X-Organization-Id) or "session"
+        # "public", "token" (an emailed token or a process cookie, no session),
+        # "organization" (needs X-Organization-Id) or "session"
         self.kind = kind
 
 
@@ -836,6 +921,8 @@ def list_routes(application=None):
             kind = "session"
             if (method, path) in PUBLIC_ROUTES:
                 kind = "public"
+            elif (method, path) in TOKEN_ROUTES:
+                kind = "token"
             elif dependant is not None:
                 if depends_on(dependant, get_current_access):
                     kind = "organization"
@@ -856,7 +943,7 @@ class RouteCase:
         return self.method not in ("GET", "HEAD", "OPTIONS")
 
 
-PATH_KINDS = ("client", "service", "trip", "visit", "note", "expense", "user")
+PATH_KINDS = ("client", "service", "trip", "visit", "note", "expense", "user", "invitation")
 
 
 def fill_path(template, ids):
@@ -891,6 +978,12 @@ def build_route_cases(ids):
             {"start_location": "A", "destination": "B"},
         ),
         ("GET", base + "/clients/{client_id}/notes", None, None),
+        ("GET", base + "/alias-clients", None, None),
+        ("POST", base + "/alias-clients", None, {"nickname": "New"}),
+        ("GET", base + "/alias-clients/{client_id}", None, None),
+        ("PATCH", base + "/alias-clients/{client_id}", None, {"nickname": "Changed"}),
+        ("POST", base + "/alias-clients/{client_id}/archive", None, None),
+        ("POST", base + "/alias-clients/{client_id}/restore", None, None),
         ("GET", base + "/services", None, None),
         ("POST", base + "/services", None, {"name": "New service"}),
         ("GET", base + "/services/{service_id}", None, None),
@@ -898,6 +991,7 @@ def build_route_cases(ids):
         ("GET", base + "/trips/{trip_id}", None, None),
         ("PATCH", base + "/trips/{trip_id}", None, {"destination": "Changed"}),
         ("DELETE", base + "/trips/{trip_id}", None, None),
+        ("GET", base + "/visits", report_query, None),
         ("GET", base + "/visits/planned", None, None),
         (
             "POST",
@@ -957,16 +1051,32 @@ def build_route_cases(ids):
         ("GET", base + "/reports/revenue", report_query, None),
         ("GET", base + "/reports/clients", report_query, None),
         ("GET", base + "/reports/monthly-summary", {"year": 2025, "month": 3}, None),
+        ("GET", base + "/reports/summary", {"period": "month", "anchor": "2025-03-15"}, None),
+        (
+            "GET",
+            base + "/reports/comparison",
+            {
+                "period": "month",
+                "anchor": "2025-03-15",
+                "metric": "completed_visit_count",
+                "comparison": "previous",
+            },
+            None,
+        ),
+        ("GET", base + "/reports/export", {"period": "month", "anchor": "2025-03-15"}, None),
         ("GET", base + "/users", None, None),
+        ("GET", base + "/users/{user_id}", None, None),
+        ("PATCH", base + "/users/{user_id}", None, {"role": "admin"}),
+        ("POST", base + "/users/{user_id}/deactivate", None, None),
+        ("GET", base + "/organization/invitations", None, None),
         (
             "POST",
-            base + "/users",
+            base + "/organization/invitations",
             None,
-            {"email": "new.user.sec23@example.com", "display_name": "New User", "role": "worker"},
+            {"email": "invitee.sec23@example.com", "role": "worker"},
         ),
-        ("GET", base + "/users/{user_id}", None, None),
-        ("PATCH", base + "/users/{user_id}", None, {"display_name": "Changed"}),
-        ("POST", base + "/users/{user_id}/deactivate", None, None),
+        ("DELETE", base + "/organization/invitations/{invitation_id}", None, None),
+        ("POST", base + "/organization/invitations/{invitation_id}/resend", None, None),
     )
 
     cases = []
@@ -986,6 +1096,20 @@ def assert_generic_unavailable(response, secrets=()):
     # A temporary failure: one generic body, no cookie, nothing internal
     assert response.status_code == 503
     assert response.json() == {"detail": "Service unavailable"}
+    assert len(response.headers.get_list("set-cookie")) == 0
+    text = response.text.lower()
+    for word in FORBIDDEN_RESPONSE_WORDS:
+        assert word not in text
+    for secret in secrets:
+        assert secret not in response.text
+        assert secret not in str(response.headers)
+
+
+def assert_outcome_unknown(response, secrets=()):
+    # A commit with an unknown result (SEC-V1-04D-R4B, H3): its own 503 body,
+    # no cookie, nothing internal. The change may have been saved.
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Outcome unknown"}
     assert len(response.headers.get_list("set-cookie")) == 0
     text = response.text.lower()
     for word in FORBIDDEN_RESPONSE_WORDS:

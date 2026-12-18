@@ -241,7 +241,7 @@ def test_every_refusal_of_the_password_step_is_the_same_response(flow):
     inactive = seed_account(
         env, "inactive.sec23@example.com", ((org, "worker"),), with_mfa=False
     )
-    env.cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (inactive.user_id,))
+    env.cursor.execute("UPDATE users SET is_active = false, lifecycle_state = 'deactivated' WHERE id = %s", (inactive.user_id,))
     password = flow.account.password
 
     attempts = (
@@ -670,7 +670,7 @@ def test_session_of_a_deactivated_account_is_refused(flow):
     env = flow.env
     browser = Browser()
     browser.full_login(env, flow.account)
-    env.cursor.execute("UPDATE users SET is_active = false WHERE id = %s", (flow.account.user_id,))
+    env.cursor.execute("UPDATE users SET is_active = false, lifecycle_state = 'deactivated' WHERE id = %s", (flow.account.user_id,))
 
     assert browser.get(SESSION_PATH).status_code == 401
     assert browser.get(CLIENTS_PATH, org=flow.org).status_code == 401

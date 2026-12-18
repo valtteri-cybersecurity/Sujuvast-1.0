@@ -22,13 +22,15 @@ def test_users_constraints(migrated_cursor):
     cursor.execute(
         "INSERT INTO users (email, display_name) "
         "VALUES ('worker@example.com', 'Worker') "
-        "RETURNING id, role, is_active"
+        "RETURNING id, role, is_active, lifecycle_state"
     )
-    user_id, role, is_active = cursor.fetchone()
+    user_id, role, is_active, lifecycle_state = cursor.fetchone()
 
     assert user_id > 0
     assert role == "worker"
-    assert is_active is True
+    # Since v023 a new account without values is pending and cannot sign in
+    assert is_active is False
+    assert lifecycle_state == "pending"
 
     # The same email in other letter case is a duplicate
     assert_postgres_error(
@@ -493,6 +495,8 @@ def test_user_with_records_cannot_be_deleted(migrated_cursor, user_ids):
         "DELETE FROM users WHERE id = %s", (other_worker_id,),
     )
     cursor.execute("DELETE FROM organization_memberships WHERE user_id = %s", (other_worker_id,))
+    # The account fence of every identity (v023) is a record of the user too
+    cursor.execute("DELETE FROM account_fences WHERE user_id = %s", (other_worker_id,))
     cursor.execute("DELETE FROM users WHERE id = %s", (other_worker_id,))
     cursor.execute("SELECT COUNT(*) FROM users WHERE id = %s", (other_worker_id,))
 

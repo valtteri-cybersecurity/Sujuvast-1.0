@@ -8,7 +8,10 @@ from carelog.database.repositories.select_visit_status_for_update import (
 from carelog.database.repositories.select_visit_trip_legs import select_visit_trip_legs
 from carelog.database.repositories.update_visit_distance import update_visit_distance
 from carelog.services.exceptions import InputValidationError
+from carelog.profiles.profile_types import CustomerOperation
+from carelog.services.profile_gate import require_business_profile
 from carelog.services.trips import validate_and_measure_trip
+from carelog.services.authorization import run_protected_transaction
 from carelog.services.authorization import authorize_read, authorize_write, validate_access
 from carelog.services.user_validation import get_owner_filter
 
@@ -40,14 +43,16 @@ def save_visit_trip(access, visit_id: int, legs: list[dict]) -> bool:
 
     # Database operation
 
-    connection = None
-    cursor = None
+    # One unit of work (N1). run_protected_transaction runs it on a new
+    # connection and runs it again from the start only after a certain
+    # rollback (SQLSTATE 40001 or 40P01): authorize_write first, then the
+    # work. No value of a failed attempt is used by the next one, and an
+    # unknown commit result is never retried.
+    def authorize(cursor):
+        return authorize_write(cursor, access)
 
-    try:
-        connection = get_postgres_connection()
-        cursor = connection.cursor()
-
-        actor = authorize_write(cursor, access)
+    def work(cursor, actor):
+        require_business_profile(actor["organization_id"], CustomerOperation.WRITE_ROUTE_TEXT)
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit is locked, so two saves for the same visit cannot mix
@@ -92,21 +97,14 @@ def save_visit_trip(access, visit_id: int, legs: list[dict]) -> bool:
             total_km
         )
 
-        connection.commit()
-
         return True
 
-    except Exception:
-        if connection is not None:
-            connection.rollback()
-        raise
-
-    finally:
-        if cursor is not None:
-            cursor.close()
-
-        if connection is not None:
-            connection.close()
+    return run_protected_transaction(
+        get_postgres_connection,
+        work,
+        authorize=authorize,
+        dsql_safe=True,
+    )
 
 
 def get_visit_trip(access, visit_id: int) -> list[dict]:
@@ -138,6 +136,7 @@ def get_visit_trip(access, visit_id: int) -> list[dict]:
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, None)
 
         legs = select_visit_trip_legs(
@@ -182,6 +181,7 @@ def get_visit_trip_details(access, visit_id: int) -> dict | None:
         cursor = connection.cursor()
 
         actor = authorize_read(cursor, access)
+        require_business_profile(actor["organization_id"], CustomerOperation.READ)
         owner_user_id = get_owner_filter(actor, None)
 
         # The visit row is locked while the legs are read, so a save at the

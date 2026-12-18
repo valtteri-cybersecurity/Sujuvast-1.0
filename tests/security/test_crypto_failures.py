@@ -116,6 +116,26 @@ def build_aad(**overrides):
     return aad.build_field_aad(**context(**overrides))
 
 
+# The accepted AAD lengths: version 1 and version 2 (SEC-V1-05)
+ACCEPTED_AAD_LENGTHS = (61, 111)
+
+
+def build_aad_v2(organization_id=7, **overrides):
+    # The same client street address of record 5 under AAD version 2: the
+    # client is the record itself and the profile is a person customer
+    values = context(**overrides)
+    binding = aad.OrganizationBinding(
+        organization_id=organization_id,
+        client_id=values["record_id"],
+        profile_type=aad.PROFILE_TYPE_BUSINESS_CUSTOMER,
+    )
+    return aad.build_organization_field_aad(binding=binding, **values)
+
+
+def make_frame_a_v2():
+    return encrypt_with_nonce(KEY_A, PLAINTEXT_A, build_aad_v2(), NONCE_A)
+
+
 class FixedRandom:
     """Replaces secrets.token_bytes with one fixed synthetic nonce."""
 
@@ -589,6 +609,46 @@ def test_every_single_bit_flip_of_the_aad_is_rejected():
     assert accepted == []
 
 
+def test_every_single_bit_flip_of_a_version_2_aad_is_rejected():
+    payload = make_frame_a_v2()
+    context_aad = build_aad_v2()
+    accepted = []
+
+    assert len(context_aad) == 111
+    for index in range(len(context_aad)):
+        for bit in range(8):
+            if not is_rejected(KEY_A, payload, flip_bit(context_aad, index, bit)):
+                accepted.append((index, bit))
+
+    assert accepted == []
+
+
+@pytest.mark.parametrize(
+    "wrong_aad",
+    [
+        bytes(111),
+        bytes([255]) * 111,
+        build_aad_v2()[::-1],
+        build_aad_v2()[1:] + build_aad_v2()[:1],
+        build_aad_v2(organization_id=8),
+        build_aad() + bytes(50),
+    ],
+    ids=["zeros", "ones", "reversed", "rotated", "other-organization", "version-1-padded"],
+)
+def test_manipulated_version_2_aad_is_rejected(wrong_aad):
+    payload = make_frame_a_v2()
+
+    assert len(wrong_aad) == 111
+    assert_fixed_data_error(catch_data_error(KEY_A, payload, wrong_aad))
+
+
+def test_a_frame_never_opens_with_the_aad_of_the_other_accepted_length():
+    # Both lengths pass the length check, so authentication refuses them
+    assert_fixed_data_error(catch_data_error(KEY_A, make_frame_a(), build_aad_v2()))
+    assert_fixed_data_error(catch_data_error(KEY_A, make_frame_a_v2(), build_aad()))
+    assert_fixed_data_error(catch_data_error(KEY_A, make_frame_a_v2(), build_aad_v2()[:61]))
+
+
 @pytest.mark.parametrize(
     "wrong_aad",
     [
@@ -622,15 +682,21 @@ def test_aad_cannot_be_left_out():
 
 
 def test_every_other_aad_length_is_refused_before_any_work(monkeypatch):
+    # Exactly 61 (version 1) and 111 (version 2) are accepted. Every other
+    # length up to twice the longer one is refused before the library or the
+    # random source is used, the neighbours 60, 62, 110 and 112 included.
     payload = make_frame_a()
-    long_material = build_aad() * 3
+    long_material = build_aad() * 4
     backend = forbid_backend(monkeypatch)
     random_source = ForbiddenRandom()
     monkeypatch.setattr(secrets, "token_bytes", random_source)
+    tried = []
 
-    for length in range(123):
-        if length == 61:
+    assert len(long_material) >= 224
+    for length in range(224):
+        if length in ACCEPTED_AAD_LENGTHS:
             continue
+        tried.append(length)
         wrong_aad = long_material[:length]
         with pytest.raises(ValueError) as encrypt_excinfo:
             aead.encrypt_bytes(KEY_A, PLAINTEXT_A, wrong_aad)
@@ -641,6 +707,19 @@ def test_every_other_aad_length_is_refused_before_any_work(monkeypatch):
 
     assert backend.calls == 0
     assert random_source.calls == 0
+    for neighbour in (0, 60, 62, 110, 112, 223):
+        assert neighbour in tried
+    assert 61 not in tried
+    assert 111 not in tried
+    assert len(tried) == 222
+
+
+def test_both_accepted_aad_lengths_reach_the_library():
+    # The counterpart of the test above: 61 and 111 pass the length check
+    for context_aad in (build_aad(), build_aad_v2()):
+        assert len(context_aad) in ACCEPTED_AAD_LENGTHS
+        payload = encrypt_with_nonce(KEY_A, PLAINTEXT_A, context_aad, NONCE_A)
+        assert aead.decrypt_bytes(KEY_A, payload, context_aad) == PLAINTEXT_A
 
 
 # Swap attacks
@@ -887,9 +966,15 @@ def test_caller_errors_are_reported_before_the_payload_is_judged(monkeypatch):
         aead.decrypt_bytes(bytes(31), b"not a frame", context_aad)
     with pytest.raises(ValueError) as aad_excinfo:
         aead.decrypt_bytes(KEY_A, b"not a frame", bytes(60))
+    with pytest.raises(ValueError) as short_v2_excinfo:
+        aead.decrypt_bytes(KEY_A, b"not a frame", bytes(110))
+    with pytest.raises(ValueError) as long_v2_excinfo:
+        aead.decrypt_bytes(KEY_A, b"not a frame", bytes(112))
 
     assert key_excinfo.value.args == (KEY_LENGTH_MESSAGE,)
     assert aad_excinfo.value.args == (AAD_LENGTH_MESSAGE,)
+    assert short_v2_excinfo.value.args == (AAD_LENGTH_MESSAGE,)
+    assert long_v2_excinfo.value.args == (AAD_LENGTH_MESSAGE,)
     assert backend.calls == 0
 
 
@@ -1303,6 +1388,20 @@ def test_import_detector_finds_each_import_form(source):
 # code shape only through carelog.security.mfa_policy. Each entry is one exact
 # (file, name) pair, so a new use needs its own reviewed line.
 APPROVED_APPLICATION_LAYER_REFERENCES = [
+    # The repository requires the exact immutable event type. The Alias
+    # service receives only the protect/reveal facade, never a cipher.
+    (
+        "carelog/database/repositories/insert_acceptance_event.py",
+        "carelog.security.acceptance_events.AcceptanceEvent",
+    ),
+    (
+        "carelog/services/alias_clients.py",
+        "carelog.security.alias_nickname_protection.EnvelopeNicknameProtector",
+    ),
+    # DSQL-LITE-02A: the application start installs the local security
+    # runtime of development and test on request. The API keeps the parts
+    # opaque: it names no key, provider or primitive, only the builder and its
+    # opt-in check, which refuse every production and staging mode.
     (
         "carelog/services/authorization.py",
         "carelog.security.security_context.SecurityContext",
@@ -1361,6 +1460,13 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
         "carelog/api/v1/routers/auth.py",
         "carelog.security.session_service.SessionUnavailableError",
     ),
+    # SEC-V1-04D-R4B (H3): the answer of a commit with an unknown result is its
+    # own 503 body. Like SessionUnavailableError it is an error class of the
+    # session service: no primitive, key, provider or token is named.
+    (
+        "carelog/api/v1/routers/auth.py",
+        "carelog.security.session_service.SessionCommitUnknownError",
+    ),
     # Error classes that the central error handlers turn into HTTP answers.
     (
         "carelog/api/errors.py",
@@ -1386,6 +1492,11 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
         "carelog/api/errors.py",
         "carelog.security.session_service.SessionUnavailableError",
     ),
+    # SEC-V1-04D-R4B (H3): the subclass with its own handler and body.
+    (
+        "carelog/api/errors.py",
+        "carelog.security.session_service.SessionCommitUnknownError",
+    ),
     # Types and policy values that the security runtime holds and checks.
     (
         "carelog/api/security_runtime.py",
@@ -1394,6 +1505,14 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
     (
         "carelog/api/security_runtime.py",
         "carelog.security.session_policy.SessionPolicy",
+    ),
+    # SEC-V1-04: an opaque check of the recovery digester, which holds a key.
+    # The security package decides what a digester is (one function that
+    # returns a bool), so the API keeps the object and names no key-holding
+    # type.
+    (
+        "carelog/api/security_runtime.py",
+        "carelog.security.recovery_digest_key.is_recovery_digester",
     ),
     # Cookie transport: the lifetime of the MFA challenge cookie (a policy
     # value) and the CSRF token service (issue and shape check only).
@@ -1408,6 +1527,42 @@ APPROVED_APPLICATION_LAYER_REFERENCES = [
     (
         "carelog/api/session_transport.py",
         "carelog.security.csrf_token.is_well_formed_csrf_token",
+    ),
+    # RECEIPT-02 (A's S1): the receipt service names only the receipt
+    # protection facade: gate check, seal and open functions that build the
+    # organization binding themselves, and three error classes. No key,
+    # provider type, AAD, binding or primitive is named.
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.ReceiptDataRejectedError",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.ReceiptKeyUnavailableError",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.ReceiptProtectionClosedError",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.open_receipt_details",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.open_receipt_file",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.require_receipt_sealing",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.seal_receipt_details",
+    ),
+    (
+        "carelog/services/receipts.py",
+        "carelog.security.receipt_protection.seal_receipt_file",
     ),
     # Shape of the MFA code in the request schema (policy values).
     (

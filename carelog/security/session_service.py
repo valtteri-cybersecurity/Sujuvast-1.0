@@ -12,6 +12,11 @@ revoke_all_sessions. Time comes from an injected clock (UTC) and the limits from
 a SessionPolicy chosen by the server (session_policy.py). The database clock
 sets created_at, so a clock of the application that is far behind it can break
 the expiry constraint of the table: that fails closed as a database failure.
+The database clock is the authority for the expiry of a session
+(SEC-V1-04D-R2C): validate_session judges it on one reading of the database
+clock taken by the statement that reads the state, and the injected clock is
+only an extra guard that can refuse, never accept. A revocation marker reads no
+clock at all.
 
 Issuing and the trust boundary
 ------------------------------
@@ -50,8 +55,13 @@ neither the consumption nor the step. A restored backup, a second instance or a
 retried request cannot get a second session from the same challenge. The age of
 the evidence counts from its issued_at, not from the remaining time: it may be
 at most MAX_EVIDENCE_LIFETIME old and its expiry may not be later than issued_at
-plus that time. Because the statements are conditional inserts guarded by unique
-constraints, there is no check-then-act chain. The in-memory consumption of the
+plus that time. Every attempt of the transaction reads the injected clock again
+after its connect (SEC-V1-04D-R2C): the age and expiry checks of the evidence,
+the challenge consumption, the TOTP window and the expiry of the new session
+use that reading, so a slow connect or a retry never uses an earlier time. The
+checks before the transaction are only an early refusal. Because the
+statements are conditional inserts guarded by unique constraints, there is no
+check-then-act chain. The in-memory consumption of the
 object stays as an extra guard against accidental reuse inside one flow. The
 session limit is a soft limit: two concurrent statements can both pass it.
 
@@ -62,8 +72,11 @@ generation is never replaced by a newer one. Sessions of an older generation
 do not count for the session limit. The token is returned only after
 the commit succeeded.
 
-- A definite rollback (SQLSTATE 40001) is retried a bounded number of times with
-  a NEW token, and the state is checked again by the statement.
+- A definite rollback (SQLSTATE 40001 serialization failure or 40P01 deadlock) is
+  retried a bounded number of times, with a pause that grows with every attempt
+  and has jitter, and with a NEW token. The state is checked again by the
+  statement. A deadlock is a definite rollback: PostgreSQL ended this
+  transaction, so nothing of it was written.
 - A failure before the commit gives SessionUnavailableError, no session.
 - A failure DURING the commit is ambiguous. The service raises
   SessionCommitUnknownError, never returns the token and never retries by
@@ -78,7 +91,9 @@ consistent view. It refuses: a malformed token, an unknown digest, a revoked
 session, an inactive user, a session of another generation than the current one
 (also a generation that is not safe), an expired session (the policy lifetime
 counts from created_at too, so a long expires_at written by direct SQL does not
-help), and a too low assurance. Database or crypto failures raise
+help; the database reading and the injected clock must both be before the
+effective expiry, and a missing database reading is an integrity error), and a
+too low assurance. Database or crypto failures raise
 SessionUnavailableError and never validate (fail closed). The internal reason
 codes are for a later audit layer and must never be sent to a client. The
 client answer is external_code only.
@@ -109,6 +124,31 @@ Deactivation and role changes append a generation in user administration, so
 they stop old sessions. A future password change service must append a
 generation in the same transaction as the credential change, and must do the
 same for deleting or creating a credential.
+
+Decide, then drain (SEC-V1-04D-R4B, H1). A revocation runs two transactions.
+Phase 1 (the decision) writes only the marker(s), takes no fence and commits:
+from that commit on, no validation, no protected read and no protected write
+that reads the state after its fence accepts the session. Phase 2 (the drain)
+is the fenced transaction of before, unchanged: it waits for every protected
+write that still holds a fence of the account, so a write that read the old
+state commits before the revocation is confirmed. Success is reported only
+after both phases; a failure of either phase raises (the marker of a
+committed phase 1 stays, and repeating the revocation is safe). A business
+transaction that holds a fence can therefore delay the confirmation, never
+the decision. The marker of revoke_session reads no clock (SEC-V1-04D-R2C):
+every existing session gets it, also an expired one that the cleanup has not
+removed yet, so a clock skew between this application and the database never
+refuses a logout. An existing session that has no marker after phase 1 is an
+integrity failure: SessionUnavailableError, and phase 2 does not run.
+
+Time budget (SEC-V1-04D-R4B, H2). Every transaction runner call runs inside the
+time budget of the operation (carelog.config.operation_budget): a new attempt
+starts only while MINIMUM_ATTEMPT_MS is left, a retry never resets the
+budget, the pause before a retry is skipped (and the call fails) when it would
+leave less than that, the connect timeout and a transaction-local
+statement_timeout (the first statement of the transaction) come from the
+budget, and the COMMIT is sent only while time is left. Without an installed
+budget the runner installs DEFAULT_OPERATION_BUDGET_SECONDS for the call.
 
 Database integrity (SEC-V1-01, migration 21). The open findings of SEC-14 are
 closed in the database, not only in code:
@@ -154,6 +194,8 @@ logged. Tokens, digests and user data are never put into errors, results or
 logs, and the messages are fixed strings.
 """
 
+import random
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field
@@ -165,6 +207,18 @@ import psycopg
 
 from carelog.config.errors import ConfigurationError
 from carelog.config.errors import DatabaseConnectionError
+from carelog.database.database_settings import ENGINE_POSTGRES
+from carelog.database.postgres_connection import get_database_engine
+from carelog.config.operation_budget import DEFAULT_OPERATION_BUDGET_SECONDS
+from carelog.config.operation_budget import MINIMUM_ATTEMPT_MS
+from carelog.config.operation_budget import OperationBudget
+from carelog.config.operation_budget import OperationBudgetExceededError
+from carelog.config.operation_budget import get_current_budget
+from carelog.config.operation_budget import install_budget
+from carelog.config.operation_budget import install_statement_guard
+from carelog.config.operation_budget import note_statement_timeout_armed
+from carelog.config.operation_budget import remove_budget
+from carelog.config.operation_budget import remove_statement_guard
 from carelog.database.repositories.advance_auth_generation import (
     advance_auth_generation,
 )
@@ -178,11 +232,11 @@ from carelog.database.repositories.revoke_session_by_digest import (
     revoke_session_by_digest,
 )
 from carelog.database.repositories.revoke_user_sessions import revoke_user_sessions
+from carelog.database.repositories.bump_session_account_fence import (
+    bump_session_account_fence,
+)
 from carelog.database.repositories.bump_session_user_fences import (
     bump_session_user_fences,
-)
-from carelog.database.repositories.bump_user_authorization_fences import (
-    bump_user_authorization_fences,
 )
 from carelog.database.repositories.select_account_auth_state import (
     select_account_auth_state,
@@ -192,6 +246,15 @@ from carelog.database.repositories.select_password_credential import (
 )
 from carelog.database.repositories.select_session_state import select_session_state
 from carelog.database.repositories.select_user import select_user
+from carelog.database.repositories.select_user_exists import select_user_exists
+from carelog.database.repositories.set_local_lock_timeout import (
+    set_local_lock_timeout,
+)
+from carelog.database.repositories.set_local_statement_timeout import (
+    set_local_statement_timeout,
+)
+from carelog.security.account_fences import FENCE_LOCK_TIMEOUT_MS
+from carelog.security.account_fences import bump_security_fences
 from carelog.security.mfa_policy import CHALLENGE_PURPOSE_MFA_LOGIN
 from carelog.security.password_authentication import PasswordAuthenticationResult
 from carelog.security.session_policy import DEVELOPMENT_POLICY
@@ -257,6 +320,7 @@ EXTERNAL_UNAVAILABLE = "temporarily_unavailable"
 UNAVAILABLE_DATABASE = "database"
 UNAVAILABLE_CONFLICT = "conflict"
 UNAVAILABLE_COMMIT_UNKNOWN = "commit_unknown"
+UNAVAILABLE_BUDGET = "budget"
 
 UNAVAILABLE_ERROR = "session service is unavailable"
 COMMIT_UNKNOWN_ERROR = "session commit result is unknown"
@@ -267,7 +331,16 @@ COPY_ERROR = "MFA evidence cannot be copied"
 CHANGE_ERROR = "MFA evidence cannot be changed"
 
 SQLSTATE_SERIALIZATION_FAILURE = "40001"
+SQLSTATE_DEADLOCK = "40P01"
+# The SQLSTATEs of a rollback that is certain, so the transaction can be run
+# again from the start.
+RETRYABLE_SQLSTATES = (SQLSTATE_SERIALIZATION_FAILURE, SQLSTATE_DEADLOCK)
 MAX_REVOKE_ATTEMPTS = 3
+
+# The pause between two attempts of a definite rollback: exponential backoff
+# with jitter, so competing requests do not collide again at the same moment.
+RETRY_BASE_DELAY_SECONDS = 0.02
+RETRY_MAX_DELAY_SECONDS = 0.5
 
 # Errors that mean the database or its connection failed.
 DATABASE_ERRORS = (
@@ -276,6 +349,7 @@ DATABASE_ERRORS = (
     DatabaseConnectionError,
     ConfigurationError,
     OSError,
+    OperationBudgetExceededError,
 )
 
 # Outcomes of one database transaction.
@@ -628,7 +702,9 @@ def issue_session(
 
     result must be the PasswordAuthenticationResult of SEC-16 and evidence an
     MfaEvidence for the same user and generation. The token is in the answer
-    only after the commit succeeded.
+    only after the commit succeeded. The time checks before the transaction
+    are an early refusal; every attempt checks again on its own clock reading,
+    and the session times come from the attempt that committed.
     """
     _check_policy(policy)
     now = read_clock(clock)
@@ -651,19 +727,8 @@ def issue_session(
         return SessionIssueOutcome(REASON_INVALID_EVIDENCE, None)
     if evidence.auth_generation != result.auth_generation:
         return SessionIssueOutcome(REASON_STALE_STATE, None)
-    if evidence.expires_at <= now:
-        return SessionIssueOutcome(REASON_INVALID_EVIDENCE, None)
-    if evidence.expires_at > now + MAX_EVIDENCE_LIFETIME:
-        # Evidence with a long life is refused, so a copy cannot be kept.
-        return SessionIssueOutcome(REASON_INVALID_EVIDENCE, None)
-    # The age counts from issued_at, not from the remaining time: evidence
-    # from the future, older than the limit, or with an expiry later than its
-    # own issue time plus the limit is refused.
-    if evidence.issued_at > now:
-        return SessionIssueOutcome(REASON_INVALID_EVIDENCE, None)
-    if now - evidence.issued_at >= MAX_EVIDENCE_LIFETIME:
-        return SessionIssueOutcome(REASON_INVALID_EVIDENCE, None)
-    if evidence.expires_at > evidence.issued_at + MAX_EVIDENCE_LIFETIME:
+    # An early refusal only: every attempt checks the time again.
+    if not _is_evidence_time_valid(evidence, now):
         return SessionIssueOutcome(REASON_INVALID_EVIDENCE, None)
     # The password step and the second factor must belong together.
     if evidence.credential_id != result.credential_id:
@@ -679,14 +744,28 @@ def issue_session(
     if result.auth_generation >= MAX_SAFE_GENERATION:
         return SessionIssueOutcome(REASON_STALE_STATE, None)
 
-    # The lifetime comes from the server policy only.
-    expires_at = now + policy.absolute_lifetime
     assurance_level = evidence.assurance_level
-    context = {"token": None}
-
-    lowest_step, highest_step = get_step_bounds(now)
+    # The token and the times of the attempt that ran last. The runner
+    # returns the result of that attempt, so they belong to it.
+    context = {"token": None, "issued_at": None, "expires_at": None}
 
     def work(cursor: object) -> tuple:
+        # Bounded wait (SEC-V1-04D-R4B): 55P03 -> rollback -> generic 503,
+        # never retried.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+
+        # The time of this attempt (SEC-V1-04D-R2C): read after the connect
+        # and again for every retry, never before the transaction.
+        attempt_now = read_clock(clock)
+        lowest_step, highest_step = get_step_bounds(attempt_now)
+        # The lifetime comes from the server policy only.
+        expires_at = attempt_now + policy.absolute_lifetime
+        context["issued_at"] = attempt_now
+        context["expires_at"] = expires_at
+        if not _is_evidence_time_valid(evidence, attempt_now):
+            # Nothing was written yet, and nothing is committed.
+            return (("refused", REASON_INVALID_EVIDENCE), False)
+
         # The challenge, the TOTP step and the session are decided in ONE
         # transaction. A refusal of any step rolls back all of them, so a
         # refused attempt neither consumes the challenge nor uses the step.
@@ -698,7 +777,7 @@ def issue_session(
             result.credential_id,
             result.credential_version,
             result.auth_generation,
-            to_database_time(now),
+            to_database_time(attempt_now),
             int(MAX_EVIDENCE_LIFETIME.total_seconds()),
         )
         if consumed is None:
@@ -756,8 +835,8 @@ def issue_session(
         user_id=result.user_id,
         auth_generation=result.auth_generation,
         assurance_level=assurance_level,
-        expires_at=expires_at,
-        issued_at=now,
+        expires_at=context["expires_at"],
+        issued_at=context["issued_at"],
     )
     issued = IssuedSession(token=context["token"], descriptor=descriptor)
     return SessionIssueOutcome(REASON_ISSUED, issued)
@@ -778,7 +857,8 @@ def validate_session(
     _check_policy(policy)
     if get_assurance_rank(required_assurance) < 0:
         raise ValueError(ARGUMENT_ERROR)
-    now = read_clock(clock)
+    # A broken clock refuses before any work.
+    read_clock(clock)
 
     digest = _hash_session_token(token)
     if digest is None:
@@ -788,6 +868,10 @@ def validate_session(
         return (select_session_state(cursor, digest), False)
 
     state = _run_with_retries(auth_connect, work, policy.max_issue_attempts)
+    # The database reading of the state decides the expiry (SEC-V1-04D-R2C).
+    # This clock is an extra refuse-only guard, read after the state read and
+    # its retries (SEC-V1-04D-R2B), never before them.
+    now = read_clock(clock)
     reason = _judge_session(state, policy, now, required_assurance)
     if reason != REASON_VALID:
         return SessionValidationOutcome(reason, None)
@@ -808,28 +892,76 @@ def revoke_session(
     token: object,
     auth_connect: Callable,
     policy: SessionPolicy = DEVELOPMENT_POLICY,
+    clock: Callable = system_clock,
 ) -> bool:
     """Revoke one session. It is idempotent.
 
     Returns True only when this call revoked the session. A malformed token,
     an unknown session and a revoked session all give False, so the answer
-    does not show whether a session exists. A failure raises
+    does not show whether a session exists. The marker reads no clock: an
+    expired session that still exists is marked too, and the clock is only
+    checked for a broken value before any work. A failure raises
     SessionUnavailableError, and an unknown commit result raises
     SessionCommitUnknownError: repeating the revocation is safe.
+
+    Two transactions (decide, then drain; see the module text). Success is
+    returned only after both. Outside an HTTP request or an operator command
+    each phase gets its own default budget, so the total may be up to two
+    default budgets.
     """
     _check_policy(policy)
+    # A broken clock refuses before any work.
+    read_clock(clock)
 
     digest = _hash_session_token(token)
     if digest is None:
         return False
 
+    def decide_work(cursor: object) -> tuple:
+        # Phase 1 (SEC-V1-04D-R4B, H1): only the marker, no fence. The
+        # bounded wait covers an uncommitted marker of the same session.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+        inserted = revoke_session_by_digest(cursor, digest)
+        # A new statement: it sees the marker of this transaction and every
+        # marker that committed before it.
+        state = select_session_state(cursor, digest)
+        return ((inserted, state), inserted)
+
+    inserted, state = _run_with_retries(
+        auth_connect, decide_work, policy.max_issue_attempts
+    )
+    if state is None:
+        # No session has this digest: nothing to revoke and nothing to drain.
+        return False
+    if state["revoked_at"] is None:
+        # Integrity guard (SEC-V1-04D-R2C): the marker reads no clock, so an
+        # existing session always has one here. Never report success without
+        # a marker.
+        raise SessionUnavailableError(UNAVAILABLE_CONFLICT)
+
+    # Phase 2: the fenced transaction of before, unchanged. It waits for
+    # every protected write that still holds a fence of the account.
     def work(cursor: object) -> tuple:
-        # The fences first (SEC-18): a protected write of this user that is
+        # Bounded wait (SEC-V1-04D-R4B): 55P03 -> rollback -> generic 503,
+        # never retried.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+
+        # The fences first (SEC-18 and SEC-V1-04): the account fence, then the
+        # fences of the memberships. A protected write of this user that is
         # still running commits before this revocation, or sees it.
+        if not bump_session_account_fence(cursor, digest):
+            # No fence was written. An unknown session has nothing to
+            # revoke. A session whose account has no fence row fails closed.
+            if select_session_state(cursor, digest) is None:
+                return (False, False)
+            return (None, False)
         bump_session_user_fences(cursor, digest)
         return (revoke_session_by_digest(cursor, digest), True)
 
-    return _run_with_retries(auth_connect, work, policy.max_issue_attempts)
+    drained = _run_with_retries(auth_connect, work, policy.max_issue_attempts)
+    if drained is None:
+        raise SessionUnavailableError(UNAVAILABLE_CONFLICT)
+    return inserted
 
 
 def revoke_all_sessions(
@@ -848,6 +980,11 @@ def revoke_all_sessions(
     idempotent. The generation is appended with a compare-and-set, so a
     concurrent change never lowers it, and a session issued at the same
     moment is stopped by the new generation.
+
+    Two transactions (decide, then drain; see the module text). Success is
+    returned only after both. Outside an HTTP request or an operator command
+    each phase gets its own default budget, so the total may be up to two
+    default budgets.
     """
     _check_policy(policy)
     if type(user_id) is not int:
@@ -855,9 +992,29 @@ def revoke_all_sessions(
     if user_id < 1:
         raise ValueError(ARGUMENT_ERROR)
 
+    def decide_work(cursor: object) -> tuple:
+        # Phase 1 (SEC-V1-04D-R4B, H1): only the markers, no fence and no
+        # generation. The bounded wait covers uncommitted markers.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+        return (revoke_user_sessions(cursor, user_id), True)
+
+    marked = _run_with_retries(state_connect, decide_work, policy.max_issue_attempts)
+
+    # Phase 2: the fenced transaction of before, unchanged (the fences, the
+    # generation and the markers of sessions issued meanwhile).
     def work(cursor: object) -> tuple:
-        # The fences first (SEC-18), see carelog/services/authorization.py
-        bump_user_authorization_fences(cursor, user_id)
+        # Bounded wait (SEC-V1-04D-R4B): 55P03 -> rollback -> generic 503,
+        # never retried.
+        set_local_lock_timeout(cursor, FENCE_LOCK_TIMEOUT_MS)
+
+        # The fences first (SEC-18), see carelog/services/authorization.py.
+        # The account fence comes first (SEC-V1-04). Without a fence row
+        # nothing is written: an unknown user has no session to revoke (0),
+        # and an existing identity without a fence row fails closed.
+        if not bump_security_fences(cursor, user_id):
+            if select_user_exists(cursor, user_id):
+                return (None, False)
+            return (0, False)
         advanced = False
         attempt = 0
         while attempt < MAX_REVOKE_ATTEMPTS:
@@ -891,7 +1048,7 @@ def revoke_all_sessions(
     count = _run_with_retries(state_connect, work, policy.max_issue_attempts)
     if count is None:
         raise SessionUnavailableError(UNAVAILABLE_CONFLICT)
-    return count
+    return marked + count
 
 
 def _check_policy(policy: object) -> None:
@@ -916,30 +1073,97 @@ def _get_sqlstate(error: BaseException) -> str | None:
     return None
 
 
-def _run_with_retries(connect: Callable, work: Callable, attempts: int) -> object:
+def _run_with_retries(
+    connect: Callable,
+    work: Callable,
+    attempts: int,
+    sleep: Callable = time.sleep,
+    random_fraction: Callable = random.random,
+    arm_statement_timeout: bool = True,
+) -> object:
     """Run work in a transaction, with a bounded retry of definite rollbacks.
 
     work(cursor) returns (value, commit). Only a rollback that is certain
-    (SQLSTATE 40001) is retried, and work runs again from the start, so it
-    reads the state again. Other failures raise SessionUnavailableError, and
-    a failure of the commit itself raises SessionCommitUnknownError.
+    (SQLSTATE 40001 or 40P01, a deadlock that PostgreSQL resolved by ending
+    this transaction) is retried, and work runs again from the start, so it
+    reads the state again. The pause before a new attempt grows with every
+    attempt and has jitter. Other failures raise SessionUnavailableError, and
+    a failure of the commit itself raises SessionCommitUnknownError (never
+    retried).
+
+    Every attempt, also the first, starts only while MINIMUM_ATTEMPT_MS of
+    the time budget is left, else SessionUnavailableError (UNAVAILABLE_BUDGET)
+    is raised without a connection. A retry never resets the budget, and the
+    pause is skipped (and the call fails) when it would leave less than that.
+    arm_statement_timeout=False is only for the definer transactions of the
+    account activation, which arm the timeout themselves after the transport
+    guard (see arm_statement_timeout below).
     """
-    attempt = 0
-    while attempt < attempts:
-        attempt += 1
-        value, state = _run_transaction(connect, work)
-        if state != STATE_RETRY:
-            return value
-    raise SessionUnavailableError(UNAVAILABLE_CONFLICT)
+    budget_token = None
+    if get_current_budget() is None:
+        budget_token = install_budget(OperationBudget(DEFAULT_OPERATION_BUDGET_SECONDS))
+
+    try:
+        budget = get_current_budget()
+        attempt = 0
+        while attempt < attempts:
+            attempt += 1
+            if not budget.allows_new_attempt():
+                raise SessionUnavailableError(UNAVAILABLE_BUDGET)
+            value, state = _run_transaction(connect, work, arm_statement_timeout)
+            if state != STATE_RETRY:
+                return value
+            if attempt < attempts:
+                delay = RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1))
+                if delay > RETRY_MAX_DELAY_SECONDS:
+                    delay = RETRY_MAX_DELAY_SECONDS
+                pause = delay * (0.5 + random_fraction() / 2)
+                # The pause is slept only if the next attempt still fits.
+                if budget.remaining_ms() - pause * 1000 < MINIMUM_ATTEMPT_MS:
+                    raise SessionUnavailableError(UNAVAILABLE_BUDGET)
+                sleep(pause)
+        raise SessionUnavailableError(UNAVAILABLE_CONFLICT)
+    finally:
+        if budget_token is not None:
+            remove_budget(budget_token)
 
 
-def _run_transaction(connect: Callable, work: Callable) -> tuple:
+def _is_postgres_engine() -> bool:
+    # C6 (adapter security contract v1.1): the engine of the checked settings,
+    # read before any connection. Aurora DSQL has no approved compensation
+    # for C-09, C-12 and C-13 yet, and a setting that cannot be read is never
+    # taken as PostgreSQL: a missing settings file (OSError) or an invalid or
+    # missing setting (ValueError, also ConfigurationError) is refused.
+    try:
+        engine = get_database_engine()
+    except (ValueError, OSError):
+        return False
+    return engine == ENGINE_POSTGRES
+
+
+def _run_transaction(
+    connect: Callable, work: Callable, arm_statement_timeout: bool = True
+) -> tuple:
     """Run one transaction with its own connection and close the connection.
 
     Returns (value, state). The errors are raised outside of the except block,
     so no driver error, which can hold SQL detail, is chained to them.
+
+    After the connect the time budget is checked again. Unless
+    arm_statement_timeout is False, the first statement of the transaction
+    arms a transaction-local statement_timeout from the budget. The COMMIT is
+    sent only while time is left; otherwise the transaction is rolled back
+    (a certain rollback, never an unknown result).
+
+    A database engine other than PostgreSQL, or one that cannot be read,
+    raises SessionUnavailableError(UNAVAILABLE_DATABASE) before any
+    connection (C6).
     """
+    if not _is_postgres_engine():
+        raise SessionUnavailableError(UNAVAILABLE_DATABASE)
+
     failed = False
+    budget_failed = False
     retry = False
     unknown = False
     in_commit = False
@@ -947,12 +1171,24 @@ def _run_transaction(connect: Callable, work: Callable) -> tuple:
     state = STATE_ROLLED_BACK
     connection = None
 
+    budget_token = None
+    if get_current_budget() is None:
+        budget_token = install_budget(OperationBudget(DEFAULT_OPERATION_BUDGET_SECONDS))
+    guard_token = install_statement_guard()
+
     try:
         try:
+            budget = get_current_budget()
             connection = connect()
+            # Raises when nothing is left for a statement after the connect.
+            statement_timeout_ms = budget.get_statement_timeout_ms()
             with connection.cursor() as cursor:
+                if arm_statement_timeout:
+                    set_local_statement_timeout(cursor, statement_timeout_ms)
+                    note_statement_timeout_armed(cursor)
                 value, should_commit = work(cursor)
             if should_commit:
+                budget.require_time_for_commit()
                 in_commit = True
                 connection.commit()
                 state = STATE_COMMITTED
@@ -960,24 +1196,47 @@ def _run_transaction(connect: Callable, work: Callable) -> tuple:
                 connection.rollback()
         except DATABASE_ERRORS as error:
             value = None
-            if _get_sqlstate(error) == SQLSTATE_SERIALIZATION_FAILURE:
-                # A conflict is a rollback that is certain, also at the commit.
+            if _get_sqlstate(error) in RETRYABLE_SQLSTATES:
+                # A conflict or a deadlock is a rollback that is certain, also
+                # at the commit.
                 retry = True
             elif in_commit:
                 unknown = True
+            elif isinstance(error, OperationBudgetExceededError):
+                budget_failed = True
             else:
                 failed = True
     finally:
         # Also an unexpected error closes the connection.
         _close_quietly(connection)
+        remove_statement_guard(guard_token)
+        if budget_token is not None:
+            remove_budget(budget_token)
 
     if unknown:
         raise SessionCommitUnknownError()
+    if budget_failed:
+        raise SessionUnavailableError(UNAVAILABLE_BUDGET)
     if failed:
         raise SessionUnavailableError(UNAVAILABLE_DATABASE)
     if retry:
         return (None, STATE_RETRY)
     return (value, state)
+
+
+def arm_statement_timeout(cursor: object) -> None:
+    """Arm the statement timeout of the budget on this cursor now.
+
+    For the three definer transactions of the account activation, which run
+    with arm_statement_timeout=False: right after
+    require_safe_token_transport (which demands statement_timeout 0) and
+    before the definer call. Does nothing without a budget.
+    """
+    budget = get_current_budget()
+    if budget is None:
+        return
+    set_local_statement_timeout(cursor, budget.get_statement_timeout_ms())
+    note_statement_timeout_armed(cursor)
 
 
 def _close_quietly(connection: object) -> None:
@@ -1071,6 +1330,27 @@ def _get_effective_expiry(state: dict, policy: SessionPolicy) -> datetime:
     return expires_at
 
 
+def _is_evidence_time_valid(evidence: MfaEvidence, now: datetime) -> bool:
+    """Tell whether the times of MFA evidence are acceptable at the time now.
+
+    The age counts from issued_at, not from the remaining time: expired
+    evidence, evidence with a long life (a copy cannot be kept), evidence from
+    the future, older than the limit, or with an expiry later than its own
+    issue time plus the limit is refused.
+    """
+    if evidence.expires_at <= now:
+        return False
+    if evidence.expires_at > now + MAX_EVIDENCE_LIFETIME:
+        return False
+    if evidence.issued_at > now:
+        return False
+    if now - evidence.issued_at >= MAX_EVIDENCE_LIFETIME:
+        return False
+    if evidence.expires_at > evidence.issued_at + MAX_EVIDENCE_LIFETIME:
+        return False
+    return True
+
+
 def _judge_session(
     state: dict | None,
     policy: SessionPolicy,
@@ -1097,7 +1377,16 @@ def _judge_session(
         return REASON_INTEGRITY_ERROR
     if _to_utc(state["created_at"]) is None:
         return REASON_INTEGRITY_ERROR
-    if _get_effective_expiry(state, policy) <= now:
+    # The database clock decides (SEC-V1-04D-R2C): the reading of the
+    # statement that read the state. The clock of this application is an
+    # extra guard that can only refuse: both must be before the expiry.
+    database_now = _to_utc(state["database_now"])
+    if database_now is None:
+        return REASON_INTEGRITY_ERROR
+    effective_expiry = _get_effective_expiry(state, policy)
+    if effective_expiry <= database_now:
+        return REASON_EXPIRED
+    if effective_expiry <= now:
         return REASON_EXPIRED
 
     if get_assurance_rank(state["assurance_level"]) < get_assurance_rank(

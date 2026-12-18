@@ -1,9 +1,13 @@
 import threading
 import time
+from datetime import datetime, timedelta, timezone
+from secrets import token_bytes, token_hex
 
 import psycopg
 import pytest
+from psycopg import sql
 
+from carelog.database import postgres_permissions
 from carelog.services.authorization import DevelopmentPrincipal, OrganizationAccess
 from tests.database_safety import DatabaseConnectionBlocked
 
@@ -39,15 +43,258 @@ def assert_postgres_error(cursor, error_class, sql, values=()):
         cursor.execute(sql, values)
 
 
+def utc_now():
+    # The time of the test machine as the tables store it: UTC, no zone.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def has_account_lifecycle(cursor):
+    # Schemas before v023 have no lifecycle state and no account fence.
+    cursor.execute(
+        """
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'users'
+          AND column_name = 'lifecycle_state'
+        """
+    )
+    return cursor.fetchone() is not None
+
+
 def insert_user(cursor, email="test.user@example.com", role="worker", is_active=True):
     # A test user of a temporary test database. Users have no password
     # hash since v017: the password verifier lives in password_credentials.
+    if not has_account_lifecycle(cursor):
+        cursor.execute(
+            "INSERT INTO users (email, display_name, role, is_active) "
+            "VALUES (%s, 'Test User', %s, %s) RETURNING id",
+            (email, role, is_active),
+        )
+        return cursor.fetchone()[0]
+
+    # Since v023 the active flag and the lifecycle state must agree, and
+    # every identity has its account fence row (a missing row makes every
+    # security change fail closed). An inactive test user is a deactivated
+    # one.
+    lifecycle_state = "deactivated"
+    if is_active:
+        lifecycle_state = "active"
+
     cursor.execute(
-        "INSERT INTO users (email, display_name, role, is_active) "
-        "VALUES (%s, 'Test User', %s, %s) RETURNING id",
-        (email, role, is_active),
+        "INSERT INTO users (email, display_name, role, is_active, lifecycle_state) "
+        "VALUES (%s, 'Test User', %s, %s, %s) RETURNING id",
+        (email, role, is_active, lifecycle_state),
+    )
+    user_id = cursor.fetchone()[0]
+    cursor.execute("INSERT INTO account_fences (user_id) VALUES (%s)", (user_id,))
+    return user_id
+
+
+def deactivate_user_row(cursor, user_id):
+    # Deactivates an account of a test database as the owner. Since v023 both
+    # columns change together (the CHECK constraint ties is_active to the
+    # lifecycle state). Before v023 only the flag exists.
+    if has_account_lifecycle(cursor):
+        cursor.execute(
+            "UPDATE users SET is_active = FALSE, lifecycle_state = 'deactivated' "
+            "WHERE id = %s",
+            (user_id,),
+        )
+    else:
+        cursor.execute("UPDATE users SET is_active = FALSE WHERE id = %s", (user_id,))
+
+
+def insert_pending_identity(cursor, email="pending.user@example.com"):
+    # A pending identity as the redemption of an invitation creates it: the
+    # account, its fence and generation 1. It has no credential yet.
+    cursor.execute(
+        "INSERT INTO users (email, display_name, role, is_active, lifecycle_state) "
+        "VALUES (%s, 'Pending User', 'worker', FALSE, 'pending') RETURNING id",
+        (email,),
+    )
+    user_id = cursor.fetchone()[0]
+    cursor.execute("INSERT INTO account_fences (user_id) VALUES (%s)", (user_id,))
+    cursor.execute("INSERT INTO account_auth_state (user_id) VALUES (%s)", (user_id,))
+    return user_id
+
+
+def insert_recovery_digest_key_row(cursor, material_version=1):
+    # The row of the recovery digest key table that a runtime digester refers
+    # to. A set of recovery codes is stored only while the material version of
+    # the digester is the highest one of this table, so a test that stores a
+    # set needs this row (the digester of the tests has version 1). The
+    # wrapped key is a placeholder: no test unwraps it. Returns the row id.
+    cursor.execute(
+        "INSERT INTO recovery_digest_keys (material_version, provider_id, kek_id, "
+        "kek_version, dek_id, wrapped_key, operator_reference) "
+        "VALUES (%s, 'test-kms', 'recovery-test-kek', 1, %s, %s, 'test-fixture') "
+        "RETURNING id",
+        (material_version, bytes(16), b"placeholder-wrapped-key"),
     )
     return cursor.fetchone()[0]
+
+
+def insert_argon2_credential(cursor, user_id):
+    # A password credential with an argon2id verifier (a test value, not a
+    # real hash). Returns (credential id, version).
+    cursor.execute(
+        "INSERT INTO password_credentials (user_id, verifier, verifier_format) "
+        "VALUES (%s, '$argon2id$test-only-verifier', 'argon2id') "
+        "RETURNING id, version",
+        (user_id,),
+    )
+    row = cursor.fetchone()
+    return row[0], row[1]
+
+
+def insert_active_authenticator(cursor, user_id):
+    # An activated authenticator with placeholder envelope bytes: no test of
+    # the lifecycle opens a seed. Returns the authenticator id.
+    created_at = utc_now()
+    cursor.execute(
+        "INSERT INTO mfa_authenticators (user_id, kind, aad_version, dek_id, "
+        "provider_id, kek_id, kek_version, wrapped_key, payload, created_at, "
+        "enrollment_expires_at) VALUES (%s, 'totp', 1, %s, 'test', 'test', 1, "
+        "%s, %s, %s, %s) RETURNING id",
+        (
+            user_id,
+            b"\x02" * 16,
+            b"\x03" * 8,
+            b"\x04" * 8,
+            created_at,
+            created_at + timedelta(days=1),
+        ),
+    )
+    authenticator_id = cursor.fetchone()[0]
+    cursor.execute(
+        "INSERT INTO mfa_authenticator_activations (authenticator_id, user_id, "
+        "sequence) SELECT %s, %s, COALESCE(MAX(sequence), 0) + 1 "
+        "FROM mfa_authenticator_activations WHERE user_id = %s",
+        (authenticator_id, user_id, user_id),
+    )
+    return authenticator_id
+
+
+def insert_active_identity(cursor, email="active.identity@example.com", with_authenticator=True):
+    # An active identity with everything the account lifecycle needs: the
+    # account and its fence, generation 1, a password credential and, by
+    # default, an activated authenticator. Returns a dict with the ids.
+    user_id = insert_user(cursor, email)
+    cursor.execute("INSERT INTO account_auth_state (user_id) VALUES (%s)", (user_id,))
+    credential_id, credential_version = insert_argon2_credential(cursor, user_id)
+    authenticator_id = None
+    if with_authenticator:
+        authenticator_id = insert_active_authenticator(cursor, user_id)
+    return {
+        "user_id": user_id,
+        "credential_id": credential_id,
+        "credential_version": credential_version,
+        "authenticator_id": authenticator_id,
+    }
+
+
+def insert_invitation(
+    cursor,
+    kind="member",
+    organization_id=None,
+    email="invited.user@example.com",
+    role="worker",
+    invited_by_user_id=None,
+    operator_reference=None,
+    lifetime=timedelta(hours=72),
+    token_digest=None,
+):
+    # An invitation row as the owner of the test database. A member
+    # invitation needs an organization, a role and the inviting user; a
+    # bootstrap or standalone invitation needs only an operator reference.
+    # token_digest is random unless the test gives the digest of a token.
+    # Returns (invitation id, token digest).
+    if token_digest is None:
+        token_digest = token_bytes(32)
+    issued_at = utc_now()
+
+    if kind == "member":
+        cursor.execute(
+            "INSERT INTO invitations (kind, organization_id, email, email_key, "
+            "role, invited_by_user_id, token_digest, issued_at, expires_at) "
+            "VALUES ('member', %s, %s, lower(%s), %s, %s, %s, %s, %s) RETURNING id",
+            (
+                organization_id,
+                email,
+                email,
+                role,
+                invited_by_user_id,
+                token_digest,
+                issued_at,
+                issued_at + lifetime,
+            ),
+        )
+    else:
+        cursor.execute(
+            "INSERT INTO invitations (kind, email, email_key, operator_reference, "
+            "token_digest, issued_at, expires_at) "
+            "VALUES (%s, %s, lower(%s), %s, %s, %s, %s) RETURNING id",
+            (
+                kind,
+                email,
+                email,
+                operator_reference,
+                token_digest,
+                issued_at,
+                issued_at + lifetime,
+            ),
+        )
+
+    return cursor.fetchone()[0], token_digest
+
+
+# The owner role of the definer functions of v024 (design 20.6). In an
+# installation the administrator creates carelog_activation_definer; the tests
+# create a disposable NOLOGIN role with a random name, because roles belong
+# to the whole test server.
+
+
+def create_definer_role(admin_connection, cursor, owner):
+    # Creates the role, makes the owner of the tables (the migration account
+    # of the test database) a member WITH INHERIT TRUE, SET TRUE, gives it the
+    # functions and DEFINER_PRIVILEGES and checks the result. admin_connection
+    # is an autocommit connection to the test server, cursor the owner cursor
+    # of the test database. Returns the role name.
+    role = f"carelog_test_actdefiner_{token_hex(6)}"
+    admin_connection.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+    admin_connection.execute(
+        sql.SQL("GRANT {} TO {} WITH INHERIT TRUE, SET TRUE").format(
+            sql.Identifier(role), sql.Identifier(owner)
+        )
+    )
+    postgres_permissions.grant_definer_permissions(cursor, role, owner)
+    postgres_permissions.check_definer_permissions(cursor, role, owner)
+    return role
+
+
+def set_token_logging_settings(admin_connection, role):
+    # The role settings that an administrator gives the activation account,
+    # so the server never logs the raw token parameter (design 20.7). Set
+    # before the role connects: a role setting applies to new sessions.
+    for name in postgres_permissions.TOKEN_LOGGING_SETTINGS:
+        admin_connection.execute(
+            sql.SQL("ALTER ROLE {} SET {} = 0").format(
+                sql.Identifier(role), sql.Identifier(name)
+            )
+        )
+
+
+def drop_definer_role(admin_connection, cursor, role, owner):
+    # Gives the functions back to the owner of the tables and removes the
+    # role. The privileges of the runtime roles must be gone first.
+    cursor.execute(
+        sql.SQL("REASSIGN OWNED BY {} TO {}").format(
+            sql.Identifier(role), sql.Identifier(owner)
+        )
+    )
+    cursor.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+    admin_connection.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
 
 
 TEST_ORGANIZATION_NAME = "Test organization"

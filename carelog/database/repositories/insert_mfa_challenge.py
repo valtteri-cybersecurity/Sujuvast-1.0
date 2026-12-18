@@ -27,6 +27,8 @@ def insert_mfa_challenge(
     # ledger and never chosen by the caller. Only the digest of the opaque
     # challenge token is stored. A digest that already exists inserts nothing.
     # Returns the challenge id, or None if any check failed.
+    # The named constraint covers BYTEA on PostgreSQL and the generated
+    # hex key on DSQL. The open connection already selects the database.
     execute_auth_statement(
         cursor,
         """
@@ -80,7 +82,8 @@ def insert_mfa_challenge(
                     WHERE k.challenge_id = ch.id
                 )
           ) < %s
-        ON CONFLICT (challenge_digest) DO NOTHING
+        ON CONFLICT ON CONSTRAINT uq_mfa_challenges_challenge_digest
+        DO NOTHING
         RETURNING id
         """,
         (

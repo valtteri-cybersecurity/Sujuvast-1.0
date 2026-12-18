@@ -11,6 +11,7 @@ from carelog.database.repositories.archive_client import archive_client_record
 from carelog.database.repositories.insert_visit import insert_visit
 from carelog.services.clients import archive_client, get_client
 from carelog.services.visits import (
+    _authorize_alias_visit_client,
     add_completed_visit,
     add_planned_visit,
     cancel_visit,
@@ -20,8 +21,13 @@ from carelog.services.visits import (
     get_planned_visits,
     get_visit,
     get_week_visits,
+    search_visits,
     update_visit,
 )
+from carelog.services.exceptions import ClientNotFoundError
+from carelog.services.exceptions import CustomerProfileRefusedError
+from carelog.services.exceptions import InputValidationError
+from carelog.profiles.profile_types import ProfileType
 from tests.postgres_helpers import (
     start_in_thread,
     wait_until_waiting_for_lock,
@@ -31,6 +37,174 @@ from tests.postgres_helpers import (
 
 
 HELSINKI = ZoneInfo("Europe/Helsinki")
+
+
+# MINI-21 ALIAS VISIT AUTHORIZATION
+
+
+def test_alias_visit_authorization_accepts_active_alias_client(monkeypatch):
+    cursor = Mock()
+    client = {"profile_type": ProfileType.ALIAS, "archived_at": None}
+
+    def profile_check(received_cursor, organization_id, operation):
+        assert_same_cursor(received_cursor, cursor)
+
+    def client_check(received_cursor, organization_id, client_id, for_update):
+        return assert_locked_client(received_cursor, cursor, for_update, client)
+
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        profile_check,
+    )
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state",
+        client_check,
+    )
+
+    assert _authorize_alias_visit_client(cursor, 7, 42) == client
+
+
+def assert_same_cursor(received_cursor, expected_cursor):
+    assert received_cursor is expected_cursor
+    return None
+
+
+def assert_locked_client(received_cursor, expected_cursor, for_update, client):
+    assert received_cursor is expected_cursor
+    assert for_update is True
+    return client
+
+
+def test_alias_visit_authorization_rejects_missing_or_archived_client(monkeypatch):
+    cursor = Mock()
+
+    def profile_check(*args):
+        return None
+
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        profile_check,
+    )
+
+    for client in (None, {"profile_type": ProfileType.ALIAS, "archived_at": object()}):
+
+        def client_check(*args, client=client, **kwargs):
+            return client
+
+        monkeypatch.setattr(
+            "carelog.services.visits.select_visit_client_state",
+            client_check,
+        )
+        expected = ClientNotFoundError if client is None else InputValidationError
+        with pytest.raises(expected):
+            _authorize_alias_visit_client(cursor, 7, 42)
+
+
+def test_alias_visit_authorization_rejects_client_from_another_organization(monkeypatch):
+    cursor = Mock()
+    received_organization_ids = []
+
+    def profile_check(*args):
+        return None
+
+    def client_check(received_cursor, organization_id, client_id, for_update):
+        received_organization_ids.append(organization_id)
+        return None
+
+    monkeypatch.setattr("carelog.services.visits.require_alias_profile", profile_check)
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state", client_check
+    )
+
+    with pytest.raises(ClientNotFoundError):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+    assert received_organization_ids == [7]
+
+
+@pytest.mark.parametrize("profile", [ProfileType.PERSON, "unknown"])
+def test_alias_visit_authorization_rejects_wrong_or_unknown_profile(monkeypatch, profile):
+    cursor = Mock()
+
+    def profile_check(*args):
+        return None
+
+    def client_check(*args, for_update, profile=profile):
+        assert for_update is True
+        return {"profile_type": profile, "archived_at": None}
+
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        profile_check,
+    )
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state",
+        client_check,
+    )
+
+    with pytest.raises(CustomerProfileRefusedError):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+
+def test_alias_visit_authorization_propagates_profile_and_database_errors(monkeypatch):
+    cursor = Mock()
+
+    def profile_check(*args):
+        return None
+
+    profile_error = RuntimeError("profile authorization failed")
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        Mock(side_effect=profile_error),
+    )
+
+    with pytest.raises(RuntimeError, match="profile authorization failed"):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+    monkeypatch.setattr(
+        "carelog.services.visits.require_alias_profile",
+        profile_check,
+    )
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state",
+        Mock(side_effect=RuntimeError("database failure")),
+    )
+
+    with pytest.raises(RuntimeError, match="database failure"):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+
+def test_alias_visit_authorization_rejects_missing_or_revoked_profile_grant(monkeypatch):
+    cursor = Mock()
+
+    def denied_profile(*args):
+        raise CustomerProfileRefusedError("Customer profile is not available")
+
+    monkeypatch.setattr("carelog.services.visits.require_alias_profile", denied_profile)
+
+    with pytest.raises(CustomerProfileRefusedError):
+        _authorize_alias_visit_client(cursor, 7, 42)
+
+
+def test_alias_visit_authorization_uses_same_cursor_for_profile_and_client(monkeypatch):
+    cursor = Mock()
+    received = []
+
+    def profile_check(received_cursor, organization_id, operation):
+        received.append(received_cursor)
+
+    def client_check(received_cursor, organization_id, client_id, for_update):
+        received.append(received_cursor)
+        return {"profile_type": ProfileType.ALIAS, "archived_at": None}
+
+    monkeypatch.setattr("carelog.services.visits.require_alias_profile", profile_check)
+    monkeypatch.setattr(
+        "carelog.services.visits.select_visit_client_state", client_check
+    )
+
+    _authorize_alias_visit_client(cursor, 7, 42)
+
+    assert received == [cursor, cursor]
 
 
 @pytest.fixture(autouse=True)
@@ -536,6 +710,10 @@ def test_add_planned_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -579,7 +757,7 @@ def test_add_planned_visit_closes_connection_on_error(monkeypatch):
         add_planned_visit(make_access(1, 1), 1, 1, planned_week=date(2026, 11, 23))
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -1048,6 +1226,10 @@ def test_add_completed_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -1091,7 +1273,7 @@ def test_add_completed_visit_closes_connection_on_error(monkeypatch):
         add_completed_visit(make_access(1, 1), 1, 1, completed_date=date(2026, 11, 18))
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -1342,6 +1524,17 @@ def test_get_client_visits_rejects_invalid_client_id():
     for client_id in ("1", None, True, 0, -1):
         with pytest.raises(ValueError):
             get_client_visits(make_access(1, 1), client_id)
+
+
+def test_visit_searches_reject_invalid_service_id():
+    # The service layer checks the service filter itself, before any
+    # database connection, also when it is not called through the API.
+    for service_id in ("1", True, 1.0, 0, -1, 2147483648):
+        with pytest.raises(InputValidationError, match="Invalid service ID"):
+            get_client_visits(make_access(1, 1), 1, service_id=service_id)
+
+        with pytest.raises(InputValidationError, match="Invalid service ID"):
+            search_visits(make_access(1, 1), service_id=service_id)
 
 
 def test_get_client_visits_returns_empty_list(
@@ -2583,6 +2776,10 @@ def test_update_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -2626,7 +2823,7 @@ def test_update_visit_closes_connection_on_error(monkeypatch):
         update_visit(make_access(1, 1), 1, {"priority": 1})
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -3276,6 +3473,10 @@ def test_complete_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -3319,7 +3520,7 @@ def test_complete_visit_closes_connection_on_error(monkeypatch):
         complete_visit(make_access(1, 1), 1)
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -3621,6 +3822,10 @@ def test_cancel_visit_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -3664,7 +3869,7 @@ def test_cancel_visit_closes_connection_on_error(monkeypatch):
         cancel_visit(make_access(1, 1), 1)
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -4021,6 +4226,10 @@ def test_complete_visit_with_note_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -4099,7 +4308,7 @@ def test_complete_visit_with_note_closes_connection_on_error(monkeypatch):
 
     assert connection.committed is False
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -4966,7 +5175,7 @@ def test_deactivated_worker_keeps_visit_history(rate_database, user_ids):
 
     visit_id = add_completed_visit(user_ids.access("worker"), client_id, service_id, completed_date=date(2026, 11, 18))
 
-    cursor.execute("UPDATE users SET is_active = FALSE WHERE id = %s", (worker_id,))
+    cursor.execute("UPDATE users SET is_active = FALSE, lifecycle_state = 'deactivated' WHERE id = %s", (worker_id,))
 
     # The visit stays, but the deactivated user cannot use the services
     assert get_visit(user_ids.access("admin"), visit_id)["user_id"] == worker_id

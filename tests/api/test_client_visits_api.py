@@ -876,4 +876,4 @@ def test_client_visits_openapi_contract(api_client):
     for parameter in operation["parameters"]:
         parameter_names.add(parameter["name"])
 
-    assert {"client_id", "status", "start_date", "end_date"} <= parameter_names
+    assert {"client_id", "service_id", "status", "start_date", "end_date"} <= parameter_names

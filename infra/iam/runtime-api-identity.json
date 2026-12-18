@@ -1,0 +1,96 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OwnLogGroup",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:${Region}:${AccountId}:log-group:/aws/lambda/sujuvast-${Stage}-api-identity:*"
+    },
+    {
+      "Sid": "VpcNetworkInterfaces",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DeleteNetworkInterface",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "${Region}"
+        }
+      }
+    },
+    {
+      "Sid": "NoEniFromFunctionCode",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DeleteNetworkInterface",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnLike": {
+          "lambda:SourceFunctionArn": "arn:aws:lambda:${Region}:${AccountId}:function:*"
+        }
+      }
+    },
+    {
+      "Sid": "AuthenticatorSeedKey",
+      "Effect": "Allow",
+      "Action": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "Resource": "${SeedKeyArn}",
+      "Condition": {
+        "StringEquals": {
+          "kms:EncryptionContext:app": "CareLog",
+          "kms:EncryptionContext:purpose": "authenticator-seed",
+          "aws:SourceVpc": "${VpcId}"
+        }
+      }
+    },
+    {
+      "Sid": "DatabaseAccounts",
+      "Effect": "Allow",
+      "Action": [
+        "rds-db:connect"
+      ],
+      "Resource": [
+        "arn:aws:rds-db:${Region}:${AccountId}:dbuser:${DbResourceId}/carelog_auth",
+        "arn:aws:rds-db:${Region}:${AccountId}:dbuser:${DbResourceId}/carelog_auth_state",
+        "arn:aws:rds-db:${Region}:${AccountId}:dbuser:${DbResourceId}/carelog_credential",
+        "arn:aws:rds-db:${Region}:${AccountId}:dbuser:${DbResourceId}/carelog_identity",
+        "arn:aws:rds-db:${Region}:${AccountId}:dbuser:${DbResourceId}/carelog_rate_limit",
+        "arn:aws:rds-db:${Region}:${AccountId}:dbuser:${DbResourceId}/carelog_mfa"
+      ]
+    },
+    {
+      "Sid": "AccountEmailOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ses:SendEmail"
+      ],
+      "Resource": [
+        "${SesIdentityArn}",
+        "${SesConfigurationSetArn}"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ses:FromAddress": "no-reply@${WebDomain}",
+          "aws:SourceVpc": "${VpcId}"
+        }
+      }
+    }
+  ]
+}

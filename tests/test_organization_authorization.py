@@ -35,6 +35,7 @@ from carelog.services.authorization import authorize_read
 from carelog.services.authorization import authorize_write
 from carelog.services.exceptions import InactiveUserError
 from carelog.services.exceptions import OrganizationAccessDeniedError
+from carelog.services.exceptions import TransactionRolledBackError
 from tests.postgres_helpers import insert_user
 from tests.postgres_helpers import start_in_thread
 from tests.postgres_helpers import wait_until_waiting_for_lock
@@ -92,7 +93,8 @@ def make_context(cursor, user_id, expires_at=None):
     # authenticated_at is always before expires_at, as in a real context
     # A real session row and the context that an accepted validation of it
     # would give.
-    session_id = insert_session(cursor, user_id, token_bytes(32), 1, ASSURANCE_AAL2, FUTURE)
+    session_digest = token_bytes(32)
+    session_id = insert_session(cursor, user_id, session_digest, 1, ASSURANCE_AAL2, FUTURE)
     assert session_id is not None
 
     if expires_at is None:
@@ -108,6 +110,7 @@ def make_context(cursor, user_id, expires_at=None):
         ASSURANCE_AAL2,
         authenticated_at,
         expires_at,
+        session_digest,
     )
 
 
@@ -203,7 +206,7 @@ def test_inactive_organization_is_denied_but_other_organizations_work(world):
 def test_inactive_account_is_denied_in_every_organization(world):
     access = access_for(world, "multi", "A")
     world["cursor"].execute(
-        "UPDATE users SET is_active = FALSE WHERE id = %s", (world["users"]["multi"],)
+        "UPDATE users SET is_active = FALSE, lifecycle_state = 'deactivated' WHERE id = %s", (world["users"]["multi"],)
     )
 
     with pytest.raises(InactiveUserError):
@@ -264,6 +267,7 @@ def test_session_of_another_user_is_denied(world):
         ASSURANCE_AAL2,
         datetime.now(timezone.utc),
         datetime.now(timezone.utc) + timedelta(hours=1),
+        token_bytes(32),
     )
     access = OrganizationAccess(forged, world["organizations"]["A"])
 
@@ -488,13 +492,65 @@ def test_fences_do_not_block_other_organizations(world, connect_to_test_postgres
 # 5. BOUNDED RETRIES
 
 
+class NoopCursor:
+    # The cursor of the fake connections below. Since SEC-V1-04D-R4B every
+    # attempt starts with one statement that sets the business statement
+    # timeout, so a cursor must take it. The statements are kept.
+    def __init__(self):
+        self.statements = []
+
+    def execute(self, query, params=()):
+        self.statements.append((query, params))
+
+
+def test_every_attempt_sets_the_business_statement_timeout_first():
+    # SEC-V1-04D-R4B (H1): the statement before the work of every attempt
+    # bounds the statements of the transaction, below the 5 s fence wait of
+    # the revocation
+    cursors = []
+
+    class FakeConnection:
+        def cursor(self):
+            cursor = NoopCursor()
+            cursors.append(cursor)
+            return cursor
+
+        def rollback(self):
+            pass
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    def work(cursor):
+        # The timeout was set before the work and nothing else ran
+        assert len(cursor.statements) == 1
+        raise psycopg.errors.SerializationFailure()
+
+    def no_sleep(seconds):
+        pass
+
+    # The last attempt fails with a certain rollback: no retry is left, so the
+    # runner raises its own rolled-back error (SEC-V1-04D-R4B, H3)
+    with pytest.raises(TransactionRolledBackError):
+        authorization.run_protected_transaction(FakeConnection, work, 3, no_sleep)
+
+    assert len(cursors) == 3
+    for cursor in cursors:
+        query, params = cursor.statements[0]
+        assert "set_config('statement_timeout'" in query
+        assert params == ("4000ms",)
+
+
 def test_retry_runs_the_whole_work_again_and_stops():
     calls = []
     delays = []
 
     class FakeConnection:
         def cursor(self):
-            return None
+            return NoopCursor()
 
         def rollback(self):
             calls.append("rollback")
@@ -518,7 +574,7 @@ def test_retry_runs_the_whole_work_again_and_stops():
     def half():
         return 0.5
 
-    with pytest.raises(psycopg.errors.SerializationFailure):
+    with pytest.raises(TransactionRolledBackError):
         authorization.run_protected_transaction(connect, work, 3, record_delay, half)
 
     assert calls.count("work") == 3
@@ -532,7 +588,7 @@ def test_failed_commit_is_never_retried():
 
     class FakeConnection:
         def cursor(self):
-            return None
+            return NoopCursor()
 
         def rollback(self):
             calls.append("rollback")
@@ -568,7 +624,7 @@ def test_commit_serialization_failure_is_retried_as_a_definite_rollback():
 
     class FakeConnection:
         def cursor(self):
-            return None
+            return NoopCursor()
 
         def rollback(self):
             calls.append("rollback")
@@ -606,7 +662,7 @@ def test_auth_statement_conflict_is_retried():
 
     class FakeConnection:
         def cursor(self):
-            return None
+            return NoopCursor()
 
         def rollback(self):
             calls.append("rollback")
@@ -638,7 +694,7 @@ def test_other_errors_are_not_retried():
 
     class FakeConnection:
         def cursor(self):
-            return None
+            return NoopCursor()
 
         def rollback(self):
             calls.append("rollback")
@@ -663,6 +719,62 @@ def test_other_errors_are_not_retried():
         authorization.run_protected_transaction(connect, work, 3, no_sleep)
 
     assert calls == ["work", "rollback", "close"]
+
+
+def test_protected_adapter_authorizes_on_same_cursor_before_each_retry(monkeypatch):
+    monkeypatch.setattr(authorization, "get_database_engine", lambda: authorization.ENGINE_POSTGRES)
+    events = []
+
+    class FakeConnection:
+        def cursor(self):
+            return NoopCursor()
+
+        def rollback(self):
+            events.append("rollback")
+
+        def commit(self):
+            events.append("commit")
+
+        def close(self):
+            pass
+
+    def authorize(cursor):
+        events.append(("authorize", cursor))
+        return {"attempt": events.count("rollback") + 1}
+
+    def work(cursor, actor):
+        events.append(("work", cursor, actor))
+        if actor["attempt"] == 1:
+            raise psycopg.errors.SerializationFailure()
+        return "ok"
+
+    def no_sleep(seconds):
+        pass
+
+    assert authorization.run_protected_transaction(
+        FakeConnection, work, 2, no_sleep, authorize=authorize
+    ) == "ok"
+    authorized = [event for event in events if isinstance(event, tuple) and event[0] == "authorize"]
+    worked = [event for event in events if isinstance(event, tuple) and event[0] == "work"]
+    assert len(authorized) == 2
+    assert len(worked) == 2
+    assert authorized[0][1] is worked[0][1]
+    assert authorized[1][1] is worked[1][1]
+    assert events.index(authorized[0]) < events.index(worked[0])
+    assert events.index(authorized[1]) < events.index(worked[1])
+
+
+def test_protected_adapter_fails_closed_for_dsql_without_approval(monkeypatch):
+    monkeypatch.setattr(authorization, "get_database_engine", lambda: authorization.ENGINE_DSQL)
+    calls = []
+
+    def connect():
+        calls.append("connect")
+
+    with pytest.raises(authorization.DatabaseConnectionError):
+        authorization.run_protected_transaction(connect, lambda cursor, actor: None,
+                                                authorize=lambda cursor: None)
+    assert calls == []
 
 
 # 6. SECURITY CHANGES IN ONE ORGANIZATION STOP WRITES IN ANOTHER
@@ -714,7 +826,7 @@ def test_role_change_in_a_waits_for_a_write_of_the_member_in_b(world, monkeypatc
         run_as_app(world, authorize_write, writer_access)
 
 
-def test_account_deactivation_in_a_moves_the_fence_in_b(world, monkeypatch):
+def test_membership_deactivation_in_a_moves_the_fence_in_b(world, monkeypatch):
     users = use_app_account_for_users(world, monkeypatch)
     organization_b = world["organizations"]["B"]
     worker_id = world["users"]["worker_a"]
@@ -731,5 +843,7 @@ def test_account_deactivation_in_a_moves_the_fence_in_b(world, monkeypatch):
     assert users.deactivate_user(admin_access, worker_id) is True
 
     assert get_fence(world["cursor"], organization_b, worker_id) == before + 1
+
+    # SEC-V1-04: only the membership in A ends. The identity stays active.
     world["cursor"].execute("SELECT is_active FROM users WHERE id = %s", (worker_id,))
-    assert world["cursor"].fetchone() == (False,)
+    assert world["cursor"].fetchone() == (True,)

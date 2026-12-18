@@ -884,7 +884,7 @@ def test_work_hours_uses_one_repository_query(
     calls = []
 
     def counting_select(cursor, *args, **kwargs):
-        calls.append(args)
+        calls.append((args, kwargs))
         return real_select_visit_report_rows(cursor, *args, **kwargs)
 
     monkeypatch.setattr("carelog.services.reports.select_visit_report_rows", counting_select)
@@ -905,6 +905,7 @@ def test_work_hours_uses_one_repository_query(
     # Assert
     assert response.status_code == status.HTTP_200_OK
     assert len(calls) == 1
+    assert calls[0][1] == {"with_client_names": False}
     assert pick_totals(response.json()) == make_totals(
         planned_visit_count=25,
         planned_minutes=250,
@@ -2398,6 +2399,27 @@ def test_revenue_admin_sees_all_groups(
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == expected_revenue_admin(ids, user_ids)
+
+
+def test_revenue_passes_client_names_to_repository(
+    api_client, as_user, reports_api_database, user_ids, migrated_cursor, monkeypatch
+):
+    calls = []
+
+    def counting_select(cursor, *args, **kwargs):
+        calls.append((args, kwargs))
+        return real_select_visit_report_rows(cursor, *args, **kwargs)
+
+    monkeypatch.setattr("carelog.services.reports.select_visit_report_rows", counting_select)
+    insert_revenue_scenario(migrated_cursor, user_ids)
+
+    with as_user(user_ids["admin"]):
+        response = get_revenue(api_client, PERIOD)
+
+    assert response.status_code == status.HTTP_200_OK
+    assert len(calls) == 1
+    assert calls[0][1] == {"with_client_names": True}
+    assert response.json()["clients"][0]["name"] == "Vera Lind"
 
 
 def test_revenue_worker_sees_only_own_visits(

@@ -382,6 +382,10 @@ def test_add_expense_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -435,7 +439,7 @@ def test_add_expense_closes_connection_on_error(monkeypatch):
         add_expense(make_access(1, 1), date(2026, 11, 18), Decimal("12.50"), "company")
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
@@ -1452,6 +1456,10 @@ def test_update_expense_closes_connection_on_error(monkeypatch):
 
 
     class FakeCursor:
+        def execute(self, query, params=None):
+            # The transaction runner sets the statement timeout first.
+            return None
+
         def __init__(self):
             self.closed = False
 
@@ -1495,7 +1503,7 @@ def test_update_expense_closes_connection_on_error(monkeypatch):
         update_expense(make_access(1, 1), 1, {"amount": Decimal("10.00")})
 
     assert connection.rolled_back is True
-    assert connection.test_cursor.closed is True
+    # The runner closes the connection, which closes its cursors.
     assert connection.closed is True
 
 
